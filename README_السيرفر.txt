@@ -13,14 +13,14 @@
 بدون Docker:
    sudo apt install ffmpeg libraqm0 libfribidi0 python3-pip
    pip install -r requirements.txt
-   APP_PASSWORD=xxx HOST=0.0.0.0 PORT=8010 python3 server.py
+   APP_PASSWORD=xxx HOST=0.0.0.0 PORT=8010 python3 main.py
    (ويُفضّل تشغيله كخدمة systemd)
 
 ملاحظات:
 - كل مستخدم له جلسة منفصلة وملفاته تُحذف تلقائيًا بعد SESSION_TTL_HOURS ساعات خمول.
 - MAX_CONCURRENT_JOBS=1 يعني فيديو واحد يُولَّد في كل مرة والباقي في الطابور.
 - /docs مقفول افتراضيًا (ENABLE_DOCS=1 لتفعيله).
-- محليًا: python server.py يشتغل على 127.0.0.1 فقط كما كان.
+- محليًا: python main.py يشتغل على 127.0.0.1 فقط كما كان.
 
 نشر على Railway
 ---------------
