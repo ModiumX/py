@@ -8,18 +8,38 @@ import gc
 import os
 from typing import Callable, Dict, List, Optional
 
-# الموديلات المتاحة في الواجهة (الأول = الافتراضي = الأعلى جودة)
-MODELS: Dict[str, str] = {
-    "large-v3": "large-v3 — أعلى جودة (الأبطأ، يحتاج ~3GB رام)",
-    "large-v3-turbo": "large-v3-turbo — جودة قريبة وأسرع بكثير",
-    "medium": "medium — أخف وأسرع، جودة أقل",
+# كل الموديلات المعروفة (الرام المذكورة تقريبية مع int8 على المعالج)
+ALL_MODELS: Dict[str, str] = {
+    "small": "small — موصى به لرام 1GB (جودة جيدة، سريع)",
+    "base": "base — أخف وأسرع، جودة أقل",
+    "medium": "medium — جودة أعلى، يحتاج ~2GB رام",
+    "large-v3-turbo": "large-v3-turbo — جودة عالية وسريع، يحتاج ~3GB رام",
+    "large-v3": "large-v3 — أعلى جودة (الأبطأ)، يحتاج ~4GB رام",
 }
-DEFAULT_MODEL = "large-v3"
+# المعروض في الواجهة يُحدَّد بمتغير ASR_MODELS (افتراضيًا ما يناسب 1GB رام فقط).
+# على سيرفر أكبر: ASR_MODELS=small,medium,large-v3-turbo,large-v3
+_enabled = [m.strip() for m in os.getenv("ASR_MODELS", "small,base").split(",") if m.strip() in ALL_MODELS]
+MODELS: Dict[str, str] = {m: ALL_MODELS[m] for m in (_enabled or ["small"])}
+DEFAULT_MODEL = os.getenv("ASR_DEFAULT_MODEL", "")
+if DEFAULT_MODEL not in MODELS:
+    DEFAULT_MODEL = next(iter(MODELS))
+# beam أصغر = رام ومعالج أقل (5 كان الأعلى جودة وأثقل)
+BEAM_SIZE = max(1, int(os.getenv("ASR_BEAM_SIZE", "3")))
 
 
 def is_available() -> bool:
     try:
         import faster_whisper  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _is_cached(name: str, models_dir: str) -> bool:
+    """هل الموديل موجود محليًا (مدمج في الصورة) دون تنزيل؟"""
+    try:
+        from faster_whisper.utils import download_model
+        download_model(name, cache_dir=models_dir, local_files_only=True)
         return True
     except Exception:
         return False
@@ -46,7 +66,10 @@ def transcribe_words(
     """يرجع {"words": [...], "segments": [...], "language": ..}. كل كلمة: word/start/end."""
     progress = progress_cb or (lambda pct, msg: None)
 
-    progress(2, "جاري تجهيز النموذج...")
+    if _is_cached(model_name, models_dir):
+        progress(2, "جاري تجهيز النموذج...")
+    else:
+        progress(2, f"النموذج {model_name} غير مدمج في الصورة، يتم تنزيله الآن (قد يستغرق عدة دقائق)...")
     model = model_loader(model_name, models_dir, cpu_threads)
     try:
         progress(8, "بدأ تحويل الصوت إلى نص...")
@@ -54,8 +77,8 @@ def transcribe_words(
             audio_path,
             language="ar",
             task="transcribe",
-            beam_size=5,
-            best_of=5,
+            beam_size=BEAM_SIZE,
+            best_of=BEAM_SIZE,
             temperature=[0.0, 0.2, 0.4],
             word_timestamps=True,
             # التلاوة فيها تكرار كثير؛ هذا الخيار يمنع الدخول في حلقة تكرار/هلوسة.
