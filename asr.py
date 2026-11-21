@@ -9,23 +9,40 @@ import os
 import subprocess
 from typing import Callable, Dict, List, Optional
 
-# كل الموديلات المعروفة (الرام المذكورة تقريبية مع int8 على المعالج)
+# موديلات محلية (محوّلة أثناء البناء) تُعرض فقط إن وُجدت فعلًا
+LOCAL_MODELS = {"quran-base"}
+_MODELS_DIR_ENV = os.getenv("MODELS_DIR", "/opt/models")
+
+# كل الموديلات المعروفة (الرام تقريبية مع int8 على المعالج)
 ALL_MODELS: Dict[str, str] = {
-    "small": "small — موصى به لرام 1GB (جودة جيدة، سريع)",
+    "quran-base": "quran-base — مدرَّب على التلاوة القرآنية (الأدق للقرآن، خفيف ~0.4GB رام)",
+    "small": "small — عام، جودة جيدة (~0.5GB رام)",
     "base": "base — أخف وأسرع، جودة أقل",
     "medium": "medium — جودة أعلى، يحتاج ~2GB رام",
     "large-v3-turbo": "large-v3-turbo — جودة عالية وسريع، يحتاج ~3GB رام",
     "large-v3": "large-v3 — أعلى جودة (الأبطأ)، يحتاج ~4GB رام",
 }
-# المعروض في الواجهة يُحدَّد بمتغير ASR_MODELS (افتراضيًا ما يناسب 1GB رام فقط).
-# على سيرفر أكبر: ASR_MODELS=small,medium,large-v3-turbo,large-v3
-_enabled = [m.strip() for m in os.getenv("ASR_MODELS", "small,base").split(",") if m.strip() in ALL_MODELS]
+
+
+def _local_path(name: str, models_dir: str = "") -> str:
+    return os.path.join(models_dir or _MODELS_DIR_ENV, name)
+
+
+def _local_ready(name: str, models_dir: str = "") -> bool:
+    return os.path.isfile(os.path.join(_local_path(name, models_dir), "model.bin"))
+
+
+# المعروض في الواجهة يُحدَّد بمتغير ASR_MODELS؛ الافتراضي ما يناسب 1GB رام.
+_enabled = [m.strip() for m in os.getenv("ASR_MODELS", "quran-base,small,base").split(",")
+            if m.strip() in ALL_MODELS and (m.strip() not in LOCAL_MODELS or _local_ready(m.strip()))]
 MODELS: Dict[str, str] = {m: ALL_MODELS[m] for m in (_enabled or ["small"])}
 DEFAULT_MODEL = os.getenv("ASR_DEFAULT_MODEL", "")
 if DEFAULT_MODEL not in MODELS:
-    DEFAULT_MODEL = next(iter(MODELS))
-# beam أصغر = رام ومعالج أقل (5 كان الأعلى جودة وأثقل)
-BEAM_SIZE = max(1, int(os.getenv("ASR_BEAM_SIZE", "3")))
+    DEFAULT_MODEL = next(iter(MODELS))   # الأول: quran-base إن وُجد وإلا small
+BEAM_SIZE = max(1, int(os.getenv("ASR_BEAM_SIZE", "5")))
+
+# يوجّه Whisper لرسم المصحف والمفردات القرآنية (يُطبَّق على النافذة الأولى)
+QURAN_PROMPT = "بسم الله الرحمن الرحيم الحمد لله رب العالمين الرحمن الرحيم مالك يوم الدين"
 
 
 def is_available() -> bool:
@@ -38,6 +55,8 @@ def is_available() -> bool:
 
 def _is_cached(name: str, models_dir: str) -> bool:
     """هل الموديل موجود محليًا (مدمج في الصورة) دون تنزيل؟"""
+    if name in LOCAL_MODELS:
+        return _local_ready(name, models_dir)
     try:
         from faster_whisper.utils import download_model
         download_model(name, cache_dir=models_dir, local_files_only=True)
@@ -61,6 +80,9 @@ def _decode_audio(path: str):
 def _load_model(name: str, models_dir: str, cpu_threads: int):
     from faster_whisper import WhisperModel
     os.makedirs(models_dir, exist_ok=True)
+    if name in LOCAL_MODELS:
+        return WhisperModel(_local_path(name, models_dir), device="cpu", compute_type="int8",
+                            cpu_threads=cpu_threads)
     # int8 على المعالج: أقل رام وأسرع بكثير مع فرق جودة شبه معدوم.
     return WhisperModel(name, device="cpu", compute_type="int8",
                         cpu_threads=cpu_threads, download_root=models_dir)
@@ -95,11 +117,16 @@ def transcribe_words(
             best_of=BEAM_SIZE,
             temperature=[0.0, 0.2, 0.4],
             word_timestamps=True,
-            # التلاوة فيها تكرار كثير؛ هذا الخيار يمنع الدخول في حلقة تكرار/هلوسة.
+            initial_prompt=QURAN_PROMPT,
+            # التلاوة فيها تكرار ومدود طويلة: لا نربط النوافذ ببعض ولا نُسقط المقاطع منخفضة الثقة،
+            # وإلا يقفز Whisper فوق أجزاء كاملة (وهذا سبب ضياع نصف التلاوة سابقًا).
             condition_on_previous_text=False,
-            hallucination_silence_threshold=2.0,
+            no_speech_threshold=None,
+            log_prob_threshold=None,
+            compression_ratio_threshold=2.4,
             vad_filter=vad,
-            vad_parameters={"min_silence_duration_ms": 700, "speech_pad_ms": 300},
+            vad_parameters={"threshold": 0.3, "min_silence_duration_ms": 2500,
+                            "speech_pad_ms": 500, "min_speech_duration_ms": 100},
         )
 
         words: List[Dict] = []
