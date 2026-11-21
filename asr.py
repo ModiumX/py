@@ -46,7 +46,7 @@ def transcribe_words(
     """يرجع {"words": [...], "segments": [...], "language": ..}. كل كلمة: word/start/end."""
     progress = progress_cb or (lambda pct, msg: None)
 
-    progress(2, "جاري تحميل النموذج (أول مرة قد يستغرق عدة دقائق للتنزيل)...")
+    progress(2, "جاري تجهيز النموذج...")
     model = model_loader(model_name, models_dir, cpu_threads)
     try:
         progress(8, "بدأ تحويل الصوت إلى نص...")
