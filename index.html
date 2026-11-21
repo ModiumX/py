@@ -1,0 +1,1335 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>لوحة تحكم توليد الفيديو</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #f0f2f5;
+            --card-bg: #ffffff;
+            --primary-color: #007bff;
+            --primary-hover: #0056b3;
+            --secondary-color: #6c757d;
+            --success-color: #28a745;
+            --error-color: #dc3545;
+            --text-color: #333;
+            --border-color: #dee2e6;
+            --header-height: 60px;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Cairo', sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            line-height: 1.7;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            padding-top: calc(var(--header-height) + 20px);
+        }
+
+        header {
+            background-color: var(--card-bg);
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            padding: 0 20px;
+            height: var(--header-height);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            z-index: 1000;
+        }
+
+        header h1 {
+            font-size: 1.5rem;
+            color: var(--primary-color);
+        }
+
+        .card {
+            background: var(--card-bg);
+            border-radius: 8px;
+            padding: 25px;
+            margin-bottom: 25px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+            border: 1px solid var(--border-color);
+        }
+
+        .card h2 {
+            font-size: 1.25rem;
+            margin-top: 0;
+            margin-bottom: 20px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid var(--border-color);
+            color: var(--primary-color);
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+        }
+
+        .form-group {
+            margin-bottom: 15px;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 600;
+        }
+
+        input[type="text"],
+        input[type="number"],
+        select {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid var(--border-color);
+            border-radius: 5px;
+            font-family: 'Cairo', sans-serif;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+        input:focus, select:focus {
+            outline: none;
+            border-color: var(--primary-color);
+            box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.25);
+        }
+
+        .btn {
+            display: inline-block;
+            background: var(--primary-color);
+            color: #fff;
+            padding: 10px 20px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: 600;
+            font-family: 'Cairo', sans-serif;
+            text-align: center;
+            transition: background-color 0.2s;
+            width: 100%;
+        }
+        .btn:hover {
+            background: var(--primary-hover);
+        }
+        .btn-secondary { background-color: var(--secondary-color); }
+        .btn-secondary:hover { background-color: #5a6268; }
+        .btn-success { background-color: var(--success-color); }
+        .btn-success:hover { background-color: #218838; }
+        .btn-danger { background-color: var(--error-color); }
+        .btn-danger:hover { background-color: #c82333; }
+
+        #status-bar {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background-color: #333;
+            color: white;
+            padding: 10px 20px;
+            font-size: 14px;
+            z-index: 1001;
+            display: none;
+            transition: opacity 0.5s;
+        }
+        #status-bar.success { background-color: var(--success-color); }
+        #status-bar.error { background-color: var(--error-color); }
+
+        #texts-list {
+            list-style: none;
+            padding: 0;
+        }
+        .text-item {
+            padding: 15px;
+            border: 1px solid var(--border-color);
+            border-radius: 5px;
+            margin-bottom: 10px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .text-item.main {
+            background-color: #e9ecef;
+        }
+        .text-item-controls {
+            display: flex;
+            gap: 10px;
+        }
+        .text-item-controls .btn {
+            width: auto;
+            padding: 5px 10px;
+            font-size: 14px;
+        }
+
+        #video-result {
+            display: none;
+            text-align: center;
+        }
+        #video-player {
+            max-width: 100%;
+            border: 1px solid var(--border-color);
+            margin-top: 15px;
+        }
+
+        #progress-container {
+            display: none;
+            margin-top: 15px;
+        }
+        #progress-bar {
+            width: 100%;
+            height: 25px;
+            background-color: #e9ecef;
+            border-radius: 5px;
+            overflow: hidden;
+            border: 1px solid var(--border-color);
+        }
+        #progress-bar-fill {
+            width: 0%;
+            height: 100%;
+            background-color: var(--success-color);
+            transition: width 0.5s ease-in-out;
+            text-align: center;
+            color: white;
+            font-weight: bold;
+            line-height: 25px;
+        }
+
+        .filter-panel {
+            margin-top: 22px;
+            padding: 18px;
+            border: 1px dashed #9bbde2;
+            border-radius: 8px;
+            background: #f7fbff;
+        }
+        .filter-panel h3 {
+            color: var(--primary-color);
+            font-size: 1.05rem;
+            margin-bottom: 5px;
+        }
+        .filter-help, .filter-note {
+            color: #5f6b76;
+            font-size: 0.9rem;
+            margin-bottom: 12px;
+        }
+        .filter-controls {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 12px;
+            align-items: start;
+        }
+        .filter-controls .form-group { margin-bottom: 8px; }
+        #filter-surahs {
+            width: 100%;
+            min-height: 170px;
+            padding: 8px;
+            border: 1px solid var(--border-color);
+            border-radius: 5px;
+            background: #fff;
+            font-family: 'Cairo', sans-serif;
+        }
+        .filter-checkbox {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin: 4px 0 12px;
+            font-weight: 400;
+        }
+        .filter-checkbox input { width: auto; }
+        .filter-panel > .btn { max-width: 420px; }
+        .filter-note { margin: 10px 0 0; }
+        .filter-result {
+            margin-top: 12px;
+            padding: 12px;
+            border-radius: 6px;
+            background: #eef8f1;
+            border: 1px solid #b9dfc4;
+            color: #205c32;
+        }
+        .filter-result a { display: inline-block; margin: 6px 12px 0 0; color: #075ca8; font-weight: 600; }
+        @media (max-width: 600px) {
+            .filter-panel { padding: 12px; }
+            .filter-panel > .btn { max-width: none; }
+        }
+
+        /* تبويبات اللوحة ذات الصفحة الواحدة */
+        .tab-nav {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            padding: 8px;
+            margin-bottom: 18px;
+            background: #fff;
+            border: 1px solid var(--border-color);
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(0,0,0,.04);
+            scrollbar-width: thin;
+        }
+        .tab-btn {
+            flex: 0 0 auto;
+            border: 1px solid transparent;
+            border-radius: 8px;
+            padding: 9px 15px;
+            background: transparent;
+            color: #344054;
+            cursor: pointer;
+            font: 600 14px 'Cairo', sans-serif;
+            white-space: nowrap;
+        }
+        .tab-btn:hover { background: #f1f6fc; }
+        .tab-btn.active { color: #fff; background: var(--primary-color); box-shadow: 0 3px 8px rgba(0,123,255,.18); }
+        .tab-panel { display: none; }
+        .tab-panel.active { display: block; animation: panelIn .18s ease-out; }
+        @keyframes panelIn { from { opacity: .55; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+        /* استوديو Composition */
+        .composition-card { padding: 22px; }
+        .composition-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; }
+        .composition-heading h2 { margin-bottom:7px; }
+        .composition-help { color:#667085; margin-bottom:18px; }
+        .composition-live { display:inline-flex; align-items:center; gap:7px; padding:5px 10px; border-radius:30px; background:#eefaf2; color:#237344; font-size:12px; font-weight:700; white-space:nowrap; }
+        .composition-live span { width:8px; height:8px; border-radius:50%; background:#22a06b; box-shadow:0 0 0 4px #d8f4e2; }
+        .composition-layout { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(280px,.8fr); gap:22px; align-items:start; }
+        .composition-stage-column { min-width:0; }
+        .stage-toolbar { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin:0 0 10px; color:#667085; font-size:13px; }
+        .stage-toolbar select { width:auto; min-width:180px; max-width:100%; padding:6px 9px; background:#fff; }
+        .stage-toggle { display:flex; align-items:center; gap:7px; margin:0; font-weight:400; }
+        .stage-toggle input { width:auto; }
+        .stage-shell { padding:14px; border:1px solid #dce2e8; border-radius:12px; background:linear-gradient(45deg,#e9edf2 25%,transparent 25%),linear-gradient(-45deg,#e9edf2 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#e9edf2 75%),linear-gradient(-45deg,transparent 75%,#e9edf2 75%); background-size:20px 20px; background-position:0 0,0 10px,10px -10px,-10px 0; }
+        .composition-stage { position:relative; width:min(100%,900px); aspect-ratio:16/9; margin:0 auto; overflow:hidden; background:#111; border:1px solid rgba(0,0,0,.18); border-radius:5px; box-shadow:0 8px 24px rgba(16,24,40,.18); isolation:isolate; }
+        .composition-stage.vertical { width:min(100%,430px); aspect-ratio:9/16; }
+        .composition-background { position:absolute; inset:0; z-index:0; overflow:hidden; background:#111; }
+        .composition-background img,.composition-background video { width:100%; height:100%; object-fit:cover; display:block; }
+        .composition-background.fit img,.composition-background.fit video { object-fit:contain; }
+        .composition-layers { position:absolute; inset:0; z-index:2; overflow:hidden; }
+        .composition-text-layer { position:absolute; transform:translate(-50%,-50%); max-width:94%; text-align:center; white-space:pre-wrap; direction:rtl; line-height:1.28; font-weight:700; cursor:grab; user-select:none; touch-action:none; padding:2px 4px; border:1px dashed transparent; border-radius:4px; filter:drop-shadow(0 1px 1px rgba(0,0,0,.18)); }
+        .composition-text-layer.selected { border-color:#35a4ff; background:rgba(0,123,255,.08); cursor:grabbing; }
+        .composition-empty { position:absolute; z-index:1; inset:0; display:flex; align-items:center; justify-content:center; padding:20px; text-align:center; color:#d0d5dd; font-size:14px; pointer-events:none; }
+        .composition-status { color:#667085; font-size:12px; margin-top:10px; min-height:22px; }
+        .composition-controls { border:1px solid var(--border-color); border-radius:10px; padding:16px; background:#fbfcfe; }
+        .composition-controls h3 { color:#1d2939; margin-bottom:14px; font-size:17px; }
+        .composition-controls input[type=range] { width:100%; accent-color:var(--primary-color); }
+        .composition-controls input[type=color] { width:100%; height:42px; border:1px solid var(--border-color); border-radius:7px; padding:3px; background:#fff; cursor:pointer; }
+        .composition-controls input[type=range] + span { font-variant-numeric:tabular-nums; }
+        .composition-controls select { background:#fff; }
+        .control-pair { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+        .position-title { margin:3px 0 8px; padding-top:10px; border-top:1px solid var(--border-color); font-weight:700; color:#344054; }
+        .control-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px; }
+        .control-actions .btn { padding:9px 8px; font-size:13px; }
+        .control-note { color:#667085; font-size:11px; margin-top:12px; line-height:1.7; }
+        .color-input { min-height:42px; }
+        .text-item { gap:12px; }
+        .text-item > span { overflow-wrap:anywhere; }
+        .text-item-controls { flex-wrap:wrap; }
+        .text-item-controls .btn { white-space:nowrap; }
+        @media (max-width:900px) { .composition-layout { grid-template-columns:1fr; } .composition-controls { order:-1; } }
+        @media (max-width:600px) {
+            .tab-nav { margin-inline:-4px; }
+            .composition-card { padding:14px; }
+            .stage-shell { padding:6px; }
+            .composition-stage { width:100%; }
+            .composition-stage.vertical { width:min(100%,330px); }
+            .control-actions { grid-template-columns:1fr; }
+        }
+    </style>
+</head>
+<body>
+
+    <header>
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <h1>لوحة تحكم توليد الفيديو</h1>
+            <span style="font-size:12px;font-weight:700;color:#087443;background:#e8f7ee;border:1px solid #b7e4c7;border-radius:20px;padding:4px 10px;">Composition Studio V2 - النسخة الجديدة</span>
+        </div>
+        <button id="reset-btn" class="btn btn-danger" style="width: auto;">إعادة تعيين الكل</button>
+    </header>
+
+    <div class="container">
+        <nav class="tab-nav" aria-label="أقسام لوحة التحكم">
+            <button type="button" class="tab-btn active" data-panel="panel-compose">Composition - التصميم</button>
+            <button type="button" class="tab-btn" data-panel="panel-files">الملفات والفلترة</button>
+            <button type="button" class="tab-btn" data-panel="panel-background">الخلفيات</button>
+            <button type="button" class="tab-btn" data-panel="panel-texts">إدارة النصوص</button>
+            <button type="button" class="tab-btn" data-panel="panel-settings">إعدادات الفيديو</button>
+            <button type="button" class="tab-btn" data-panel="panel-generate">التوليد</button>
+            <button type="button" class="tab-btn" data-panel="panel-result">النتيجة</button>
+        </nav>
+        <section class="tab-panel active" id="panel-compose">
+            <div class="card composition-card">
+                <div class="composition-heading">
+                    <div>
+                        <h2>Composition Studio - استوديو تصميم الفيديو</h2>
+                        <p class="composition-help">شاهد شكل الفيديو قبل التوليد. اسحب أي نص بالماوس لتغيير مكانه، أو استخدم أدوات التحكم لتعديل اللون والحجم والحواف بدقة.</p>
+                    </div>
+                    <span class="composition-live"><span></span> معاينة مباشرة</span>
+                </div>
+                <div class="composition-layout">
+                    <div class="composition-stage-column">
+                        <div class="stage-toolbar">
+                            <span id="composition-size-label">معاينة 16:9</span>
+                            <select id="composition-media-select" aria-label="اختيار خلفية المعاينة"><option value="">لا توجد خلفية مرفوعة</option></select>
+                            <label class="stage-toggle"><input type="checkbox" id="comp-hide-background"> إخفاء الخلفية لفحص النص</label>
+                        </div>
+                        <div class="stage-shell">
+                            <div id="composition-stage" class="composition-stage">
+                                <div id="composition-background" class="composition-background"></div>
+                                <div id="composition-layers" class="composition-layers"></div>
+                                <div id="composition-empty" class="composition-empty">ارفع خلفية من قسم «الخلفيات» لعرضها هنا</div>
+                            </div>
+                        </div>
+                        <div id="composition-status" class="composition-status">يتم عرض مثال للنص الرئيسي حتى يتم رفع ملف JSON أو فلترة التفريغ.</div>
+                    </div>
+                    <aside class="composition-controls">
+                        <h3>خصائص النص المحدد</h3>
+                        <div class="form-group">
+                            <label for="composition-text-select">اختر النص المراد تعديله</label>
+                            <select id="composition-text-select"><option value="0">النص الرئيسي</option></select>
+                        </div>
+                        <div class="form-group">
+                            <label for="comp-font-size">حجم النص <strong id="comp-font-size-value">40</strong></label>
+                            <input type="range" id="comp-font-size" min="8" max="180" value="40">
+                        </div>
+                        <div class="control-pair">
+                            <div class="form-group">
+                                <label for="comp-text-color">لون النص</label>
+                                <input type="color" id="comp-text-color" value="#ffffff" class="color-input">
+                            </div>
+                            <div class="form-group">
+                                <label for="comp-outline-color">لون الحواف</label>
+                                <input type="color" id="comp-outline-color" value="#000000" class="color-input">
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="comp-outline-size">سمك الحواف <strong id="comp-outline-size-value">3</strong></label>
+                            <input type="range" id="comp-outline-size" min="0" max="20" value="3">
+                        </div>
+                        <div class="position-title">مكان النص داخل الفيديو</div>
+                        <div class="form-group">
+                            <label for="comp-x">أفقي (يمين / يسار) <strong id="comp-x-value">50%</strong></label>
+                            <input type="range" id="comp-x" min="0" max="100" value="50">
+                        </div>
+                        <div class="form-group">
+                            <label for="comp-y">رأسي (أعلى / أسفل) <strong id="comp-y-value">90%</strong></label>
+                            <input type="range" id="comp-y" min="0" max="100" value="90">
+                        </div>
+                        <div class="control-actions">
+                            <button type="button" id="comp-center-text" class="btn btn-secondary">توسيط النص</button>
+                            <button type="button" id="comp-open-files" class="btn">الانتقال للملفات</button>
+                        </div>
+                        <p class="control-note">التعديلات تُحفظ تلقائيًا في إعدادات التوليد. المعاينة تقريبية لكنها تحافظ على نسبة أبعاد الفيديو ومكان النص وحجمه وألوانه.</p>
+                    </aside>
+                </div>
+            </div>
+        </section>
+
+        <!-- الخطوة 1: رفع الملفات الأساسية -->
+        <section class="tab-panel" id="panel-files">
+        <div class="card">
+            <h2>الخطوة 1: رفع الملفات الأساسية</h2>
+            <div class="grid">
+                <div class="form-group">
+                    <label for="json-file">ملف JSON (النصوص والتوقيت)</label>
+                    <input type="file" id="json-file" accept=".json">
+                </div>
+                <div class="form-group">
+                    <label for="audio-file">ملف الصوت</label>
+                    <input type="file" id="audio-file" accept="audio/*">
+                </div>
+                <div class="form-group">
+                    <label for="font-file">ملف الخط الافتراضي</label>
+                    <input type="file" id="font-file" accept=".ttf,.otf">
+                </div>
+            </div>
+
+            <div class="filter-panel">
+                <h3>أو ارفع ملف التفريغ (TXT أو SRT) لفلترته تلقائيًا</h3>
+                <p class="filter-help">اختر ملف التفريغ ذي التوقيتات، وحدد السورة أو السور. سيتم إنشاء JSON واعتماده تلقائيًا بدلًا من رفع ملف JSON يدويًا.</p>
+                <div class="filter-controls">
+                    <div class="form-group">
+                        <label for="transcript-file">ملف التفريغ (TXT / SRT)</label>
+                        <input type="file" id="transcript-file" accept=".txt,.srt,text/plain,application/x-subrip">
+                    </div>
+                    <div class="form-group">
+                        <label for="filter-surah-search">ابحث عن السورة</label>
+                        <input type="text" id="filter-surah-search" placeholder="اكتب اسم السورة للبحث...">
+                    </div>
+                    <div class="form-group filter-surah-select-group">
+                        <label for="filter-surahs">السورة أو السور (يمكن تحديد أكثر من سورة باستخدام Ctrl أو Shift)</label>
+                        <select id="filter-surahs" multiple size="7" disabled>
+                            <option>جاري تحميل قائمة السور...</option>
+                        </select>
+                    </div>
+                </div>
+                <label class="filter-checkbox" for="keep-unmatched">
+                    <input type="checkbox" id="keep-unmatched" checked>
+                    الاحتفاظ بالكلمات غير المطابقة وإظهارها في تقرير المراجعة
+                </label>
+                <button id="filter-transcript-btn" class="btn btn-success" type="button" disabled>تصحيح التفريغ وتحويله إلى JSON تلقائيًا</button>
+                <div id="filter-reference-note" class="filter-note">يتم تحميل قائمة السور من ملف ARQURAN.TXT الموجود بجوار ملف تشغيل Python.</div>
+                <div id="filter-result" class="filter-result" style="display:none"></div>
+            </div>
+        </div>
+        </section>
+
+        <!-- الخطوة 2: إدارة وسائط الخلفية -->
+        <section class="tab-panel" id="panel-background">
+        <div class="card">
+            <h2>الخطوة 2: إدارة وسائط الخلفية</h2>
+            <div class="grid">
+                <div class="form-group">
+                    <label for="media-files">رفع وسائط (صور أو فيديوهات من نفس النوع فقط)</label>
+                    <input type="file" id="media-files" multiple accept="image/*,video/*">
+                </div>
+                <div class="form-group">
+                    <label for="pexels-query">أو جلب من Pexels</label>
+                    <input type="text" id="pexels-query" placeholder="مثال: طبيعة، سماء، تقنية">
+                    <div style="display: flex; gap: 10px; margin-top: 10px;">
+                        <button id="fetch-pexels-videos" class="btn btn-secondary">جلب فيديوهات</button>
+                        <button id="fetch-pexels-photos" class="btn btn-secondary">جلب صور</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        </section>
+
+        <!-- الخطوة 3: إدارة النصوص -->
+        <section class="tab-panel" id="panel-texts">
+        <div class="card">
+            <h2>الخطوة 3: إدارة النصوص</h2>
+            <ul id="texts-list">
+                <!-- سيتم ملء النصوص هنا عبر JavaScript -->
+            </ul>
+            <div class="form-group" style="margin-top: 20px;">
+                <label for="new-text-input">إضافة نص ثابت جديد</label>
+                <input type="text" id="new-text-input" placeholder="اكتب النص هنا...">
+                <button id="add-text-btn" class="btn" style="margin-top: 10px;">إضافة نص</button>
+                <button type="button" class="btn btn-secondary" style="margin-top: 8px;" data-open-composition>فتح Composition لتحريك النصوص وتنسيقها</button>
+            </div>
+        </div>
+        </section>
+
+        <!-- الخطوة 4: إعدادات الفيديو النهائية -->
+        <section class="tab-panel" id="panel-settings">
+        <div class="card">
+            <h2>الخطوة 4: إعدادات الفيديو النهائية</h2>
+            <div class="grid">
+                <div class="form-group">
+                    <label for="output-filename">اسم الملف النهائي</label>
+                    <input type="text" id="output-filename" value="final_video.mp4">
+                </div>
+                <div class="form-group">
+                    <label for="design">تصميم الفيديو</label>
+                    <select id="design">
+                        <option value="يوتيوب">يوتيوب (عرضي)</option>
+                        <option value="تيك توك">تيك توك (طولي)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="quality">جودة الفيديو</label>
+                    <select id="quality">
+                        <option value="HD">HD (720p)</option>
+                        <option value="FullHD" selected>FullHD (1080p)</option>
+                        <option value="2K">2K</option>
+                        <option value="4K">4K</option>
+                    </select>
+                </div>
+                 <div class="form-group">
+                    <label for="fps">الإطارات في الثانية (FPS)</label>
+                    <input type="number" id="fps" value="30" min="1">
+                </div>
+                <div class="form-group">
+                    <label for="scale-mode">تحجيم الوسائط</label>
+                    <select id="scale-mode">
+                        <option value="fit_center">ملائمة مع توسيط (Fit & Pad)</option>
+                        <option value="center_crop">ملء مع قص (Crop to Fill)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="video-mode">وضع عرض الفيديو (للخلفيات المتحركة)</label>
+                    <select id="video-mode">
+                        <option value="loop">تكرار (Loop)</option>
+                        <option value="sequence">تتابع (Sequence)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="video-clip-duration">مدة المقطع (لوضع التتابع)</label>
+                    <input type="number" id="video-clip-duration" value="20" min="1">
+                </div>
+            </div>
+        </div>
+        </section>
+
+        <!-- الخطوة 5: توليد الفيديو -->
+        <section class="tab-panel" id="panel-generate">
+        <div class="card">
+            <h2>الخطوة 5: توليد الفيديو</h2>
+            <p>بعد التأكد من جميع الإعدادات، اضغط على الزر لبدء عملية التوليد. قد تستغرق العملية وقتاً طويلاً.</p>
+            <button id="generate-btn" class="btn btn-success" style="margin-top: 15px; font-size: 18px;">🚀 ابدأ توليد الفيديو</button>
+            
+            <div id="progress-container">
+                <p id="progress-label">جاري التوليد...</p>
+                <div id="progress-bar">
+                    <div id="progress-bar-fill">0%</div>
+                </div>
+            </div>
+        </div>
+        </section>
+
+        <!-- قسم عرض النتيجة -->
+        <section class="tab-panel" id="panel-result">
+        <div id="video-result" class="card">
+            <h2>الفيديو جاهز!</h2>
+            <video id="video-player" controls></video>
+            <a id="download-link" class="btn" style="margin-top: 15px;">تحميل الفيديو</a>
+        </div>
+        </section>
+    </div>
+
+    <div id="status-bar"></div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const API_URL = ((window.location.protocol === 'http:' || window.location.protocol === 'https:') ? window.location.origin : 'http://127.0.0.1:8010').replace(/\/$/, '');
+
+            // --- عناصر الواجهة ---
+            const jsonFileInput = document.getElementById('json-file');
+            const transcriptFileInput = document.getElementById('transcript-file');
+            const filterSurahSearch = document.getElementById('filter-surah-search');
+            const filterSurahsSelect = document.getElementById('filter-surahs');
+            const keepUnmatchedCheckbox = document.getElementById('keep-unmatched');
+            const filterTranscriptBtn = document.getElementById('filter-transcript-btn');
+            const filterReferenceNote = document.getElementById('filter-reference-note');
+            const filterResult = document.getElementById('filter-result');
+            const audioFileInput = document.getElementById('audio-file');
+            const fontFileInput = document.getElementById('font-file');
+            const mediaFilesInput = document.getElementById('media-files');
+            const pexelsQueryInput = document.getElementById('pexels-query');
+            const fetchPexelsVideosBtn = document.getElementById('fetch-pexels-videos');
+            const fetchPexelsPhotosBtn = document.getElementById('fetch-pexels-photos');
+            const textsList = document.getElementById('texts-list');
+            const newTextInput = document.getElementById('new-text-input');
+            const addTextBtn = document.getElementById('add-text-btn');
+            const generateBtn = document.getElementById('generate-btn');
+            const resetBtn = document.getElementById('reset-btn');
+            const statusBar = document.getElementById('status-bar');
+            const videoResultDiv = document.getElementById('video-result');
+            const videoPlayer = document.getElementById('video-player');
+            const downloadLink = document.getElementById('download-link');
+            const progressContainer = document.getElementById('progress-container');
+            const progressBarFill = document.getElementById('progress-bar-fill');
+            const progressLabel = document.getElementById('progress-label');
+            const compositionStage = document.getElementById('composition-stage');
+            const compositionBackground = document.getElementById('composition-background');
+            const compositionLayers = document.getElementById('composition-layers');
+            const compositionEmpty = document.getElementById('composition-empty');
+            const compositionStatus = document.getElementById('composition-status');
+            const compositionTextSelect = document.getElementById('composition-text-select');
+            const compFontSize = document.getElementById('comp-font-size');
+            const compTextColor = document.getElementById('comp-text-color');
+            const compOutlineColor = document.getElementById('comp-outline-color');
+            const compOutlineSize = document.getElementById('comp-outline-size');
+            const compX = document.getElementById('comp-x');
+            const compY = document.getElementById('comp-y');
+            const compHideBackground = document.getElementById('comp-hide-background');
+            const compositionSizeLabel = document.getElementById('composition-size-label');
+            const compositionMediaSelect = document.getElementById('composition-media-select');
+            let textConfigs = [];
+            let selectedTextId = 0;
+            let compositionSampleText = 'بسم الله الرحمن الرحيم';
+            let compositionMedia = [];
+            let compositionFontFaceName = '';
+
+            // --- دوال مساعدة ---
+            const showStatus = (message, isError = false) => {
+                statusBar.textContent = message;
+                statusBar.className = isError ? 'error' : 'success';
+                statusBar.style.display = 'block';
+                setTimeout(() => {
+                    statusBar.style.display = 'none';
+                }, 5000);
+            };
+
+            const uploadFile = async (endpoint, file) => {
+                if (!file) return;
+                const formData = new FormData();
+                formData.append('file', file);
+                try {
+                    const response = await fetch(`${API_URL}${endpoint}`, { method: 'POST', body: formData });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'Upload failed');
+                    showStatus(`تم رفع: ${file.name}`);
+                    if (endpoint === '/upload/json') await refreshCompositionPreview();
+                    if (endpoint === '/upload/font') {
+                        compositionFontFaceName = '';
+                        await loadCompositionFont();
+                    }
+                } catch (error) {
+                    showStatus(`تعذر الاتصال بخادم Python. شغّل المشروع من تشغيل_المشروع.bat ثم افتح http://127.0.0.1:8010/ — ${error.message}`, true);
+                }
+            };
+            
+            const uploadMultipleFiles = async (endpoint, files) => {
+                if (files.length === 0) return;
+                const isImage = file => file.type.startsWith('image/');
+                const hasImages = Array.from(files).some(isImage);
+                const hasVideos = Array.from(files).some(file => file.type.startsWith('video/'));
+                if (hasImages && hasVideos) {
+                    showStatus('ارفع الصور وحدها أو الفيديوهات وحدها؛ لا تخلط النوعين في نفس عملية التوليد.', true);
+                    mediaFilesInput.value = '';
+                    return;
+                }
+                const formData = new FormData();
+                for (const file of files) {
+                    formData.append('files', file);
+                }
+                try {
+                    const response = await fetch(`${API_URL}${endpoint}`, { method: 'POST', body: formData });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'Upload failed');
+                    showStatus(`تم رفع ${files.length} ملف وسائط.`);
+                    await refreshCompositionPreview();
+                } catch (error) {
+                    showStatus(`تعذر الاتصال بخادم Python. شغّل تشغيل_المشروع.bat — ${error.message}`, true);
+                }
+            };
+
+            // --- ربط الأحداث ---
+            jsonFileInput.addEventListener('change', () => uploadFile('/upload/json', jsonFileInput.files[0]));
+            filterTranscriptBtn.addEventListener('click', filterTranscript);
+            filterSurahSearch.addEventListener('input', filterSurahOptions);
+            audioFileInput.addEventListener('change', () => uploadFile('/upload/audio', audioFileInput.files[0]));
+            fontFileInput.addEventListener('change', () => uploadFile('/upload/font', fontFileInput.files[0]));
+            mediaFilesInput.addEventListener('change', () => uploadMultipleFiles('/upload/media', mediaFilesInput.files));
+
+            fetchPexelsVideosBtn.addEventListener('click', () => fetchFromPexels('videos'));
+            fetchPexelsPhotosBtn.addEventListener('click', () => fetchFromPexels('photos'));
+            
+            addTextBtn.addEventListener('click', addText);
+            generateBtn.addEventListener('click', generateVideo);
+            resetBtn.addEventListener('click', resetAll);
+            setupTabs();
+            setupCompositionControls();
+            document.getElementById('comp-open-files').addEventListener('click', () => switchTab('panel-files'));
+            document.querySelectorAll('[data-open-composition]').forEach(button => button.addEventListener('click', () => switchTab('panel-compose')));
+            document.getElementById('design').addEventListener('change', updateCompositionAspect);
+            document.getElementById('quality').addEventListener('change', renderComposition);
+            document.getElementById('scale-mode').addEventListener('change', renderComposition);
+
+            // --- منطق الواجهة ---
+            async function loadFilterSurahs() {
+                try {
+                    const response = await fetch(`${API_URL}/filter/surahs`);
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'تعذر تحميل قائمة السور');
+                    filterSurahsSelect.innerHTML = '';
+                    result.surahs.forEach(surah => {
+                        const option = document.createElement('option');
+                        option.value = String(surah.order);
+                        option.textContent = surah.display;
+                        filterSurahsSelect.appendChild(option);
+                    });
+                    filterSurahsSelect.disabled = false;
+                    filterTranscriptBtn.disabled = false;
+                    filterReferenceNote.textContent = `تم تحميل ${result.surahs.length} سورة من ملف ARQURAN.TXT. حدد السورة أو السور المناسبة للتفريغ.`;
+                } catch (error) {
+                    filterSurahsSelect.innerHTML = '<option>تعذر تحميل قائمة السور</option>';
+                    filterReferenceNote.textContent = error.message;
+                    filterReferenceNote.style.color = 'var(--error-color)';
+                }
+            }
+
+            function filterSurahOptions() {
+                const query = filterSurahSearch.value.trim().toLocaleLowerCase();
+                Array.from(filterSurahsSelect.options).forEach(option => {
+                    option.hidden = !!query && !option.textContent.toLocaleLowerCase().includes(query);
+                });
+            }
+
+            async function filterTranscript() {
+                const transcriptFile = transcriptFileInput.files[0];
+                const selectedSurahs = Array.from(filterSurahsSelect.selectedOptions).map(option => option.value);
+                if (!transcriptFile) {
+                    showStatus('اختر ملف التفريغ (TXT أو SRT) أولًا.', true);
+                    return;
+                }
+                if (selectedSurahs.length === 0) {
+                    showStatus('حدد السورة أو السور التي يحتويها ملف التفريغ.', true);
+                    return;
+                }
+
+                const formData = new FormData();
+                formData.append('file', transcriptFile);
+                formData.append('surah_orders', selectedSurahs.join(','));
+                formData.append('keep_unmatched', keepUnmatchedCheckbox.checked ? 'true' : 'false');
+
+                filterTranscriptBtn.disabled = true;
+                filterTranscriptBtn.textContent = 'جاري تصحيح التفريغ...';
+                filterResult.style.display = 'none';
+                showStatus('جاري فلترة التفريغ وتحويله إلى JSON...');
+                try {
+                    const response = await fetch(`${API_URL}/filter/transcript`, { method: 'POST', body: formData });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'فشلت عملية الفلترة');
+
+                    filterResult.innerHTML = '';
+                    const summary = document.createElement('p');
+                    summary.textContent = `تمت الفلترة بنجاح واعتماد JSON تلقائيًا. السورة/السور: ${result.surah} — نسبة التطابق: ${result.coverage}% — المقاطع الناتجة: ${result.segments_count}.${result.note ? ' ⚠️ ' + result.note : ''}`;
+                    filterResult.appendChild(summary);
+                    const links = [
+                        ['تنزيل JSON المصحح', result.json_download_url],
+                        ['تنزيل TXT المصحح', result.text_download_url],
+                        ['تنزيل تقرير المراجعة', result.report_download_url]
+                    ];
+                    links.forEach(([label, path]) => {
+                        const link = document.createElement('a');
+                        link.href = `${API_URL}${path}`;
+                        link.textContent = label;
+                        link.download = '';
+                        link.target = '_blank';
+                        filterResult.appendChild(link);
+                    });
+                    filterResult.style.display = 'block';
+                    filterReferenceNote.textContent = 'أصبح ملف JSON المصحح هو الملف المعتمد في الخطوة الأولى. يمكنك الآن متابعة رفع الصوت والخلفية والخط ثم توليد الفيديو.';
+                    filterReferenceNote.style.color = 'var(--success-color)';
+                    showStatus(result.message);
+                    await refreshCompositionPreview();
+                } catch (error) {
+                    showStatus(`فشلت فلترة التفريغ: ${error.message}`, true);
+                } finally {
+                    filterTranscriptBtn.disabled = false;
+                    filterTranscriptBtn.textContent = 'تصحيح التفريغ وتحويله إلى JSON تلقائيًا';
+                }
+            }
+
+            async function fetchFromPexels(mediaType) {
+                const query = pexelsQueryInput.value.trim();
+                if (!query) {
+                    showStatus('الرجاء إدخال كلمة بحث لـ Pexels', true);
+                    return;
+                }
+                showStatus(`جاري جلب ${mediaType} من Pexels...`);
+                try {
+                    const response = await fetch(`${API_URL}/fetch/pexels?query=${encodeURIComponent(query)}&media_type=${mediaType}&count=10`, { method: 'POST' });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'Failed to fetch');
+                    showStatus(result.message);
+                    pexelsQueryInput.value = '';
+                } catch (error) {
+                    showStatus(`خطأ في جلب البيانات: ${error.message}`, true);
+                }
+            }
+
+            async function loadTexts() {
+                try {
+                    const response = await fetch(`${API_URL}/texts`);
+                    const texts = await response.json();
+                    if (!response.ok) throw new Error('تعذر تحميل النصوص');
+                    textConfigs = texts;
+                    textsList.innerHTML = '';
+                    compositionTextSelect.innerHTML = '';
+                    texts.forEach(text => {
+                        const option = document.createElement('option');
+                        option.value = String(text.id);
+                        option.textContent = text.is_main ? 'النص الرئيسي (من ملف JSON)' : text.text;
+                        compositionTextSelect.appendChild(option);
+
+                        const li = document.createElement('li');
+                        li.className = `text-item ${text.is_main ? 'main' : ''}`;
+                        const label = document.createElement('span');
+                        label.textContent = text.is_main ? 'النص الرئيسي (من JSON)' : text.text;
+                        const controls = document.createElement('div');
+                        controls.className = 'text-item-controls';
+                        const editButton = document.createElement('button');
+                        editButton.type = 'button';
+                        editButton.className = 'btn btn-secondary';
+                        editButton.textContent = 'تعديل في Composition';
+                        editButton.addEventListener('click', () => {
+                            chooseCompositionText(text.id);
+                            switchTab('panel-compose');
+                        });
+                        controls.appendChild(editButton);
+                        if (!text.is_main) {
+                            const deleteButton = document.createElement('button');
+                            deleteButton.type = 'button';
+                            deleteButton.className = 'btn btn-danger';
+                            deleteButton.textContent = 'حذف';
+                            deleteButton.addEventListener('click', () => deleteText(text.id));
+                            controls.appendChild(deleteButton);
+                        }
+                        li.append(label, controls);
+                        textsList.appendChild(li);
+                    });
+
+                    if (!textConfigs.some(item => item.id === selectedTextId)) {
+                        selectedTextId = textConfigs.length ? textConfigs[0].id : 0;
+                    }
+                    compositionTextSelect.value = String(selectedTextId);
+                    syncCompositionControls();
+                    await loadCompositionFont();
+                    renderComposition();
+                } catch (error) {
+                    showStatus(`فشل في تحميل قائمة النصوص: ${error.message}`, true);
+                }
+            }
+
+            async function addText() {
+                const text = newTextInput.value.trim();
+                if (!text) {
+                    showStatus('اكتب النص قبل إضافته.', true);
+                    return;
+                }
+                try {
+                    const response = await fetch(`${API_URL}/texts`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ text })
+                    });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'تعذر إضافة النص');
+                    newTextInput.value = '';
+                    selectedTextId = result.id;
+                    await loadTexts();
+                    chooseCompositionText(result.id);
+                    switchTab('panel-compose');
+                    showStatus('تمت إضافة النص. اسحبه داخل المعاينة لتحديد مكانه.');
+                } catch (error) {
+                    showStatus(error.message, true);
+                }
+            }
+
+            async function deleteText(id) {
+                if (!confirm('هل أنت متأكد من حذف هذا النص؟')) return;
+                try {
+                    const response = await fetch(`${API_URL}/texts/${id}`, { method: 'DELETE' });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'تعذر حذف النص');
+                    await loadTexts();
+                    showStatus('تم حذف النص.');
+                } catch (error) {
+                    showStatus(`فشل حذف النص: ${error.message}`, true);
+                }
+            }
+
+            function getSelectedText() {
+                return textConfigs.find(item => Number(item.id) === Number(selectedTextId));
+            }
+
+            function chooseCompositionText(id) {
+                selectedTextId = Number(id);
+                compositionTextSelect.value = String(selectedTextId);
+                syncCompositionControls();
+                loadCompositionFont();
+                renderComposition();
+            }
+
+            function syncCompositionControls() {
+                const item = getSelectedText();
+                if (!item) return;
+                compFontSize.value = item.font_size ?? 40;
+                compTextColor.value = item.text_hex || '#FFFFFF';
+                compOutlineColor.value = item.outline_hex || '#000000';
+                compOutlineSize.value = item.outline_size ?? 0;
+                compX.value = Math.round((item.x_ratio ?? 0.5) * 100);
+                compY.value = Math.round((item.y_ratio ?? 0.5) * 100);
+                updateCompositionControlLabels();
+            }
+
+            function updateCompositionControlLabels() {
+                document.getElementById('comp-font-size-value').textContent = compFontSize.value;
+                document.getElementById('comp-outline-size-value').textContent = compOutlineSize.value;
+                document.getElementById('comp-x-value').textContent = `${compX.value}%`;
+                document.getElementById('comp-y-value').textContent = `${compY.value}%`;
+            }
+
+            function setupTabs() {
+                document.querySelectorAll('.tab-btn').forEach(button => {
+                    button.addEventListener('click', () => switchTab(button.dataset.panel));
+                });
+            }
+
+            function switchTab(panelId) {
+                document.querySelectorAll('.tab-panel').forEach(panel => panel.classList.toggle('active', panel.id === panelId));
+                document.querySelectorAll('.tab-btn').forEach(button => button.classList.toggle('active', button.dataset.panel === panelId));
+                if (panelId === 'panel-compose') renderComposition();
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+
+            function updateCompositionAspect() {
+                const vertical = document.getElementById('design').value === 'تيك توك';
+                compositionStage.classList.toggle('vertical', vertical);
+                compositionSizeLabel.textContent = vertical ? 'معاينة 9:16 - تيك توك' : 'معاينة 16:9 - يوتيوب';
+                renderComposition();
+            }
+
+            async function refreshCompositionPreview() {
+                try {
+                    const response = await fetch(`${API_URL}/composition/preview`);
+                    const data = await response.json();
+                    if (!response.ok) throw new Error(data.detail || 'تعذر تحميل بيانات المعاينة');
+                    compositionSampleText = data.sample_text || 'بسم الله الرحمن الرحيم';
+                    compositionMedia = data.media || [];
+                    compositionMediaSelect.innerHTML = '';
+                    if (compositionMedia.length) {
+                        compositionMedia.forEach(media => {
+                            const option = document.createElement('option');
+                            option.value = String(media.index);
+                            option.textContent = media.name;
+                            compositionMediaSelect.appendChild(option);
+                        });
+                        if (!compositionMedia.some(media => String(media.index) === compositionMediaSelect.value)) {
+                            compositionMediaSelect.value = String(compositionMedia[0].index);
+                        }
+                    } else {
+                        const option = document.createElement('option');
+                        option.value = '';
+                        option.textContent = 'لا توجد خلفية مرفوعة';
+                        compositionMediaSelect.appendChild(option);
+                    }
+                    await showCompositionBackground();
+                    renderComposition();
+                    compositionStatus.textContent = data.has_json
+                        ? 'تتم معاينة أول مقطع نصي من ملف JSON المعتمد حاليًا.'
+                        : 'لا يوجد JSON بعد؛ يتم عرض نص تجريبي إلى أن ترفع JSON أو تنفذ الفلترة.';
+                } catch (error) {
+                    compositionStatus.textContent = `تعذر تحديث المعاينة: ${error.message}`;
+                }
+            }
+
+            async function showCompositionBackground() {
+                compositionBackground.innerHTML = '';
+                const selectedIndex = Number(compositionMediaSelect.value);
+                const media = compositionMedia.find(item => item.index === selectedIndex) || compositionMedia[0];
+                if (!media) {
+                    compositionEmpty.style.display = 'flex';
+                    return;
+                }
+                compositionEmpty.style.display = 'none';
+                const source = `${API_URL}/preview/media/${media.index}?v=${Date.now()}`;
+                let element;
+                if (media.kind === 'video') {
+                    element = document.createElement('video');
+                    element.autoplay = true;
+                    element.muted = true;
+                    element.loop = true;
+                    element.playsInline = true;
+                } else {
+                    element = document.createElement('img');
+                    element.alt = 'خلفية الفيديو';
+                }
+                element.src = source;
+                compositionBackground.appendChild(element);
+                compositionStatus.textContent = `الخلفية المعروضة: ${media.name} — يتم عرض أول ملف من الوسائط المرفوعة.`;
+            }
+
+            async function loadCompositionFont() {
+                const item = getSelectedText();
+                if (!item) return;
+                try {
+                    const faceName = `CompositionFont_${item.id}_${Date.now()}`;
+                    const face = new FontFace(faceName, `url("${API_URL}/preview/font/${item.id}?v=${Date.now()}")`);
+                    await face.load();
+                    document.fonts.add(face);
+                    compositionFontFaceName = faceName;
+                    renderComposition();
+                } catch (_) {
+                    compositionFontFaceName = '';
+                    renderComposition();
+                }
+            }
+
+            function getOutputDimensions() {
+                const sizes = { SD: [640, 480], HD: [1280, 720], FullHD: [1920, 1080], '2K': [2560, 1440], '4K': [3840, 2160] };
+                const [w, h] = sizes[document.getElementById('quality').value] || sizes.FullHD;
+                return document.getElementById('design').value === 'يوتيوب' ? [Math.max(w, h), Math.min(w, h)] : [Math.min(w, h), Math.max(w, h)];
+            }
+
+            function renderComposition() {
+                if (!compositionStage || !compositionLayers) return;
+                compositionBackground.classList.toggle('fit', document.getElementById('scale-mode').value === 'fit_center');
+                compositionBackground.style.display = compHideBackground.checked ? 'none' : 'block';
+                const stageWidth = compositionStage.clientWidth || 800;
+                const [outputWidth] = getOutputDimensions();
+                const scale = stageWidth / outputWidth;
+                compositionLayers.innerHTML = '';
+                textConfigs.forEach(item => {
+                    const layer = document.createElement('div');
+                    const isSelected = Number(item.id) === Number(selectedTextId);
+                    layer.className = `composition-text-layer${isSelected ? ' selected' : ''}`;
+                    const value = item.is_main ? compositionSampleText : (item.text || 'نص تجريبي');
+                    layer.textContent = value;
+                    layer.style.left = `${(item.x_ratio ?? 0.5) * 100}%`;
+                    layer.style.top = `${(item.y_ratio ?? 0.5) * 100}%`;
+                    layer.style.color = item.text_hex || '#FFFFFF';
+                    layer.style.fontSize = `${Math.max(8, (item.font_size || 40) * scale)}px`;
+                    layer.style.webkitTextStroke = `${Math.max(0, (item.outline_size || 0) * scale)}px ${item.outline_hex || '#000000'}`;
+                    layer.style.fontFamily = compositionFontFaceName && isSelected ? `"${compositionFontFaceName}", Cairo, sans-serif` : 'Cairo, sans-serif';
+                    layer.title = 'اسحب النص لتغيير مكانه';
+                    attachLayerDrag(layer, item);
+                    layer.addEventListener('click', () => {
+                        if (!isSelected) chooseCompositionText(item.id);
+                    });
+                    compositionLayers.appendChild(layer);
+                });
+                compositionEmpty.style.display = compositionMedia.length ? 'none' : 'flex';
+            }
+
+            function attachLayerDrag(layer, item) {
+                let moved = false;
+                layer.addEventListener('pointerdown', event => {
+                    event.preventDefault();
+                    selectedTextId = Number(item.id);
+                    compositionTextSelect.value = String(selectedTextId);
+                    syncCompositionControls();
+                    compositionLayers.querySelectorAll('.composition-text-layer').forEach(node => node.classList.remove('selected'));
+                    layer.classList.add('selected');
+                    layer.setPointerCapture(event.pointerId);
+                    moved = false;
+                });
+                layer.addEventListener('pointermove', event => {
+                    if (!layer.hasPointerCapture(event.pointerId)) return;
+                    const rect = compositionStage.getBoundingClientRect();
+                    item.x_ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+                    item.y_ratio = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
+                    compX.value = Math.round(item.x_ratio * 100);
+                    compY.value = Math.round(item.y_ratio * 100);
+                    updateCompositionControlLabels();
+                    layer.style.left = `${item.x_ratio * 100}%`;
+                    layer.style.top = `${item.y_ratio * 100}%`;
+                    moved = true;
+                });
+                layer.addEventListener('pointerup', async event => {
+                    if (layer.hasPointerCapture(event.pointerId)) layer.releasePointerCapture(event.pointerId);
+                    if (moved) await saveSelectedPosition();
+                    await loadCompositionFont();
+                });
+                layer.addEventListener('pointercancel', async () => {
+                    if (moved) await saveSelectedPosition();
+                    await loadCompositionFont();
+                });
+            }
+
+            async function saveSelectedPosition() {
+                const item = getSelectedText();
+                if (!item) return;
+                try {
+                    const response = await fetch(`${API_URL}/texts/${item.id}/position`, {
+                        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ x_ratio: Number(item.x_ratio), y_ratio: Number(item.y_ratio) })
+                    });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'تعذر حفظ مكان النص');
+                    Object.assign(item, result);
+                    compositionStatus.textContent = 'تم حفظ مكان النص تلقائيًا.';
+                } catch (error) {
+                    showStatus(`تعذر حفظ مكان النص: ${error.message}`, true);
+                }
+            }
+
+            async function updateTextSettings(id, settings) {
+                try {
+                    const response = await fetch(`${API_URL}/texts/${id}/settings`, {
+                        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(settings)
+                    });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'تعذر تحديث إعدادات النص');
+                    const item = textConfigs.find(text => Number(text.id) === Number(id));
+                    if (item) Object.assign(item, result);
+                    renderComposition();
+                    compositionStatus.textContent = 'تم حفظ شكل النص تلقائيًا.';
+                } catch (error) {
+                    showStatus(`فشل تحديث الإعدادات: ${error.message}`, true);
+                }
+            }
+
+            function setupCompositionControls() {
+                compositionTextSelect.addEventListener('change', () => chooseCompositionText(compositionTextSelect.value));
+                const styleControls = [compFontSize, compTextColor, compOutlineColor, compOutlineSize];
+                styleControls.forEach(control => {
+                    control.addEventListener('input', () => {
+                        const item = getSelectedText();
+                        if (!item) return;
+                        item.font_size = Number(compFontSize.value);
+                        item.text_hex = compTextColor.value.toUpperCase();
+                        item.outline_hex = compOutlineColor.value.toUpperCase();
+                        item.outline_size = Number(compOutlineSize.value);
+                        updateCompositionControlLabels();
+                        renderComposition();
+                    });
+                    control.addEventListener('change', async () => {
+                        const item = getSelectedText();
+                        if (!item) return;
+                        await updateTextSettings(item.id, {
+                            font_size: Number(compFontSize.value),
+                            text_hex: compTextColor.value.toUpperCase(),
+                            outline_hex: compOutlineColor.value.toUpperCase(),
+                            outline_size: Number(compOutlineSize.value)
+                        });
+                    });
+                });
+                [compX, compY].forEach(control => {
+                    control.addEventListener('input', () => {
+                        const item = getSelectedText();
+                        if (!item) return;
+                        item.x_ratio = Number(compX.value) / 100;
+                        item.y_ratio = Number(compY.value) / 100;
+                        updateCompositionControlLabels();
+                        renderComposition();
+                    });
+                    control.addEventListener('change', saveSelectedPosition);
+                });
+                compHideBackground.addEventListener('change', renderComposition);
+                compositionMediaSelect.addEventListener('change', showCompositionBackground);
+                document.getElementById('comp-center-text').addEventListener('click', async () => {
+                    const item = getSelectedText();
+                    if (!item) return;
+                    item.x_ratio = 0.5;
+                    item.y_ratio = 0.5;
+                    syncCompositionControls();
+                    renderComposition();
+                    await saveSelectedPosition();
+                });
+            }
+
+            async function generateVideo() {
+                showStatus('بدأت عملية توليد الفيديو... يرجى الانتظار.');
+                generateBtn.disabled = true;
+                generateBtn.textContent = 'جاري التوليد...';
+                progressContainer.style.display = 'block';
+
+                const formData = new FormData();
+                formData.append('output_filename', document.getElementById('output-filename').value);
+                formData.append('design', document.getElementById('design').value);
+                formData.append('quality', document.getElementById('quality').value);
+                formData.append('fps', document.getElementById('fps').value);
+                // --- إضافة الإعدادات المفقودة ---
+                formData.append('scale_mode', document.getElementById('scale-mode').value);
+                formData.append('video_mode', document.getElementById('video-mode').value);
+                formData.append('video_clip_duration', document.getElementById('video-clip-duration').value);
+
+                try {
+                    const response = await fetch(`${API_URL}/generate`, { method: 'POST', body: formData });
+                    const result = await response.json();
+                    if (response.status !== 202) throw new Error(result.detail || 'Failed to start generation');
+                    
+                    showStatus('بدأت المعالجة في الخلفية. سيتم تحديث الحالة تلقائياً.');
+                    checkVideoStatus();
+
+                } catch (error) {
+                    showStatus(`خطأ في بدء التوليد: ${error.message}`, true);
+                    generateBtn.disabled = false;
+                    generateBtn.textContent = '🚀 ابدأ توليد الفيديو';
+                    progressContainer.style.display = 'none';
+                }
+            }
+
+            let generationPollActive = false;
+            async function checkVideoStatus() {
+                // Polling واحد فقط؛ يمنع تداخل طلبات الحالة إذا تأخر رد السيرفر.
+                if (generationPollActive) return;
+                generationPollActive = true;
+                const startedAt = Date.now();
+                let consecutiveErrors = 0;
+                try {
+                    while (true) {
+                        if (Date.now() - startedAt > 30 * 60 * 1000) {
+                            showStatus('انتهت مهلة انتظار التوليد. تحقق من السيرفر أو أعد المحاولة.', true);
+                            generateBtn.disabled = false;
+                            generateBtn.textContent = '🚀 ابدأ توليد الفيديو';
+                            progressContainer.style.display = 'none';
+                            break;
+                        }
+                        try {
+                            const response = await fetch(`${API_URL}/generation-status?_=${Date.now()}`, { cache: 'no-store' });
+                            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                            const statusData = await response.json();
+                            consecutiveErrors = 0;
+
+                            if (statusData.status === 'completed') {
+                                progressBarFill.style.width = '100%';
+                                progressBarFill.textContent = '100%';
+                                progressLabel.textContent = statusData.message || 'اكتمل توليد الفيديو.';
+                                showStatus('✅ تم توليد الفيديو بنجاح!', false);
+                                videoResultDiv.style.display = 'block';
+                                switchTab('panel-result');
+                                const videoUrl = `${API_URL}/videos/${encodeURIComponent(statusData.filename)}?v=${Date.now()}`;
+                                videoPlayer.src = videoUrl;
+                                videoPlayer.load();
+                                downloadLink.href = videoUrl;
+                                downloadLink.download = statusData.filename;
+                                generateBtn.disabled = false;
+                                generateBtn.textContent = '🚀 ابدأ توليد الفيديو';
+                                progressContainer.style.display = 'none';
+                                break;
+                            } else if (statusData.status === 'failed') {
+                                showStatus(`❌ فشل توليد الفيديو: ${statusData.message || 'خطأ غير معروف'}`, true);
+                                generateBtn.disabled = false;
+                                generateBtn.textContent = '🚀 ابدأ توليد الفيديو';
+                                progressContainer.style.display = 'none';
+                                break;
+                            } else if (statusData.status === 'processing') {
+                                const progress = Number(statusData.progress || 0);
+                                progressBarFill.style.width = `${progress}%`;
+                                progressBarFill.textContent = `${progress}%`;
+                                progressLabel.textContent = statusData.message || 'جاري معالجة الفيديو...';
+                            } else {
+                                progressLabel.textContent = 'في انتظار بدء المعالجة...';
+                            }
+                        } catch (error) {
+                            consecutiveErrors++;
+                            progressLabel.textContent = 'الاتصال بالسيرفر انقطع مؤقتًا، جاري إعادة المحاولة...';
+                            if (consecutiveErrors >= 30) {
+                                showStatus('تعذر الاتصال بالسيرفر لفترة طويلة أثناء التوليد.', true);
+                                generateBtn.disabled = false;
+                                generateBtn.textContent = '🚀 ابدأ توليد الفيديو';
+                                progressContainer.style.display = 'none';
+                                break;
+                            }
+                        }
+                        await new Promise(resolve => setTimeout(resolve, 1000));
+                    }
+                } finally {
+                    generationPollActive = false;
+                }
+            }
+            
+            async function resetAll() {
+                if (!confirm('سيؤدي هذا إلى حذف جميع الملفات المؤقتة وإعادة تعيين الحالة. هل أنت متأكد؟')) return;
+                try {
+                    const response = await fetch(`${API_URL}/cleanup`, { method: 'POST' });
+                    if (!response.ok) {
+                        throw new Error('فشلت استجابة الخادم عند محاولة إعادة التعيين.');
+                    }
+                    showStatus('تمت إعادة تعيين الخادم بنجاح. سيتم تحديث الصفحة الآن...');
+                    // إعادة تحميل الصفحة لتحديث الواجهة بعد التأكد من نجاح العملية
+                    setTimeout(() => location.reload(), 1500); // الانتظار قليلاً ليرى المستخدم الرسالة
+                } catch (error) {
+                    showStatus(`فشل في إعادة تعيين الخادم: ${error.message}`, true);
+                }
+            }
+
+            // --- التحميل الأولي ---
+            loadTexts();
+            loadFilterSurahs();
+            updateCompositionAspect();
+            refreshCompositionPreview();
+        });
+    </script>
+
+</body>
+</html>
