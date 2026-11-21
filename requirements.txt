@@ -1,0 +1,7 @@
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
+Pillow>=10.0
+arabic-reshaper>=3.0
+python-bidi>=0.4.2
+requests>=2.31

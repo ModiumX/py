@@ -1,0 +1,11 @@
+# HTTPS تلقائي. بدّل الدومين ثم شغّل Caddy بهذا الملف
+videogen.example.com {
+    request_body {
+        max_size 600MB
+    }
+    reverse_proxy 127.0.0.1:8010 {
+        transport http {
+            read_timeout 10m
+        }
+    }
+}
