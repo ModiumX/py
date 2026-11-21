@@ -6,6 +6,7 @@
 """
 import gc
 import os
+import subprocess
 from typing import Callable, Dict, List, Optional
 
 # كل الموديلات المعروفة (الرام المذكورة تقريبية مع int8 على المعالج)
@@ -45,6 +46,18 @@ def _is_cached(name: str, models_dir: str) -> bool:
         return False
 
 
+def _decode_audio(path: str):
+    """فك الصوت عبر ffmpeg إلى 16kHz mono float32 (بدل مكتبة av التي سببت الخطأ)."""
+    import numpy as np
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-i", path,
+           "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0 or not proc.stdout:
+        err = proc.stderr.decode("utf-8", "ignore").strip()[-300:]
+        raise RuntimeError(f"تعذر فك ملف الصوت عبر ffmpeg: {err}")
+    return np.frombuffer(proc.stdout, dtype=np.float32)
+
+
 def _load_model(name: str, models_dir: str, cpu_threads: int):
     from faster_whisper import WhisperModel
     os.makedirs(models_dir, exist_ok=True)
@@ -66,6 +79,7 @@ def transcribe_words(
     """يرجع {"words": [...], "segments": [...], "language": ..}. كل كلمة: word/start/end."""
     progress = progress_cb or (lambda pct, msg: None)
 
+    audio = _decode_audio(audio_path)
     if _is_cached(model_name, models_dir):
         progress(2, "جاري تجهيز النموذج...")
     else:
@@ -74,7 +88,7 @@ def transcribe_words(
     try:
         progress(8, "بدأ تحويل الصوت إلى نص...")
         segments, info = model.transcribe(
-            audio_path,
+            audio,
             language="ar",
             task="transcribe",
             beam_size=BEAM_SIZE,
