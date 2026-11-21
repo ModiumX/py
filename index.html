@@ -263,6 +263,14 @@
             color: #205c32;
         }
         .filter-result a { display: inline-block; margin: 6px 12px 0 0; color: #075ca8; font-weight: 600; }
+        .asr-panel { border-color: #b7a3e0; background: #faf7ff; }
+        .asr-panel h3 { color: #5b3fa0; }
+        #asr-progress { display: none; margin-top: 14px; }
+        #asr-progress-bar { width: 100%; height: 22px; background: #e9ecef; border-radius: 5px; overflow: hidden; border: 1px solid var(--border-color); }
+        #asr-progress-fill { width: 0%; height: 100%; background: #6f4fc1; transition: width .5s ease-in-out; color: #fff; font-weight: 700; font-size: .8rem; line-height: 22px; text-align: center; }
+        .asr-raw-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+        .asr-raw-row input[type=number] { width: 90px; }
+        .asr-panel > .btn { max-width: 420px; }
         @media (max-width: 600px) {
             .filter-panel { padding: 12px; }
             .filter-panel > .btn { max-width: none; }
@@ -456,9 +464,37 @@
                 </div>
             </div>
 
+            <div class="filter-panel asr-panel">
+                <h3>🎙️ تفريغ الصوت تلقائيًا (Whisper) — بدون ملف تفريغ جاهز</h3>
+                <p class="filter-help">يستخدم ملف الصوت المرفوع أعلاه ويستخرج النص بتوقيت دقيق لكل كلمة، ثم تفلتره بالمصحف في الصندوق التالي بضغطة واحدة. المصحف يصحّح أخطاء التعرّف تلقائيًا.</p>
+                <div class="filter-controls">
+                    <div class="form-group">
+                        <label for="asr-model">جودة التفريغ</label>
+                        <select id="asr-model"><option>جاري التحميل...</option></select>
+                    </div>
+                    <div class="form-group">
+                        <label class="filter-checkbox" for="asr-vad" style="margin-top:28px">
+                            <input type="checkbox" id="asr-vad" checked>
+                            تجاهل الصمت والموسيقى (VAD) — أدق غالبًا
+                        </label>
+                    </div>
+                </div>
+                <button id="asr-start-btn" class="btn btn-success" type="button">ابدأ التفريغ التلقائي من ملف الصوت</button>
+                <div id="asr-note" class="filter-note">ارفع ملف الصوت أولًا، ثم اضغط ابدأ. الجودة الأعلى أبطأ وتحتاج وقتًا أطول (قد يصل لعدة دقائق).</div>
+                <div id="asr-progress">
+                    <p id="asr-progress-label" class="filter-note" style="margin:0 0 6px">جاري التفريغ...</p>
+                    <div id="asr-progress-bar"><div id="asr-progress-fill">0%</div></div>
+                </div>
+                <div id="asr-result" class="filter-result" style="display:none"></div>
+            </div>
+
             <div class="filter-panel">
                 <h3>أو ارفع ملف التفريغ (TXT أو SRT) لفلترته تلقائيًا</h3>
                 <p class="filter-help">اختر ملف التفريغ ذي التوقيتات، وحدد السورة أو السور. سيتم إنشاء JSON واعتماده تلقائيًا بدلًا من رفع ملف JSON يدويًا.</p>
+                <label class="filter-checkbox" for="use-asr" id="use-asr-row" style="display:none">
+                    <input type="checkbox" id="use-asr" checked>
+                    استخدام نتيجة التفريغ التلقائي (من الصندوق أعلاه) بدلًا من رفع ملف تفريغ
+                </label>
                 <div class="filter-controls">
                     <div class="form-group">
                         <label for="transcript-file">ملف التفريغ (TXT / SRT)</label>
@@ -615,6 +651,18 @@
             const filterTranscriptBtn = document.getElementById('filter-transcript-btn');
             const filterReferenceNote = document.getElementById('filter-reference-note');
             const filterResult = document.getElementById('filter-result');
+            const asrModelSelect = document.getElementById('asr-model');
+            const asrVadCheckbox = document.getElementById('asr-vad');
+            const asrStartBtn = document.getElementById('asr-start-btn');
+            const asrNote = document.getElementById('asr-note');
+            const asrProgress = document.getElementById('asr-progress');
+            const asrProgressLabel = document.getElementById('asr-progress-label');
+            const asrProgressFill = document.getElementById('asr-progress-fill');
+            const asrResult = document.getElementById('asr-result');
+            const useAsrRow = document.getElementById('use-asr-row');
+            const useAsrCheckbox = document.getElementById('use-asr');
+            let asrReady = false;
+            let asrPollTimer = null;
             const audioFileInput = document.getElementById('audio-file');
             const fontFileInput = document.getElementById('font-file');
             const mediaFilesInput = document.getElementById('media-files');
@@ -711,8 +759,16 @@
             // --- ربط الأحداث ---
             jsonFileInput.addEventListener('change', () => uploadFile('/upload/json', jsonFileInput.files[0]));
             filterTranscriptBtn.addEventListener('click', filterTranscript);
+            asrStartBtn.addEventListener('click', startAsr);
             filterSurahSearch.addEventListener('input', filterSurahOptions);
-            audioFileInput.addEventListener('change', () => uploadFile('/upload/audio', audioFileInput.files[0]));
+            audioFileInput.addEventListener('change', () => {
+                // رفع صوت جديد يُلغي أي تفريغ سابق (الخادم يصفّره أيضًا).
+                asrReady = false;
+                useAsrRow.style.display = 'none';
+                asrResult.style.display = 'none';
+                asrProgress.style.display = 'none';
+                uploadFile('/upload/audio', audioFileInput.files[0]);
+            });
             fontFileInput.addEventListener('change', () => uploadFile('/upload/font', fontFileInput.files[0]));
             mediaFilesInput.addEventListener('change', () => uploadMultipleFiles('/upload/media', mediaFilesInput.files));
 
@@ -761,10 +817,11 @@
             }
 
             async function filterTranscript() {
-                const transcriptFile = transcriptFileInput.files[0];
+                const useAsr = asrReady && useAsrRow.style.display !== 'none' && useAsrCheckbox.checked;
+                const transcriptFile = useAsr ? null : transcriptFileInput.files[0];
                 const selectedSurahs = Array.from(filterSurahsSelect.selectedOptions).map(option => option.value);
-                if (!transcriptFile) {
-                    showStatus('اختر ملف التفريغ (TXT أو SRT) أولًا.', true);
+                if (!useAsr && !transcriptFile) {
+                    showStatus('اختر ملف التفريغ (TXT أو SRT) أو شغّل التفريغ التلقائي أولًا.', true);
                     return;
                 }
                 if (selectedSurahs.length === 0) {
@@ -773,7 +830,7 @@
                 }
 
                 const formData = new FormData();
-                formData.append('file', transcriptFile);
+                if (useAsr) formData.append('use_asr', 'true'); else formData.append('file', transcriptFile);
                 formData.append('surah_orders', selectedSurahs.join(','));
                 formData.append('keep_unmatched', keepUnmatchedCheckbox.checked ? 'true' : 'false');
 
@@ -813,6 +870,144 @@
                 } finally {
                     filterTranscriptBtn.disabled = false;
                     filterTranscriptBtn.textContent = 'تصحيح التفريغ وتحويله إلى JSON تلقائيًا';
+                }
+            }
+
+            // ====== التفريغ التلقائي (Whisper) ======
+            async function loadAsrModels() {
+                try {
+                    const response = await fetch(`${API_URL}/transcribe/models`);
+                    const info = await response.json();
+                    asrModelSelect.innerHTML = '';
+                    info.models.forEach(m => {
+                        const option = document.createElement('option');
+                        option.value = m.id;
+                        option.textContent = m.label;
+                        if (m.id === info.default) option.selected = true;
+                        asrModelSelect.appendChild(option);
+                    });
+                    if (!info.available) {
+                        asrStartBtn.disabled = true;
+                        asrNote.textContent = 'التفريغ التلقائي غير مفعّل على هذا الخادم (مكتبة faster-whisper غير مثبتة).';
+                        asrNote.style.color = 'var(--error-color)';
+                    } else {
+                        asrNote.textContent = `ارفع ملف الصوت أولًا ثم اضغط ابدأ. الحد الأقصى لطول الصوت ${info.max_minutes} دقيقة. الجودة الأعلى أبطأ.`;
+                    }
+                } catch (error) {
+                    asrModelSelect.innerHTML = '<option value="large-v3">large-v3</option>';
+                }
+            }
+
+            function renderAsrProgress(status) {
+                asrProgress.style.display = 'block';
+                const pct = Math.max(0, Math.min(100, status.progress || 0));
+                asrProgressFill.style.width = pct + '%';
+                asrProgressFill.textContent = pct + '%';
+                asrProgressLabel.textContent = status.message || '';
+            }
+
+            function showAsrDone(status) {
+                asrReady = true;
+                asrProgress.style.display = 'none';
+                asrResult.innerHTML = '';
+                const summary = document.createElement('p');
+                summary.textContent = `✅ ${status.message} المدة: ${status.duration || '?'} ثانية — الموديل: ${status.model || ''}.`;
+                asrResult.appendChild(summary);
+                [['تنزيل SRT (كلمة بكلمة)', status.srt_download_url], ['تنزيل JSON الكلمات', status.words_download_url]].forEach(([label, path]) => {
+                    if (!path) return;
+                    const link = document.createElement('a');
+                    link.href = `${API_URL}${path}`;
+                    link.textContent = label;
+                    link.download = '';
+                    link.target = '_blank';
+                    asrResult.appendChild(link);
+                });
+                const hint = document.createElement('p');
+                hint.style.marginTop = '10px';
+                hint.textContent = 'الخطوة التالية (الأدق): حدد السورة في الصندوق التالي واضغط «تصحيح التفريغ». أو اعتمد التفريغ كما هو بدون مصحف:';
+                asrResult.appendChild(hint);
+                const row = document.createElement('div');
+                row.className = 'asr-raw-row';
+                const label = document.createElement('label');
+                label.textContent = 'كلمات لكل مقطع (0 = مقاطع Whisper كما هي):';
+                const input = document.createElement('input');
+                input.type = 'number'; input.min = '0'; input.max = '30'; input.value = '0';
+                const btn = document.createElement('button');
+                btn.type = 'button'; btn.className = 'btn btn-secondary';
+                btn.textContent = 'اعتماد التفريغ كما هو (بدون فلترة)';
+                btn.addEventListener('click', () => useRawAsr(input.value, btn));
+                row.append(label, input, btn);
+                asrResult.appendChild(row);
+                asrResult.style.display = 'block';
+                useAsrRow.style.display = 'flex';
+                useAsrCheckbox.checked = true;
+                asrStartBtn.disabled = false;
+                asrStartBtn.textContent = 'إعادة التفريغ';
+                showStatus(status.message);
+            }
+
+            async function pollAsr() {
+                clearTimeout(asrPollTimer);
+                try {
+                    const response = await fetch(`${API_URL}/transcribe/status?_=${Date.now()}`, { cache: 'no-store' });
+                    const status = await response.json();
+                    if (status.status === 'processing') {
+                        renderAsrProgress(status);
+                        asrPollTimer = setTimeout(pollAsr, 2000);
+                    } else if (status.status === 'completed') {
+                        showAsrDone(status);
+                    } else if (status.status === 'failed') {
+                        asrProgress.style.display = 'none';
+                        asrStartBtn.disabled = false;
+                        asrStartBtn.textContent = 'ابدأ التفريغ التلقائي من ملف الصوت';
+                        showStatus(status.message, true);
+                        asrNote.textContent = status.message;
+                        asrNote.style.color = 'var(--error-color)';
+                    }
+                } catch (error) {
+                    asrPollTimer = setTimeout(pollAsr, 4000);   // انقطاع مؤقت: نكمل المحاولة
+                }
+            }
+
+            async function startAsr() {
+                if (!audioFileInput.files[0]) {
+                    showStatus('ارفع ملف الصوت أولًا (في الأعلى) ثم ابدأ التفريغ.', true);
+                    return;
+                }
+                const formData = new FormData();
+                formData.append('model', asrModelSelect.value);
+                formData.append('vad', asrVadCheckbox.checked ? 'true' : 'false');
+                asrStartBtn.disabled = true;
+                asrStartBtn.textContent = 'جاري التفريغ...';
+                asrResult.style.display = 'none';
+                asrNote.style.color = '';
+                try {
+                    const response = await fetch(`${API_URL}/transcribe/start`, { method: 'POST', body: formData });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'تعذر بدء التفريغ');
+                    renderAsrProgress({ progress: 0, message: 'تم قبول الطلب...' });
+                    pollAsr();
+                } catch (error) {
+                    asrStartBtn.disabled = false;
+                    asrStartBtn.textContent = 'ابدأ التفريغ التلقائي من ملف الصوت';
+                    showStatus(error.message, true);
+                }
+            }
+
+            async function useRawAsr(wordsPerSegment, button) {
+                const formData = new FormData();
+                formData.append('words_per_segment', wordsPerSegment || '0');
+                button.disabled = true;
+                try {
+                    const response = await fetch(`${API_URL}/transcribe/use-raw`, { method: 'POST', body: formData });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'فشل الاعتماد');
+                    showStatus(`${result.message} (${result.segments_count} مقطع)`);
+                    await refreshCompositionPreview();
+                } catch (error) {
+                    showStatus(error.message, true);
+                } finally {
+                    button.disabled = false;
                 }
             }
 
@@ -1326,6 +1521,7 @@
             // --- التحميل الأولي ---
             loadTexts();
             loadFilterSurahs();
+            loadAsrModels().then(pollAsr);   // يكمل متابعة تفريغ جارٍ أو يعرض نتيجة جاهزة بعد تحديث الصفحة
             updateCompositionAspect();
             refreshCompositionPreview();
         });

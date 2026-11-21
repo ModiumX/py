@@ -27,6 +27,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 import transcript_filter
+import asr
 
 from PIL import Image, ImageDraw, ImageFont
 import arabic_reshaper
@@ -52,6 +53,9 @@ MAX_SESSIONS = _env_int("MAX_SESSIONS", 50)
 FFMPEG_PRESET = os.getenv("FFMPEG_PRESET", "veryfast")
 FFMPEG_THREADS = _env_int("FFMPEG_THREADS", 0)             # 0 = تلقائي
 ENABLE_DOCS = os.getenv("ENABLE_DOCS", "0") == "1"
+MAX_ASR_MINUTES = _env_int("MAX_ASR_MINUTES", 20)          # أقصى طول صوت للتفريغ التلقائي
+ASR_CPU_THREADS = _env_int("ASR_CPU_THREADS", 0)           # 0 = تلقائي
+MODELS_DIR = os.path.abspath(os.getenv("MODELS_DIR", os.path.join(DATA_DIR, "models")))
 SESSION_COOKIE = "vg_session"
 _SID_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -103,7 +107,7 @@ async def lifespan(_app: FastAPI):
             await asyncio.sleep(600)
             now = time.time()
             for sid, st in list(SESSIONS.items()):
-                busy = st.generation_status.get("status") == "processing"
+                busy = st.busy()
                 if not busy and now - st.last_seen > SESSION_TTL_SECONDS:
                     SESSIONS.pop(sid, None)
                     await asyncio.to_thread(st.destroy)
@@ -189,6 +193,11 @@ class AppState:
         self.initialize_main_text()
         for d in (self.temp_dir, self.pexels_temp_dir, self.output_dir):
             os.makedirs(d, exist_ok=True)
+        # --- حالة التفريغ التلقائي (Whisper) ---
+        self.asr_status: Dict[str, Any] = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
+        self.asr_words: List[Dict[str, Any]] = []
+        self.asr_segments: List[Dict[str, Any]] = []
+        self.asr_srt_text: str = ""
         # --- نظام تتبع حالة المهمة ---
         self.generation_status: Dict[str, Any] = {
             "status": "idle",  # idle, processing, completed, failed
@@ -198,6 +207,10 @@ class AppState:
 
     def destroy(self):
         shutil.rmtree(self.root, ignore_errors=True)
+
+    def busy(self) -> bool:
+        return (self.generation_status.get("status") == "processing"
+                or self.asr_status.get("status") == "processing")
 
     def initialize_main_text(self):
         """تهيئة النص الرئيسي كأول عنصر في قائمة النصوص."""
@@ -224,7 +237,7 @@ def get_state(request: Request) -> AppState:
     if st is None:
         if len(SESSIONS) >= MAX_SESSIONS:
             # أخلِ أقدم جلسة خاملة، وإلا ارفض.
-            idle = sorted((s for s in SESSIONS.values() if s.generation_status.get("status") != "processing"),
+            idle = sorted((s for s in SESSIONS.values() if not s.busy()),
                           key=lambda s: s.last_seen)
             if not idle:
                 raise HTTPException(status_code=503, detail="الخادم مشغول حالياً. حاول بعد قليل.")
@@ -866,14 +879,23 @@ async def get_filter_surah_options():
 
 @app.post("/filter/transcript", tags=["1. Upload Files"])
 async def filter_transcript_to_json(*, state: AppState = Depends(get_state), 
-    file: UploadFile = File(..., description="ملف التفريغ النصي (TXT أو SRT) الذي يحتوي على توقيتات"),
+    file: Optional[UploadFile] = File(None, description="ملف التفريغ النصي (TXT أو SRT) الذي يحتوي على توقيتات"),
     surah_orders: str = Form(..., description="أرقام السور المحددة مفصولة بفواصل"),
     keep_unmatched: bool = Form(True, description="الاحتفاظ بالكلمات التي لم تجد تطابقًا"),
+    use_asr: bool = Form(False, description="استخدام نتيجة التفريغ التلقائي (Whisper) بدل رفع ملف"),
 ):
     """تصحيح التفريغ وتحويله إلى JSON واعتماده مباشرةً لعملية توليد الفيديو."""
-    filename = os.path.basename(file.filename or "transcript.txt")
-    if not filename.lower().endswith((".txt", ".srt")):
-        raise HTTPException(status_code=400, detail="ارفع ملف تفريغ بصيغة TXT أو SRT.")
+    if use_asr:
+        if not state.asr_srt_text:
+            raise HTTPException(status_code=400, detail="لا توجد نتيجة تفريغ تلقائي جاهزة. شغّل التفريغ التلقائي أولًا.")
+        audio_stem = os.path.splitext(os.path.basename(state.audio_file_path or "transcript"))[0] or "transcript"
+        filename = audio_stem + ".srt"
+    else:
+        if file is None:
+            raise HTTPException(status_code=400, detail="ارفع ملف التفريغ أو استخدم التفريغ التلقائي.")
+        filename = os.path.basename(file.filename or "transcript.txt")
+        if not filename.lower().endswith((".txt", ".srt")):
+            raise HTTPException(status_code=400, detail="ارفع ملف تفريغ بصيغة TXT أو SRT.")
 
     try:
         selected_orders = []
@@ -893,16 +915,19 @@ async def filter_transcript_to_json(*, state: AppState = Depends(get_state),
             raise ValueError("اختيار السور يحتوي على رقم غير صحيح.")
         selected_surahs = [surahs_by_order[order] for order in selected_orders]
 
-        raw_content = await file.read()
-        transcript_text = None
-        for encoding in ("utf-8-sig", "utf-8", "cp1256"):
-            try:
-                transcript_text = raw_content.decode(encoding)
-                break
-            except UnicodeDecodeError:
-                continue
-        if transcript_text is None:
-            raise ValueError("تعذر قراءة ملف التفريغ. احفظه بترميز UTF-8 ثم أعد المحاولة.")
+        if use_asr:
+            transcript_text = state.asr_srt_text
+        else:
+            raw_content = await file.read()
+            transcript_text = None
+            for encoding in ("utf-8-sig", "utf-8", "cp1256"):
+                try:
+                    transcript_text = raw_content.decode(encoding)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if transcript_text is None:
+                raise ValueError("تعذر قراءة ملف التفريغ. احفظه بترميز UTF-8 ثم أعد المحاولة.")
 
         input_tokens, untimed_lines = transcript_filter.parse_timestamped_transcript(transcript_text)
         if not input_tokens:
@@ -977,6 +1002,127 @@ async def download_filtered_output(*, state: AppState = Depends(get_state), file
     return FileResponse(output_path, media_type=media_type, filename=safe_filename)
 
 
+# ---------------------------------------------------------------------------
+# التفريغ التلقائي للصوت (Whisper) — يغذّي أداة الفلترة مباشرة
+# ---------------------------------------------------------------------------
+async def run_asr_job(state: "AppState", model_name: str, vad: bool, duration: float):
+    """يعمل في الخلفية، ويشترك مع توليد الفيديو في نفس الطابور حتى لا تنفد الرام."""
+    audio_path = state.audio_file_path
+    try:
+        if JOB_SEMAPHORE.locked():
+            state.asr_status = {"status": "processing", "progress": 0,
+                                "message": "في الطابور: توجد عملية ثقيلة أخرى، سيبدأ التفريغ بعدها تلقائيًا..."}
+        async with JOB_SEMAPHORE:
+            state.asr_status = {"status": "processing", "progress": 1, "message": "بدء التفريغ..."}
+
+            def progress(pct: int, msg: str):
+                state.asr_status = {"status": "processing", "progress": pct, "message": msg}
+
+            result = await asyncio.to_thread(
+                asr.transcribe_words, audio_path, model_name, MODELS_DIR, duration,
+                ASR_CPU_THREADS, vad, progress,
+            )
+        words = result["words"]
+        if not words:
+            state.asr_status = {"status": "failed", "progress": 0,
+                                "message": "لم يتعرف Whisper على أي كلام في الملف الصوتي. جرّب إيقاف فلترة الصمت (VAD) أو تأكد من الملف."}
+            return
+        state.asr_words = words
+        state.asr_segments = result["segments"]
+        state.asr_srt_text = asr.words_to_srt(words)
+
+        stem = os.path.splitext(os.path.basename(audio_path))[0] or "audio"
+        srt_name = clean_filename(stem + "_تفريغ.srt")
+        json_name = clean_filename(stem + "_كلمات.json")
+        with open(os.path.join(state.temp_dir, srt_name), "w", encoding="utf-8") as f:
+            f.write(state.asr_srt_text)
+        with open(os.path.join(state.temp_dir, json_name), "w", encoding="utf-8") as f:
+            json.dump(words, f, ensure_ascii=False, indent=2)
+        state.asr_status = {
+            "status": "completed", "progress": 100,
+            "message": f"اكتمل التفريغ: {len(words)} كلمة.",
+            "words": len(words), "duration": round(duration, 1), "model": model_name,
+            "srt_download_url": f"/filter/download/{srt_name}",
+            "words_download_url": f"/filter/download/{json_name}",
+        }
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        state.asr_status = {"status": "failed", "progress": 0,
+                            "message": f"فشل التفريغ: {type(exc).__name__}: {exc}"}
+
+
+@app.get("/transcribe/models", tags=["1. Upload Files"])
+async def transcribe_models():
+    return {
+        "available": asr.is_available(),
+        "default": asr.DEFAULT_MODEL,
+        "models": [{"id": k, "label": v} for k, v in asr.MODELS.items()],
+        "max_minutes": MAX_ASR_MINUTES,
+    }
+
+
+@app.post("/transcribe/start", tags=["1. Upload Files"])
+async def transcribe_start(
+    background_tasks: BackgroundTasks,
+    *, state: AppState = Depends(get_state),
+    model: str = Form(asr.DEFAULT_MODEL),
+    vad: bool = Form(True),
+):
+    """بدء تفريغ ملف الصوت المرفوع في الخطوة 1 (نفس الصوت المستخدم في الفيديو)."""
+    if not asr.is_available():
+        raise HTTPException(status_code=503, detail="مكتبة faster-whisper غير مثبتة على الخادم.")
+    if model not in asr.MODELS:
+        raise HTTPException(status_code=400, detail="موديل غير مدعوم.")
+    if not state.audio_file_path or not os.path.isfile(state.audio_file_path):
+        raise HTTPException(status_code=400, detail="ارفع ملف الصوت أولًا (في نفس الخطوة).")
+    if state.asr_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="التفريغ قيد التنفيذ بالفعل.")
+    try:
+        duration = await asyncio.to_thread(get_media_duration, state.audio_file_path)
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail="ffprobe غير موجود على الخادم.")
+    if duration <= 0:
+        raise HTTPException(status_code=400, detail="تعذر قراءة مدة الصوت. الملف قد يكون تالفًا.")
+    if duration > MAX_ASR_MINUTES * 60:
+        raise HTTPException(status_code=413, detail=f"الصوت أطول من الحد المسموح للتفريغ التلقائي ({MAX_ASR_MINUTES} دقيقة). قسّم الملف.")
+
+    state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
+    state.asr_status = {"status": "processing", "progress": 0, "message": "تم قبول الطلب..."}
+    background_tasks.add_task(run_asr_job, state, model, vad, duration)
+    return JSONResponse(status_code=202, content={"message": "بدأ التفريغ في الخلفية.", "check_status_url": "/transcribe/status"})
+
+
+@app.get("/transcribe/status", tags=["1. Upload Files"])
+async def transcribe_status(*, state: AppState = Depends(get_state)):
+    return JSONResponse(content=state.asr_status,
+                        headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
+
+@app.post("/transcribe/use-raw", tags=["1. Upload Files"])
+async def transcribe_use_raw(
+    *, state: AppState = Depends(get_state),
+    words_per_segment: int = Form(0, ge=0, le=30),
+):
+    """اعتماد التفريغ كما هو (بدون فلترة بالمصحف) كملف JSON للفيديو — مثل أداة نصوص.py."""
+    if not state.asr_words:
+        raise HTTPException(status_code=400, detail="لا توجد نتيجة تفريغ تلقائي جاهزة.")
+    segments = asr.words_to_json_segments(state.asr_words, state.asr_segments, words_per_segment)
+    if not segments:
+        raise HTTPException(status_code=400, detail="لم ينتج أي مقاطع.")
+    stem = os.path.splitext(os.path.basename(state.audio_file_path or "audio"))[0] or "audio"
+    json_name = clean_filename(f"{stem}_نصوص.json")
+    json_path = os.path.join(state.temp_dir, json_name)
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(segments, f, ensure_ascii=False, indent=2)
+    state.json_file_path = json_path
+    return {
+        "message": "تم اعتماد التفريغ كما هو (بدون فلترة) كملف JSON للتوليد.",
+        "segments_count": len(segments),
+        "json_download_url": f"/filter/download/{json_name}",
+    }
+
+
 @app.post("/upload/audio", tags=["1. Upload Files"])
 async def upload_audio_file(*, state: AppState = Depends(get_state), file: UploadFile = File(..., description="ملف الصوت للفيديو")):
     """
@@ -986,6 +1132,9 @@ async def upload_audio_file(*, state: AppState = Depends(get_state), file: Uploa
     await save_upload(file, temp_path)
     
     state.audio_file_path = temp_path
+    # صوت جديد = تفريغ قديم لم يعد صالحًا
+    state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
+    state.asr_status = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
     return JSONResponse(content={"message": "Audio file uploaded successfully", "path": temp_path})
 
 @app.post("/upload/font", tags=["1. Upload Files"])
@@ -1309,8 +1458,8 @@ async def cleanup_state(*, state: AppState = Depends(get_state)):
     """
     إعادة تعيين جلسة المستخدم الحالي وحذف ملفاته المؤقتة (لا يمس بقية المستخدمين).
     """
-    if state.generation_status.get("status") == "processing":
-        raise HTTPException(status_code=409, detail="لا يمكن إعادة الضبط أثناء توليد فيديو.")
+    if state.busy():
+        raise HTTPException(status_code=409, detail="لا يمكن إعادة الضبط أثناء توليد فيديو أو تفريغ صوت.")
     SESSIONS.pop(state.sid, None)
     await asyncio.to_thread(state.destroy)
     return {"message": "Your session has been reset."}
