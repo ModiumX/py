@@ -18,8 +18,8 @@ import glob
 from contextlib import asynccontextmanager
 from typing import List, Optional, Dict, Any, Literal
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Query, Depends, Request
-from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Query, Depends, Request, Body
+from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse, StreamingResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -1261,7 +1261,7 @@ async def get_composition_preview_data(*, state: AppState = Depends(get_state), 
 
 
 @app.get("/preview/media/{media_index}", tags=["3. Manage Texts"])
-async def preview_composition_media(*, state: AppState = Depends(get_state), media_index: int):
+async def preview_composition_media(request: Request, *, state: AppState = Depends(get_state), media_index: int):
     """تقديم ملف الخلفية المحدد للمعاينة فقط دون تنزيله."""
     if media_index < 0 or media_index >= len(state.media_files):
         raise HTTPException(status_code=404, detail="ملف الخلفية غير موجود.")
@@ -1269,7 +1269,7 @@ async def preview_composition_media(*, state: AppState = Depends(get_state), med
     if not os.path.isfile(media_path):
         raise HTTPException(status_code=404, detail="ملف الخلفية غير متاح.")
     media_type = mimetypes.guess_type(media_path)[0] or "application/octet-stream"
-    return FileResponse(media_path, media_type=media_type)
+    return _range_file_response(request, media_path, media_type)
 
 
 @app.get("/preview/font/{text_id}", tags=["3. Manage Texts"])
@@ -1379,6 +1379,187 @@ async def reset_specific_font_for_text(*, state: AppState = Depends(get_state), 
     
     text_to_update['font_path_specific'] = ""
     return text_to_update
+
+
+# ---------------------------------------------------------------------------
+# استوديو التصميم (صفحة مستقلة /studio): تعديل النصوص والتوقيت ومعاينة بالصوت والخلفية
+# ---------------------------------------------------------------------------
+_NO_CACHE = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache", "Expires": "0"}
+_VIDEO_EXT = (".mp4", ".mov", ".mkv", ".webm", ".avi")
+
+
+@app.get("/studio", include_in_schema=False)
+async def studio_page():
+    html_path = os.path.join(APP_DIR, "studio.html")
+    if not os.path.isfile(html_path):
+        raise HTTPException(status_code=404, detail="ملف studio.html غير موجود بجوار main.py.")
+    return FileResponse(html_path, media_type="text/html", headers=_NO_CACHE)
+
+
+def _studio_read_segments(state: "AppState") -> List[Dict[str, Any]]:
+    path = state.json_file_path
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except Exception:
+        return []
+    out: List[Dict[str, Any]] = []
+    if not isinstance(data, list):
+        return out
+    for seg in data:
+        if not isinstance(seg, dict):
+            continue
+        try:
+            start = float(seg.get("start"))
+        except (TypeError, ValueError):
+            continue
+        try:
+            end = float(seg.get("end"))
+        except (TypeError, ValueError):
+            end = None
+        if not math.isfinite(start):
+            continue
+        item = {k: v for k, v in seg.items() if isinstance(v, (str, int, float, bool)) or v is None}
+        item["start"], item["end"] = start, (end if end is not None and math.isfinite(end) else None)
+        item["text"] = str(seg.get("text") or "")
+        out.append(item)
+    # مقطع بلا نهاية: ينتهي عند بداية التالي (نفس منطق التوليد)
+    for i, item in enumerate(out):
+        if item["end"] is None or item["end"] <= item["start"]:
+            nxt = next((o["start"] for o in out[i + 1:] if o["start"] > item["start"]), None)
+            item["end"] = nxt if nxt is not None else item["start"] + 2.0
+    return out
+
+
+@app.get("/studio/data", tags=["3. Manage Texts"])
+async def studio_data(*, state: AppState = Depends(get_state)):
+    """كل ما يحتاجه الاستوديو في طلب واحد: المقاطع، الصوت، الخلفيات، النصوص وإعداداتها."""
+    segments = await asyncio.to_thread(_studio_read_segments, state)
+    audio = {"available": False, "name": None, "duration": 0.0}
+    if state.audio_file_path and os.path.isfile(state.audio_file_path):
+        try:
+            duration = await asyncio.to_thread(get_media_duration, state.audio_file_path)
+        except FileNotFoundError:
+            duration = 0.0
+        audio = {"available": True, "name": os.path.basename(state.audio_file_path), "duration": duration}
+    media = []
+    for index, media_path in enumerate(state.media_files):
+        if os.path.isfile(media_path):
+            kind = "video" if os.path.splitext(media_path)[1].lower() in _VIDEO_EXT else "image"
+            media.append({"index": index, "name": os.path.basename(media_path), "kind": kind})
+    return JSONResponse(content={
+        "segments": segments,
+        "audio": audio,
+        "media": media,
+        "texts": state.extra_texts,
+        "has_font": bool(state.font_file_path and os.path.isfile(state.font_file_path)),
+    }, headers=_NO_CACHE)
+
+
+@app.put("/studio/segments", tags=["3. Manage Texts"])
+async def studio_save_segments(*, state: AppState = Depends(get_state), payload: Dict[str, Any] = Body(...)):
+    """حفظ تعديلات النصوص والتوقيت كملف JSON المعتمد للتوليد (الأصلي يبقى كما هو)."""
+    raw = payload.get("segments")
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail="الحقل segments يجب أن يكون قائمة.")
+    if len(raw) > 5000:
+        raise HTTPException(status_code=413, detail="عدد المقاطع كبير جدًا (الحد 5000).")
+    cleaned: List[Dict[str, Any]] = []
+    for seg in raw:
+        if not isinstance(seg, dict):
+            continue
+        try:
+            start, end = float(seg.get("start")), float(seg.get("end"))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(start) and math.isfinite(end)) or start < 0 or end <= start:
+            continue
+        text = str(seg.get("text") or "").strip()[:2000]
+        if not text:
+            continue
+        item = {k: v for k, v in seg.items()
+                if k not in ("start", "end", "text") and isinstance(v, (str, int, float, bool)) or v is None and k not in ("start", "end", "text")}
+        item.update({"start": round(start, 3), "end": round(end, 3), "text": text})
+        cleaned.append(item)
+    cleaned.sort(key=lambda x: x["start"])
+    out_path = os.path.join(state.temp_dir, "studio_segments.json")
+    await asyncio.to_thread(lambda: json.dump(cleaned, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2))
+    state.json_file_path = out_path
+    return {"saved": len(cleaned), "dropped": len(raw) - len(cleaned)}
+
+
+
+def _parse_range(header: Optional[str], size: int):
+    """يحلل Range: bytes=a-b. يرجع None (إرسال كامل) أو (start,end) أو "bad" (غير صالح)."""
+    if not header:
+        return None
+    m = re.match(r"^\s*bytes=(\d*)-(\d*)\s*$", header)
+    if not m or (m.group(1) == "" and m.group(2) == ""):
+        return None
+    a, b = m.groups()
+    if a == "":                      # آخر N بايت
+        length = int(b)
+        if length <= 0:
+            return "bad"
+        return (max(0, size - length), size - 1)
+    start = int(a)
+    end = min(int(b), size - 1) if b else size - 1
+    if start >= size or start > end:
+        return "bad"
+    return (start, end)
+
+
+def _range_file_response(request: Request, path: str, media_type: str):
+    """يخدم ملف مع دعم Range (ضروري للتقديم/التأخير في الصوت والفيديو داخل المتصفح)."""
+    size = os.path.getsize(path)
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+    rng = _parse_range(request.headers.get("range"), size)
+    if rng == "bad":
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+    if rng is None:
+        return FileResponse(path, media_type=media_type, headers=headers)
+    start, end = rng
+
+    def iterator():
+        remaining = end - start + 1
+        with open(path, "rb") as f:
+            f.seek(start)
+            while remaining > 0:
+                chunk = f.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    headers.update({"Content-Range": f"bytes {start}-{end}/{size}", "Content-Length": str(end - start + 1)})
+    return StreamingResponse(iterator(), status_code=206, media_type=media_type, headers=headers)
+
+@app.get("/preview/audio", tags=["3. Manage Texts"])
+async def preview_composition_audio(request: Request, *, state: AppState = Depends(get_state)):
+    """بث الصوت المرفوع لمعاينة التصميم (يدعم التقديم/التأخير في المتصفح)."""
+    path = state.audio_file_path
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="لم يتم رفع ملف صوت.")
+    return _range_file_response(request, path, mimetypes.guess_type(path)[0] or "audio/mpeg")
+
+
+class TextContentUpdate(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+
+
+@app.put("/texts/{text_id}/content", tags=["3. Manage Texts"])
+async def update_text_content(*, state: AppState = Depends(get_state), text_id: int, body: TextContentUpdate):
+    """تعديل محتوى نص إضافي (النص الرئيسي يأتي من مقاطع JSON)."""
+    if text_id == 0:
+        raise HTTPException(status_code=400, detail="النص الرئيسي يُعدَّل من مقاطع JSON.")
+    item = next((t for t in state.extra_texts if t["id"] == text_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail=f"Text with id {text_id} not found.")
+    item["text"] = body.text
+    return item
+
 
 @app.post("/generate", tags=["4. Generate Video"])
 async def generate_video_endpoint(*, state: AppState = Depends(get_state), 

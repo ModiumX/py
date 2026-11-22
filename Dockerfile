@@ -36,7 +36,7 @@ print('models ready')"
 # موديل القرآن المحوَّل (إن نجح التحويل)
 COPY --from=quran /out/ /opt/models/
 
-COPY main.py asr.py transcript_filter.py index.html ARQURAN.TXT ./
+COPY main.py asr.py transcript_filter.py index.html studio.html ARQURAN.TXT ./
 
 RUN mkdir -p /data
 CMD ["python", "main.py"]

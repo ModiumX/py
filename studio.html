@@ -1,0 +1,822 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>استوديو التصميم — Composition Studio</title>
+<style>
+:root{
+  --bg:#0f1117; --panel:#171a23; --panel2:#1e2230; --line:#2b3042; --text:#e8eaf2; --muted:#9aa1b8;
+  --accent:#4f8cff; --accent2:#2fbf8a; --danger:#e5534b; --warn:#f0b429; --seg:#3a5bd9; --seg-active:#2fbf8a;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:Cairo,"Noto Naskh Arabic",Tahoma,system-ui,sans-serif;font-size:14px}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:var(--accent);text-decoration:none}
+
+/* ---------- الشريط العلوي ---------- */
+header.top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+header.top h1{font-size:16px;margin:0 0 0 8px;white-space:nowrap}
+.spacer{flex:1}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:20px;background:var(--panel2);border:1px solid var(--line);font-size:12px;color:var(--muted);white-space:nowrap}
+.chip.ok{color:var(--accent2)} .chip.err{color:var(--danger)} .chip.busy{color:var(--warn)}
+.btn{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 12px;transition:.15s}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.good{background:var(--accent2);border-color:var(--accent2);color:#06231a;font-weight:700}
+.btn.danger{color:var(--danger)}
+.btn.small{padding:4px 8px;font-size:12px}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+select,input[type=number],input[type=text],textarea{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;width:100%}
+select{width:auto;max-width:220px}
+textarea{resize:vertical;min-height:84px;line-height:1.7;font-size:16px}
+input[type=range]{width:100%;accent-color:var(--accent)}
+input[type=color]{width:100%;height:34px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:2px}
+label.lbl{display:block;color:var(--muted);font-size:12px;margin:10px 0 4px}
+.menu{position:relative}
+.menu-pop{display:none;position:absolute;top:110%;inset-inline-start:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px;min-width:230px;z-index:30;box-shadow:0 12px 30px #0008}
+.menu.open .menu-pop{display:block}
+.menu-pop button{display:block;width:100%;text-align:start;margin:3px 0}
+
+/* ---------- التخطيط ---------- */
+main{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:14px;padding:14px;align-items:start}
+@media (max-width:1050px){main{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px}
+.card h3{margin:0 0 8px;font-size:14px;color:var(--text)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+
+/* ---------- المسرح ---------- */
+.stage-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;font-size:12px;color:var(--muted)}
+.stage-tools label{display:flex;align-items:center;gap:5px}
+.stage-tools input[type=range]{width:120px}
+.stage-wrap{display:flex;justify-content:center;background:#07080c;border-radius:10px;padding:10px;min-height:200px}
+.stage-wrap:fullscreen{align-items:center;background:#000;padding:0}
+.stage{position:relative;overflow:hidden;background:#000;isolation:isolate;box-shadow:0 10px 40px #000a;border-radius:4px}
+.stage.h{width:calc(var(--sz,100)*1%);max-width:1280px;aspect-ratio:16/9}
+.stage.v{height:calc(var(--sz,100)*.9vh);max-height:920px;aspect-ratio:9/16}
+.stage-wrap:fullscreen .stage.h{width:min(100vw,calc(100vh*16/9));max-width:none}
+.stage-wrap:fullscreen .stage.v{height:100vh;max-height:none}
+#bg{position:absolute;inset:0;z-index:0;background:#000}
+#bg img,#bg video{width:100%;height:100%;display:block;object-fit:cover}
+#bg.fit img,#bg.fit video{object-fit:contain}
+#layers{position:absolute;inset:0;z-index:2}
+.tl{position:absolute;transform:translate(-50%,-50%);max-width:94%;text-align:center;white-space:pre-wrap;direction:rtl;line-height:1.28;font-weight:700;cursor:grab;user-select:none;touch-action:none;padding:2px 6px;border:1px dashed transparent;border-radius:4px;paint-order:stroke fill}
+.tl.sel{border-color:#35a4ff;background:#1e90ff18}
+.tl.ghost{opacity:.35}
+#empty{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;color:#7d8499;text-align:center;padding:20px;pointer-events:none}
+.safe{position:absolute;inset:5%;border:1px dashed #ffffff33;z-index:3;pointer-events:none;display:none}
+.stage.showsafe .safe{display:block}
+
+/* ---------- مشغّل ---------- */
+.transport{display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap}
+.transport .time{font-variant-numeric:tabular-nums;direction:ltr;min-width:150px;color:var(--muted)}
+#seek{flex:1;min-width:160px;direction:ltr}
+.play{width:44px;height:44px;border-radius:50%;font-size:18px;display:grid;place-items:center;padding:0}
+
+/* ---------- التايم لاين ---------- */
+.tl-bar{display:flex;align-items:center;gap:10px;margin:14px 0 6px;flex-wrap:wrap}
+.tl-scroll{overflow-x:auto;overflow-y:hidden;background:var(--panel2);border:1px solid var(--line);border-radius:10px;position:relative;direction:ltr}
+.tl-inner{position:relative;height:118px}
+.ruler{position:absolute;top:0;left:0;right:0;height:24px;border-bottom:1px solid var(--line);cursor:pointer}
+.tick{position:absolute;top:0;height:24px;border-left:1px solid #3a4157;padding-left:4px;font-size:10px;color:var(--muted);line-height:24px;pointer-events:none}
+.track{position:absolute;top:34px;left:0;right:0;height:72px}
+.blk{position:absolute;top:0;height:72px;background:var(--seg);border:1px solid #ffffff30;border-radius:7px;overflow:hidden;cursor:grab;display:flex;align-items:center;padding:0 10px;touch-action:none;user-select:none}
+.blk.sel{background:#2c46b0;outline:2px solid var(--accent)}
+.blk.active{background:var(--seg-active);color:#06231a}
+.blk span{pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;font-size:13px;width:100%}
+.blk .h{position:absolute;top:0;bottom:0;width:9px;background:#ffffff40;cursor:ew-resize}
+.blk .h.l{left:0}.blk .h.r{right:0}
+.blk .h:hover{background:#fff9}
+.playhead{position:absolute;top:0;bottom:0;width:2px;background:#ff4d6d;z-index:5;pointer-events:none}
+.playhead::before{content:"";position:absolute;top:0;left:-5px;border:6px solid transparent;border-top-color:#ff4d6d}
+
+/* ---------- لوحة المقاطع ---------- */
+.seg-list{max-height:210px;overflow:auto;border:1px solid var(--line);border-radius:8px;margin-top:8px}
+.seg-row{display:flex;gap:8px;padding:6px 8px;border-bottom:1px solid var(--line);cursor:pointer;align-items:center}
+.seg-row:hover{background:var(--panel2)}
+.seg-row.sel{background:#2c46b033}
+.seg-row .n{color:var(--muted);width:28px;text-align:center;font-size:11px}
+.seg-row .t{direction:ltr;color:var(--muted);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.seg-row .x{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stepper{display:flex;gap:4px;align-items:center}
+.stepper input{text-align:center;direction:ltr}
+.hint{color:var(--muted);font-size:12px;line-height:1.7}
+.kbd{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:0 5px;font-size:11px}
+.sidecol{display:flex;flex-direction:column;gap:14px}
+.banner{background:#f0b4291a;border:1px solid #f0b42955;color:#f0d28a;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12px;display:none}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <h1>🎬 استوديو التصميم</h1>
+  <a class="btn small" href="/">← الصفحة الرئيسية (الملفات والتفريغ)</a>
+
+  <div class="menu" id="uploadMenu">
+    <button class="btn small" id="uploadMenuBtn">⬆ رفع ملفات ▾</button>
+    <div class="menu-pop">
+      <button class="btn small" data-up="audio">🔊 ملف الصوت</button>
+      <button class="btn small" data-up="json">📄 ملف JSON (النصوص والتوقيت)</button>
+      <button class="btn small" data-up="media">🖼 خلفيات (صور أو فيديوهات)</button>
+      <button class="btn small" data-up="font">🔤 الخط الافتراضي (TTF/OTF)</button>
+    </div>
+  </div>
+  <input type="file" id="fAudio" accept="audio/*" hidden>
+  <input type="file" id="fJson" accept=".json" hidden>
+  <input type="file" id="fMedia" accept="image/*,video/*" multiple hidden>
+  <input type="file" id="fFont" accept=".ttf,.otf" hidden>
+
+  <span class="spacer"></span>
+  <select id="design" title="تصميم الفيديو"><option value="يوتيوب">يوتيوب 16:9</option><option value="تيك توك">تيك توك 9:16</option></select>
+  <select id="quality" title="الجودة"><option value="HD">HD 720p</option><option value="FullHD" selected>FullHD 1080p</option><option value="2K">2K</option><option value="4K">4K</option></select>
+  <select id="scaleMode" title="تحجيم الخلفية"><option value="fit_center">الخلفية: ملائمة (Fit)</option><option value="center_crop">الخلفية: ملء وقص (Crop)</option></select>
+  <span class="chip" id="saveChip">—</span>
+  <a class="btn good small" href="/?tab=panel-generate">توليد الفيديو ←</a>
+</header>
+
+<main>
+  <!-- ================= العمود الرئيسي ================= -->
+  <section>
+    <div class="card">
+      <div class="banner" id="banner"></div>
+      <div class="stage-tools">
+        <label>🔍 حجم المعاينة <input type="range" id="sizeRange" min="40" max="100" value="100"></label>
+        <label>خلفية: <select id="mediaSel"><option value="">لا توجد خلفية</option></select></label>
+        <label><input type="checkbox" id="hideBg"> إخفاء الخلفية</label>
+        <label><input type="checkbox" id="safeChk"> حدود الأمان</label>
+        <span class="spacer"></span>
+        <button class="btn small" id="fsBtn">⛶ ملء الشاشة</button>
+      </div>
+      <div class="stage-wrap" id="stageWrap">
+        <div class="stage h" id="stage">
+          <div id="bg"></div>
+          <div id="layers"></div>
+          <div class="safe"></div>
+          <div id="empty">ارفع خلفية من قائمة «رفع ملفات» لعرضها هنا</div>
+        </div>
+      </div>
+      <audio id="audio" preload="auto"></audio>
+
+      <div class="transport">
+        <button class="btn primary play" id="playBtn" title="تشغيل / إيقاف (Space)">▶</button>
+        <button class="btn small" id="back5" title="⟵ 5 ثوانٍ">−5s</button>
+        <button class="btn small" id="fwd5" title="⟶ 5 ثوانٍ">+5s</button>
+        <input type="range" id="seek" min="0" max="1000" value="0">
+        <span class="time" id="timeLbl">00:00.00 / 00:00.00</span>
+      </div>
+
+      <div class="tl-bar">
+        <strong>الخط الزمني</strong>
+        <label class="row" style="gap:6px;color:var(--muted);font-size:12px">تكبير <input type="range" id="zoom" min="10" max="400" value="60" style="width:140px"></label>
+        <button class="btn small" id="fitBtn">ملاءمة الكل</button>
+        <span class="hint">اسحب حافة المقطع لتقصير/إطالة المدة، واسحب جسمه لتحريكه. انقر على المسطرة للانتقال.</span>
+      </div>
+      <div class="tl-scroll" id="tlScroll">
+        <div class="tl-inner" id="tlInner">
+          <div class="ruler" id="ruler"></div>
+          <div class="track" id="track"></div>
+          <div class="playhead" id="playhead"></div>
+        </div>
+      </div>
+      <p class="hint" style="margin:8px 0 0">اختصارات: <span class="kbd">Space</span> تشغيل/إيقاف · <span class="kbd">←</span><span class="kbd">→</span> ±1 ثانية (مع Shift ±5) · <span class="kbd">Ctrl+Z</span> تراجع · <span class="kbd">Ctrl+Shift+Z</span> إعادة</p>
+    </div>
+  </section>
+
+  <!-- ================= العمود الجانبي ================= -->
+  <aside class="sidecol">
+    <div class="card">
+      <h3>✏️ المقطع المحدد</h3>
+      <textarea id="segText" placeholder="اختر مقطعًا من الخط الزمني أو القائمة…" disabled></textarea>
+      <div class="grid2">
+        <div>
+          <label class="lbl">البداية (ث)</label>
+          <div class="stepper"><button class="btn small" data-step="s-">−</button><input type="number" id="segStart" step="0.01" min="0"><button class="btn small" data-step="s+">+</button></div>
+        </div>
+        <div>
+          <label class="lbl">النهاية (ث)</label>
+          <div class="stepper"><button class="btn small" data-step="e-">−</button><input type="number" id="segEnd" step="0.01" min="0"><button class="btn small" data-step="e+">+</button></div>
+        </div>
+      </div>
+      <div class="row" style="margin-top:8px"><span class="hint">المدة: <strong id="segDur">—</strong></span>
+        <label class="row" style="gap:4px"><span class="hint">الخطوة</span>
+          <select id="stepSize" style="width:auto"><option>0.05</option><option selected>0.1</option><option>0.25</option><option>0.5</option><option>1</option></select></label></div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn small" id="setStartBtn">البداية = المؤشر</button>
+        <button class="btn small" id="setEndBtn">النهاية = المؤشر</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn small primary" id="playSegBtn">▶ تشغيل المقطع</button>
+        <label class="row" style="gap:4px;font-size:12px;color:var(--muted)"><input type="checkbox" id="loopSeg"> تكرار</label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn small" id="splitBtn">✂ تقسيم عند المؤشر</button>
+        <button class="btn small" id="mergeBtn">⛓ دمج مع التالي</button>
+        <button class="btn small" id="addBtn">＋ مقطع جديد</button>
+        <button class="btn small danger" id="delBtn">🗑 حذف</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn small" id="undoBtn">↶ تراجع</button>
+        <button class="btn small" id="redoBtn">↷ إعادة</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>📜 كل المقاطع (<span id="segCount">0</span>)</h3>
+      <div class="seg-list" id="segList"></div>
+    </div>
+
+    <div class="card">
+      <h3>🎨 تنسيق النص</h3>
+      <div class="row">
+        <select id="textSel" style="flex:1;max-width:none"></select>
+        <button class="btn small" id="addTextBtn">＋ نص ثابت</button>
+      </div>
+      <div id="extraBox" style="display:none">
+        <label class="lbl">محتوى النص الثابت</label>
+        <textarea id="extraText" style="min-height:60px"></textarea>
+        <div class="row" style="margin-top:6px"><button class="btn small danger" id="delTextBtn">حذف هذا النص</button></div>
+      </div>
+      <label class="lbl">حجم الخط <strong id="fsV">40</strong></label>
+      <input type="range" id="fs" min="8" max="220" value="40">
+      <div class="grid2">
+        <div><label class="lbl">لون النص</label><input type="color" id="tc" value="#ffffff"></div>
+        <div><label class="lbl">لون الحواف</label><input type="color" id="oc" value="#000000"></div>
+      </div>
+      <label class="lbl">سمك الحواف <strong id="osV">3</strong></label>
+      <input type="range" id="os" min="0" max="30" value="3">
+      <label class="lbl">أفقي <strong id="xV">50%</strong></label>
+      <input type="range" id="px" min="0" max="100" value="50">
+      <label class="lbl">رأسي <strong id="yV">90%</strong></label>
+      <input type="range" id="py" min="0" max="100" value="90">
+      <div class="row" style="margin-top:8px">
+        <button class="btn small" id="centerBtn">توسيط</button>
+        <button class="btn small" id="fontBtn">خط لهذا النص</button>
+        <input type="file" id="fTextFont" accept=".ttf,.otf" hidden>
+      </div>
+      <p class="hint">يمكنك أيضًا سحب النص مباشرة على المعاينة. المعاينة تقريبية وتحافظ على نسبة الأبعاد والأحجام.</p>
+    </div>
+  </aside>
+</main>
+
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const round2 = v => Math.round(v * 100) / 100;
+const SAMPLE = 'بسم الله الرحمن الرحيم';
+const SIZES = { SD:[640,480], HD:[1280,720], FullHD:[1920,1080], '2K':[2560,1440], '4K':[3840,2160] };
+
+const S = {
+  segments: [], texts: [], media: [], audio: { available:false, duration:0 },
+  selSeg: -1, selText: 0, mediaIdx: null, pps: 60,
+  playing: false, vBase: 0, vT0: 0, stopAt: null,
+  undo: [], redo: [], fonts: {}, activeKey: null, dirty: false, saveTimer: null, saving: false,
+};
+let uid = 1;
+const audioEl = $('audio');
+const stage = $('stage'), layersEl = $('layers'), bgEl = $('bg');
+const layerNodes = {};          // id -> div
+
+/* ====================== أدوات عامة ====================== */
+const fmt = t => {
+  t = Math.max(0, t || 0);
+  const m = Math.floor(t / 60), s = t - m * 60;
+  return String(m).padStart(2,'0') + ':' + s.toFixed(2).padStart(5,'0');
+};
+const total = () => {
+  const last = S.segments.length ? Math.max(...S.segments.map(s => s.end)) : 0;
+  return Math.max(S.audio.available ? S.audio.duration : 0, last, 1);
+};
+const tlLen = () => total() + (S.audio.available ? 0 : 5);
+function chip(text, cls = '') { const c = $('saveChip'); c.textContent = text; c.className = 'chip ' + cls; }
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  let data = null; try { data = await r.json(); } catch (_) {}
+  if (!r.ok) throw new Error((data && data.detail) || ('خطأ ' + r.status));
+  return data;
+}
+const outDims = () => {
+  const [w, h] = SIZES[$('quality').value] || SIZES.FullHD;
+  return $('design').value === 'يوتيوب' ? [Math.max(w,h), Math.min(w,h)] : [Math.min(w,h), Math.max(w,h)];
+};
+
+/* ====================== تفضيلات مشتركة مع الصفحة الرئيسية ====================== */
+function loadPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem('studioPrefs') || 'null');
+    if (p) { if (p.design) $('design').value = p.design; if (p.quality) $('quality').value = p.quality; if (p.scale) $('scaleMode').value = p.scale; }
+  } catch (_) {}
+}
+function savePrefs() {
+  try { localStorage.setItem('studioPrefs', JSON.stringify({ design: $('design').value, quality: $('quality').value, scale: $('scaleMode').value })); } catch (_) {}
+}
+
+/* ====================== تحميل البيانات ====================== */
+async function loadAll(keepSel = true) {
+  const data = await api('/studio/data');
+  const prevSel = S.selSeg;
+  S.segments = (data.segments || []).map(s => ({ ...s, _id: uid++ })).sort((a, b) => a.start - b.start);
+  S.texts = data.texts || [];
+  S.media = data.media || [];
+  S.audio = data.audio || { available:false, duration:0 };
+  if (!S.texts.some(t => Number(t.id) === Number(S.selText))) S.selText = 0;
+  S.selSeg = keepSel && prevSel < S.segments.length ? prevSel : (S.segments.length ? 0 : -1);
+  if (S.audio.available) { audioEl.src = '/preview/audio?v=' + Date.now(); audioEl.load(); } else { audioEl.removeAttribute('src'); }
+  fillMediaSelect();
+  await Promise.all(S.texts.map(t => loadFont(t.id)));
+  S.undo = []; S.redo = [];
+  refreshAll();
+  const nb = $('banner');
+  const msgs = [];
+  if (!S.segments.length) msgs.push('لا توجد مقاطع نصية بعد: ارفع ملف JSON من «رفع ملفات» أو نفّذ التفريغ/الفلترة من الصفحة الرئيسية، أو أضف مقطعًا يدويًا.');
+  if (!S.audio.available) msgs.push('لم يتم رفع ملف صوت؛ المعاينة ستعمل بمؤقّت صامت.');
+  nb.style.display = msgs.length ? 'block' : 'none'; nb.textContent = msgs.join(' ');
+  chip(S.segments.length ? 'جاهز' : 'لا مقاطع', '');
+}
+
+async function loadFont(id) {
+  try {
+    const name = `StudioFont_${id}_${Date.now()}`;
+    const face = new FontFace(name, `url("/preview/font/${id}?v=${Date.now()}")`);
+    await face.load(); document.fonts.add(face); S.fonts[id] = name;
+  } catch (_) { S.fonts[id] = ''; }
+}
+
+/* ====================== الخلفية ====================== */
+function fillMediaSelect() {
+  const sel = $('mediaSel'); sel.innerHTML = '';
+  if (!S.media.length) { sel.innerHTML = '<option value="">لا توجد خلفية</option>'; S.mediaIdx = null; }
+  else {
+    S.media.forEach(m => { const o = document.createElement('option'); o.value = m.index; o.textContent = (m.kind === 'video' ? '🎞 ' : '🖼 ') + m.name; sel.appendChild(o); });
+    if (!S.media.some(m => m.index === S.mediaIdx)) S.mediaIdx = S.media[0].index;
+    sel.value = String(S.mediaIdx);
+  }
+  showBackground();
+}
+function bgVideo() { return bgEl.querySelector('video'); }
+function showBackground() {
+  bgEl.innerHTML = '';
+  const m = S.media.find(x => x.index === S.mediaIdx);
+  $('empty').style.display = m ? 'none' : 'flex';
+  if (!m) return;
+  const src = `/preview/media/${m.index}?v=${Date.now()}`;
+  let el;
+  if (m.kind === 'video') { el = document.createElement('video'); el.muted = true; el.loop = true; el.playsInline = true; el.preload = 'auto'; }
+  else { el = document.createElement('img'); el.alt = ''; }
+  el.src = src; bgEl.appendChild(el);
+  if (m.kind === 'video') {
+    el.addEventListener('loadedmetadata', () => syncBg(now()));
+    if (S.playing) el.play().catch(() => {});
+  }
+  applyBgMode();
+}
+function applyBgMode() {
+  bgEl.classList.toggle('fit', $('scaleMode').value === 'fit_center');
+  bgEl.style.display = $('hideBg').checked ? 'none' : 'block';
+}
+function syncBg(t) {
+  const v = bgVideo(); if (!v || !isFinite(v.duration) || v.duration <= 0) return;
+  try { v.currentTime = t % v.duration; } catch (_) {}
+}
+
+/* ====================== المشغّل (صوت + خلفية + نص) ====================== */
+function now() {
+  if (S.audio.available) return audioEl.currentTime || 0;
+  return S.playing ? S.vBase + (performance.now() - S.vT0) / 1000 : S.vBase;
+}
+function seek(t) {
+  t = clamp(t, 0, tlLen());
+  if (S.audio.available) { try { audioEl.currentTime = Math.min(t, S.audio.duration || t); } catch (_) {} }
+  else { S.vBase = t; S.vT0 = performance.now(); }
+  syncBg(t); frame();
+}
+function play() {
+  if (S.playing) return;
+  if (S.audio.available) { audioEl.play().catch(() => {}); } else { S.vT0 = performance.now(); }
+  S.playing = true; const v = bgVideo(); if (v) v.play().catch(() => {});
+  $('playBtn').textContent = '⏸'; requestAnimationFrame(loop);
+}
+function pause() {
+  if (!S.playing) return;
+  if (S.audio.available) audioEl.pause(); else S.vBase = now();
+  S.playing = false; S.stopAt = null; const v = bgVideo(); if (v) v.pause();
+  $('playBtn').textContent = '▶'; frame();
+}
+function loop() {
+  if (!S.playing) return;
+  frame();
+  const t = now();
+  if (S.stopAt != null && t >= S.stopAt) {
+    if ($('loopSeg').checked && S.selSeg >= 0) { const sg = S.segments[S.selSeg]; seek(sg.start + 0.001); S.stopAt = sg.end; }
+    else { const keep = S.stopAt; pause(); seek(keep); return; }
+  }
+  if (!S.audio.available && t >= tlLen()) { pause(); seek(0); return; }
+  requestAnimationFrame(loop);
+}
+audioEl.addEventListener('ended', () => { pause(); });
+
+function activeIndex(t) {
+  for (let i = 0; i < S.segments.length; i++) if (t >= S.segments[i].start && t < S.segments[i].end) return i;
+  return -1;
+}
+let lastScrollT = 0;
+function frame() {
+  const t = now(), tot = tlLen();
+  $('playhead').style.left = (t * S.pps) + 'px';
+  $('timeLbl').textContent = `${fmt(t)} / ${fmt(S.audio.available ? S.audio.duration : total())}`;
+  $('seek').value = String(Math.round(t / tot * 1000));
+  const ai = activeIndex(t);
+  const key = ai < 0 ? 'none' : S.segments[ai]._id + ':' + S.segments[ai].text;
+  if (key !== S.activeKey) {
+    S.activeKey = key;
+    document.querySelectorAll('.blk.active').forEach(b => b.classList.remove('active'));
+    if (ai >= 0) { const b = $('track').children[ai]; if (b) b.classList.add('active'); }
+    updateMainText(ai);
+  }
+  if (S.playing) {                      // تمرير التايم لاين مع المؤشر
+    const sc = $('tlScroll'), x = t * S.pps;
+    if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = Math.max(0, x - 60);
+  }
+}
+function updateMainText(ai) {
+  const node = layerNodes[0]; if (!node) return;
+  let txt, ghost = false;
+  if (!S.segments.length) txt = SAMPLE;
+  else if (ai >= 0) txt = S.segments[ai].text;
+  else if (!S.playing && S.selSeg >= 0 && S.segments[S.selSeg]) { txt = S.segments[S.selSeg].text; ghost = true; }
+  else txt = '';
+  node.textContent = txt; node.classList.toggle('ghost', ghost);
+  node.style.display = txt ? '' : 'none';
+}
+
+/* ====================== رسم المسرح ====================== */
+function fontFamily(id) { const n = S.fonts[id]; return (n ? `"${n}", ` : '') + 'Cairo, "Noto Naskh Arabic", "Traditional Arabic", Tahoma, sans-serif'; }
+function renderStage() {
+  const [ow] = outDims();
+  const scale = (stage.clientWidth || 800) / ow;
+  stage.classList.toggle('h', $('design').value === 'يوتيوب');
+  stage.classList.toggle('v', $('design').value !== 'يوتيوب');
+  const ids = new Set(S.texts.map(t => Number(t.id)));
+  Object.keys(layerNodes).forEach(k => { if (!ids.has(Number(k))) { layerNodes[k].remove(); delete layerNodes[k]; } });
+  S.texts.forEach(item => {
+    const id = Number(item.id);
+    let node = layerNodes[id];
+    if (!node) { node = document.createElement('div'); node.className = 'tl'; attachDrag(node, id); layersEl.appendChild(node); layerNodes[id] = node; }
+    node.classList.toggle('sel', id === Number(S.selText));
+    node.style.left = ((item.x_ratio ?? .5) * 100) + '%';
+    node.style.top = ((item.y_ratio ?? .5) * 100) + '%';
+    node.style.color = item.text_hex || '#fff';
+    node.style.fontSize = Math.max(6, (item.font_size || 40) * scale) + 'px';
+    node.style.webkitTextStroke = Math.max(0, (item.outline_size || 0) * scale) + 'px ' + (item.outline_hex || '#000');
+    node.style.fontFamily = fontFamily(id);
+    if (id !== 0) node.textContent = item.text || 'نص';
+  });
+  S.activeKey = null; frame();
+}
+new ResizeObserver(() => renderStage()).observe(stage);
+
+function attachDrag(node, id) {
+  let dragging = false;
+  node.addEventListener('pointerdown', e => {
+    e.preventDefault(); selectText(id, false);
+    dragging = true; node.setPointerCapture(e.pointerId); node.style.cursor = 'grabbing';
+  });
+  node.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const r = stage.getBoundingClientRect(), item = textById(id); if (!item) return;
+    item.x_ratio = clamp((e.clientX - r.left) / r.width, 0, 1);
+    item.y_ratio = clamp((e.clientY - r.top) / r.height, 0, 1);
+    node.style.left = item.x_ratio * 100 + '%'; node.style.top = item.y_ratio * 100 + '%';
+    syncStyleControls();
+  });
+  const end = () => { if (!dragging) return; dragging = false; node.style.cursor = ''; saveTextPos(id); };
+  node.addEventListener('pointerup', end); node.addEventListener('pointercancel', end);
+}
+const textById = id => S.texts.find(t => Number(t.id) === Number(id));
+
+/* ====================== التايم لاين ====================== */
+function renderTimeline() {
+  const len = tlLen(), W = Math.max(len * S.pps, $('tlScroll').clientWidth);
+  $('tlInner').style.width = W + 'px';
+  // المسطرة
+  const ruler = $('ruler'); ruler.innerHTML = '';
+  const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
+  const step = steps.find(s => s * S.pps >= 70) || 300;
+  for (let t = 0; t <= W / S.pps; t += step) {
+    const d = document.createElement('div'); d.className = 'tick'; d.style.left = t * S.pps + 'px'; d.textContent = fmt(t).slice(0, step < 1 ? 5 : 5) ; ruler.appendChild(d);
+  }
+  // المقاطع
+  const track = $('track'); track.innerHTML = '';
+  S.segments.forEach((sg, i) => {
+    const b = document.createElement('div'); b.className = 'blk' + (i === S.selSeg ? ' sel' : ''); b.dataset.i = i;
+    b.innerHTML = '<i class="h l"></i><span></span><i class="h r"></i>';
+    b.querySelector('span').textContent = sg.text;
+    placeBlock(b, sg); track.appendChild(b);
+  });
+  S.activeKey = null; frame();
+}
+function placeBlock(b, sg) { b.style.left = sg.start * S.pps + 'px'; b.style.width = Math.max(6, (sg.end - sg.start) * S.pps) + 'px'; b.title = `${fmt(sg.start)} → ${fmt(sg.end)}  (${(sg.end - sg.start).toFixed(2)}ث)`; }
+
+let drag = null;
+$('track').addEventListener('pointerdown', e => {
+  const b = e.target.closest('.blk'); if (!b) return;
+  const i = Number(b.dataset.i), sg = S.segments[i];
+  const mode = e.target.classList.contains('l') ? 'l' : e.target.classList.contains('r') ? 'r' : 'm';
+  if (i !== S.selSeg) selectSeg(i, false);
+  drag = { i, mode, x0: e.clientX, s0: sg.start, e0: sg.end, snap: snapshot(), moved: false, el: $('track').children[i] };
+  b.setPointerCapture(e.pointerId); e.preventDefault();
+});
+$('track').addEventListener('pointermove', e => {
+  if (!drag) return;
+  const { i, mode, s0, e0 } = drag, sg = S.segments[i];
+  const dt = (e.clientX - drag.x0) / S.pps;
+  const prevEnd = i > 0 ? S.segments[i - 1].end : 0;
+  const nextStart = i < S.segments.length - 1 ? S.segments[i + 1].start : (S.audio.available ? Math.max(S.audio.duration, e0) : Infinity);
+  const loB = Math.min(prevEnd, s0), hiB = Math.max(nextStart, e0), MIN = 0.1;
+  if (mode === 'l') sg.start = round2(clamp(s0 + dt, loB, e0 - MIN));
+  else if (mode === 'r') sg.end = round2(clamp(e0 + dt, s0 + MIN, hiB));
+  else { const len = e0 - s0; sg.start = round2(clamp(s0 + dt, loB, hiB - len)); sg.end = round2(sg.start + len); }
+  drag.moved = true; placeBlock(drag.el, sg); fillEditor(false);
+});
+const endDrag = () => {
+  if (!drag) return;
+  if (drag.moved) { pushUndoSnap(drag.snap); afterChange(); }
+  drag = null;
+};
+$('track').addEventListener('pointerup', endDrag); $('track').addEventListener('pointercancel', endDrag);
+$('ruler').addEventListener('pointerdown', e => {
+  const r = $('ruler').getBoundingClientRect(); seek((e.clientX - r.left) / S.pps);
+});
+$('zoom').addEventListener('input', () => { S.pps = Number($('zoom').value); renderTimeline(); });
+$('fitBtn').addEventListener('click', () => {
+  S.pps = clamp(($('tlScroll').clientWidth - 20) / tlLen(), 10, 400); $('zoom').value = S.pps; renderTimeline();
+});
+
+/* ====================== قائمة المقاطع + المحرر ====================== */
+function renderList() {
+  const list = $('segList'); list.innerHTML = ''; $('segCount').textContent = S.segments.length;
+  S.segments.forEach((sg, i) => {
+    const r = document.createElement('div'); r.className = 'seg-row' + (i === S.selSeg ? ' sel' : ''); r.dataset.i = i;
+    r.innerHTML = '<span class="n"></span><span class="t"></span><span class="x"></span>';
+    r.children[0].textContent = i + 1; r.children[1].textContent = `${sg.start.toFixed(2)}–${sg.end.toFixed(2)}`; r.children[2].textContent = sg.text;
+    r.addEventListener('click', () => selectSeg(i, true)); list.appendChild(r);
+  });
+}
+function fillEditor(withText = true) {
+  const sg = S.segments[S.selSeg], has = !!sg;
+  ['segText','segStart','segEnd','setStartBtn','setEndBtn','playSegBtn','splitBtn','mergeBtn','delBtn'].forEach(id => $(id).disabled = !has);
+  document.querySelectorAll('[data-step]').forEach(b => b.disabled = !has);
+  if (!has) { $('segText').value = ''; $('segStart').value = ''; $('segEnd').value = ''; $('segDur').textContent = '—'; return; }
+  if (withText && document.activeElement !== $('segText')) $('segText').value = sg.text;
+  if (document.activeElement !== $('segStart')) $('segStart').value = sg.start.toFixed(2);
+  if (document.activeElement !== $('segEnd')) $('segEnd').value = sg.end.toFixed(2);
+  $('segDur').textContent = (sg.end - sg.start).toFixed(2) + ' ث';
+  $('mergeBtn').disabled = S.selSeg >= S.segments.length - 1;
+}
+function selectSeg(i, doSeek) {
+  S.selSeg = i;
+  document.querySelectorAll('.blk.sel').forEach(b => b.classList.remove('sel'));
+  document.querySelectorAll('.seg-row.sel').forEach(b => b.classList.remove('sel'));
+  const b = $('track').children[i], r = $('segList').children[i];
+  if (b) { b.classList.add('sel'); const sc = $('tlScroll'), x = S.segments[i].start * S.pps; if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth - 80) sc.scrollLeft = Math.max(0, x - 80); }
+  if (r) { r.classList.add('sel'); r.scrollIntoView({ block: 'nearest' }); }
+  fillEditor(true);
+  if (doSeek) seek(S.segments[i].start + 0.001); else { S.activeKey = null; frame(); }
+}
+
+/* ====================== تراجع / إعادة ====================== */
+const snapshot = () => JSON.stringify(S.segments);
+function pushUndoSnap(snap) { if (S.undo[S.undo.length - 1] === snap) return; S.undo.push(snap); if (S.undo.length > 120) S.undo.shift(); S.redo = []; }
+function restore(snap) { S.segments = JSON.parse(snap); S.selSeg = Math.min(S.selSeg, S.segments.length - 1); refreshAll(); scheduleSave(); }
+function doUndo() { if (!S.undo.length) return; S.redo.push(snapshot()); restore(S.undo.pop()); }
+function doRedo() { if (!S.redo.length) return; S.undo.push(snapshot()); restore(S.redo.pop()); }
+function mutate(fn) { const snap = snapshot(); fn(); pushUndoSnap(snap); afterChange(); }
+
+function refreshAll() { renderTimeline(); renderList(); fillEditor(true); renderTextSelect(); syncStyleControls(); renderStage(); }
+function afterChange() { renderTimeline(); renderList(); fillEditor(false); S.activeKey = null; frame(); scheduleSave(); }
+
+/* ====================== حفظ المقاطع تلقائيًا ====================== */
+function scheduleSave() { S.dirty = true; chip('تعديلات غير محفوظة…', 'busy'); clearTimeout(S.saveTimer); S.saveTimer = setTimeout(saveSegments, 700); }
+async function saveSegments() {
+  if (S.saving) { S.saveTimer = setTimeout(saveSegments, 400); return; }
+  S.saving = true; chip('جاري الحفظ…', 'busy');
+  try {
+    const payload = { segments: S.segments.map(({ _id, ...rest }) => rest) };
+    const r = await api('/studio/segments', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    S.dirty = false; chip(`تم الحفظ ✓ (${r.saved} مقطع${r.dropped ? '، تم تجاهل ' + r.dropped + ' غير صالح' : ''})`, 'ok');
+  } catch (e) { chip('فشل الحفظ: ' + e.message, 'err'); }
+  S.saving = false;
+}
+window.addEventListener('beforeunload', e => { if (S.dirty) { try { fetch('/studio/segments', { method:'PUT', keepalive:true, headers:{'Content-Type':'application/json'}, body: JSON.stringify({ segments: S.segments.map(({_id, ...r}) => r) }) }); } catch (_) {} } });
+
+/* ====================== عمليات المقاطع ====================== */
+$('segText').addEventListener('focus', () => { S._textSnap = snapshot(); });
+$('segText').addEventListener('input', () => {
+  const sg = S.segments[S.selSeg]; if (!sg) return;
+  sg.text = $('segText').value;
+  const b = $('track').children[S.selSeg]; if (b) b.querySelector('span').textContent = sg.text;
+  const r = $('segList').children[S.selSeg]; if (r) r.children[2].textContent = sg.text;
+  S.activeKey = null; frame(); scheduleSave();
+});
+$('segText').addEventListener('blur', () => { if (S._textSnap && S._textSnap !== snapshot()) pushUndoSnap(S._textSnap); S._textSnap = null; });
+
+function applyTimes(ns, ne) {
+  const i = S.selSeg, sg = S.segments[i]; if (!sg) return;
+  const prevEnd = i > 0 ? S.segments[i - 1].end : 0;
+  const nextStart = i < S.segments.length - 1 ? S.segments[i + 1].start : (S.audio.available ? Math.max(S.audio.duration, sg.end) : Infinity);
+  ns = round2(clamp(ns, Math.min(prevEnd, sg.start), ne - 0.1));
+  ne = round2(clamp(ne, ns + 0.1, Math.max(nextStart, sg.end)));
+  if (ns === sg.start && ne === sg.end) { fillEditor(false); return; }
+  mutate(() => { sg.start = ns; sg.end = ne; });
+}
+$('segStart').addEventListener('change', () => { const sg = S.segments[S.selSeg]; if (sg) applyTimes(parseFloat($('segStart').value), sg.end); });
+$('segEnd').addEventListener('change', () => { const sg = S.segments[S.selSeg]; if (sg) applyTimes(sg.start, parseFloat($('segEnd').value)); });
+document.querySelectorAll('[data-step]').forEach(btn => btn.addEventListener('click', () => {
+  const sg = S.segments[S.selSeg]; if (!sg) return; const d = parseFloat($('stepSize').value);
+  const k = btn.dataset.step;
+  if (k === 's-') applyTimes(sg.start - d, sg.end); if (k === 's+') applyTimes(sg.start + d, sg.end);
+  if (k === 'e-') applyTimes(sg.start, sg.end - d); if (k === 'e+') applyTimes(sg.start, sg.end + d);
+}));
+$('setStartBtn').addEventListener('click', () => { const sg = S.segments[S.selSeg]; if (sg) applyTimes(now(), sg.end); });
+$('setEndBtn').addEventListener('click', () => { const sg = S.segments[S.selSeg]; if (sg) applyTimes(sg.start, now()); });
+$('playSegBtn').addEventListener('click', () => {
+  const sg = S.segments[S.selSeg]; if (!sg) return;
+  if (S.playing) pause(); seek(sg.start + 0.001); S.stopAt = sg.end; play();
+});
+$('splitBtn').addEventListener('click', () => {
+  const i = S.selSeg, sg = S.segments[i], t = now(); if (!sg) return;
+  if (!(t > sg.start + 0.1 && t < sg.end - 0.1)) { chip('ضع المؤشر داخل المقطع المحدد لتقسيمه', 'err'); return; }
+  const words = sg.text.split(/\s+/).filter(Boolean), ratio = (t - sg.start) / (sg.end - sg.start);
+  const cut = clamp(Math.round(words.length * ratio), words.length > 1 ? 1 : 0, words.length > 1 ? words.length - 1 : 0);
+  mutate(() => {
+    const second = { ...sg, _id: uid++, start: round2(t), text: words.slice(cut).join(' ') || sg.text };
+    sg.end = round2(t); sg.text = words.slice(0, cut).join(' ') || sg.text;
+    S.segments.splice(i + 1, 0, second);
+  });
+  selectSeg(i, false);
+});
+$('mergeBtn').addEventListener('click', () => {
+  const i = S.selSeg, a = S.segments[i], b = S.segments[i + 1]; if (!a || !b) return;
+  mutate(() => { a.text = (a.text + ' ' + b.text).trim(); a.end = b.end; S.segments.splice(i + 1, 1); });
+  selectSeg(i, false);
+});
+$('delBtn').addEventListener('click', () => {
+  const i = S.selSeg; if (i < 0) return;
+  mutate(() => { S.segments.splice(i, 1); S.selSeg = Math.min(i, S.segments.length - 1); });
+  fillEditor(true);
+});
+$('addBtn').addEventListener('click', () => {
+  const t = now(); let start = t;
+  const hit = activeIndex(t); if (hit >= 0) start = S.segments[hit].end;
+  const next = S.segments.find(s => s.start >= start);
+  let end = start + 2; if (next) end = Math.min(end, next.start);
+  if (S.audio.available) end = Math.min(end, S.audio.duration);
+  if (end - start < 0.2) { chip('لا توجد مساحة فارغة هنا؛ حرّك المؤشر أو قصّر مقطعًا مجاورًا', 'err'); return; }
+  mutate(() => {
+    S.segments.push({ _id: uid++, start: round2(start), end: round2(end), text: 'نص جديد' });
+    S.segments.sort((a, b) => a.start - b.start);
+    S.selSeg = S.segments.findIndex(s => s.start === round2(start) && s.text === 'نص جديد');
+  });
+  selectSeg(S.selSeg, true); $('segText').focus(); $('segText').select();
+});
+$('undoBtn').addEventListener('click', doUndo); $('redoBtn').addEventListener('click', doRedo);
+
+/* ====================== تنسيق النصوص (الرئيسي + الثابتة) ====================== */
+function renderTextSelect() {
+  const sel = $('textSel'); sel.innerHTML = '';
+  S.texts.forEach(t => {
+    const o = document.createElement('option'); o.value = t.id;
+    o.textContent = Number(t.id) === 0 ? 'النص الرئيسي (المقاطع)' : 'ثابت: ' + String(t.text || '').slice(0, 24);
+    sel.appendChild(o);
+  });
+  sel.value = String(S.selText);
+}
+function selectText(id, rerender = true) {
+  S.selText = Number(id); $('textSel').value = String(id);
+  Object.entries(layerNodes).forEach(([k, n]) => n.classList.toggle('sel', Number(k) === S.selText));
+  syncStyleControls();
+}
+function syncStyleControls() {
+  const t = textById(S.selText); if (!t) return;
+  $('fs').value = t.font_size; $('fsV').textContent = t.font_size;
+  $('tc').value = (t.text_hex || '#ffffff').toLowerCase(); $('oc').value = (t.outline_hex || '#000000').toLowerCase();
+  $('os').value = t.outline_size; $('osV').textContent = t.outline_size;
+  $('px').value = Math.round((t.x_ratio ?? .5) * 100); $('xV').textContent = $('px').value + '%';
+  $('py').value = Math.round((t.y_ratio ?? .5) * 100); $('yV').textContent = $('py').value + '%';
+  const extra = Number(t.id) !== 0; $('extraBox').style.display = extra ? 'block' : 'none';
+  if (extra && document.activeElement !== $('extraText')) $('extraText').value = t.text || '';
+}
+$('textSel').addEventListener('change', () => selectText($('textSel').value));
+const styleTimers = {};
+function debounced(key, fn, ms = 350) { clearTimeout(styleTimers[key]); styleTimers[key] = setTimeout(fn, ms); }
+async function saveTextSettings(id) {
+  const t = textById(id); if (!t) return;
+  try {
+    await api(`/texts/${id}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ font_size: Math.round(t.font_size), outline_size: Math.round(t.outline_size), text_hex: t.text_hex, outline_hex: t.outline_hex }) });
+    chip('تم حفظ التنسيق ✓', 'ok');
+  } catch (e) { chip('فشل حفظ التنسيق: ' + e.message, 'err'); }
+}
+async function saveTextPos(id) {
+  const t = textById(id); if (!t) return;
+  try {
+    await api(`/texts/${id}/position`, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ x_ratio: t.x_ratio, y_ratio: t.y_ratio }) });
+    chip('تم حفظ المكان ✓', 'ok');
+  } catch (e) { chip('فشل حفظ المكان: ' + e.message, 'err'); }
+}
+function styleInput(el, field, parse, after) {
+  el.addEventListener('input', () => {
+    const t = textById(S.selText); if (!t) return; t[field] = parse(el.value);
+    syncStyleControls(); renderStage(); debounced('set' + t.id, () => saveTextSettings(t.id));
+  });
+}
+styleInput($('fs'), 'font_size', Number); styleInput($('tc'), 'text_hex', v => v); styleInput($('oc'), 'outline_hex', v => v); styleInput($('os'), 'outline_size', Number);
+['px', 'py'].forEach(id => $(id).addEventListener('input', () => {
+  const t = textById(S.selText); if (!t) return;
+  t.x_ratio = Number($('px').value) / 100; t.y_ratio = Number($('py').value) / 100;
+  syncStyleControls(); renderStage(); debounced('pos' + t.id, () => saveTextPos(t.id));
+}));
+$('centerBtn').addEventListener('click', () => { const t = textById(S.selText); if (!t) return; t.x_ratio = .5; syncStyleControls(); renderStage(); saveTextPos(t.id); });
+$('addTextBtn').addEventListener('click', async () => {
+  const text = prompt('اكتب النص الثابت (يظهر طوال الفيديو):'); if (!text || !text.trim()) return;
+  try {
+    const item = await api('/texts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text.trim() }) });
+    S.texts.push(item); await loadFont(item.id); S.selText = item.id; renderTextSelect(); syncStyleControls(); renderStage();
+  } catch (e) { chip('تعذر إضافة النص: ' + e.message, 'err'); }
+});
+$('extraText').addEventListener('input', () => {
+  const t = textById(S.selText); if (!t || Number(t.id) === 0) return; const v = $('extraText').value;
+  t.text = v; renderStage(); renderTextSelect();
+  debounced('content' + t.id, async () => {
+    if (!v.trim()) return;
+    try { await api(`/texts/${t.id}/content`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: v }) }); chip('تم حفظ النص ✓', 'ok'); }
+    catch (e) { chip('فشل حفظ النص: ' + e.message, 'err'); }
+  }, 600);
+});
+$('delTextBtn').addEventListener('click', async () => {
+  const t = textById(S.selText); if (!t || Number(t.id) === 0) return;
+  if (!confirm('حذف هذا النص الثابت؟')) return;
+  try { await api(`/texts/${t.id}`, { method: 'DELETE' }); S.texts = S.texts.filter(x => x.id !== t.id); S.selText = 0; renderTextSelect(); syncStyleControls(); renderStage(); }
+  catch (e) { chip('تعذر الحذف: ' + e.message, 'err'); }
+});
+$('fontBtn').addEventListener('click', () => $('fTextFont').click());
+$('fTextFont').addEventListener('change', async () => {
+  const f = $('fTextFont').files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f);
+  try { await api(`/texts/${S.selText}/font`, { method: 'POST', body: fd }); await loadFont(S.selText); renderStage(); chip('تم تطبيق الخط ✓', 'ok'); }
+  catch (e) { chip('فشل رفع الخط: ' + e.message, 'err'); }
+  $('fTextFont').value = '';
+});
+
+/* ====================== رفع الملفات ====================== */
+$('uploadMenuBtn').addEventListener('click', e => { e.stopPropagation(); $('uploadMenu').classList.toggle('open'); });
+document.addEventListener('click', () => $('uploadMenu').classList.remove('open'));
+document.querySelectorAll('[data-up]').forEach(b => b.addEventListener('click', () => {
+  $({ audio:'fAudio', json:'fJson', media:'fMedia', font:'fFont' }[b.dataset.up]).click();
+}));
+async function upload(endpoint, inputId, field = 'file', multi = false) {
+  const inp = $(inputId); if (!inp.files.length) return;
+  const fd = new FormData();
+  if (multi) Array.from(inp.files).forEach(f => fd.append(field, f)); else fd.append(field, inp.files[0]);
+  chip('جاري الرفع…', 'busy');
+  try { await api(endpoint, { method: 'POST', body: fd }); await loadAll(false); chip('تم الرفع ✓', 'ok'); }
+  catch (e) { chip('فشل الرفع: ' + e.message, 'err'); }
+  inp.value = '';
+}
+$('fAudio').addEventListener('change', () => upload('/upload/audio', 'fAudio'));
+$('fJson').addEventListener('change', () => upload('/upload/json', 'fJson'));
+$('fMedia').addEventListener('change', () => upload('/upload/media', 'fMedia', 'files', true));
+$('fFont').addEventListener('change', () => upload('/upload/font', 'fFont'));
+
+/* ====================== أحداث عامة ====================== */
+$('playBtn').addEventListener('click', () => S.playing ? pause() : play());
+$('back5').addEventListener('click', () => seek(now() - 5)); $('fwd5').addEventListener('click', () => seek(now() + 5));
+$('seek').addEventListener('input', () => seek($('seek').value / 1000 * tlLen()));
+$('mediaSel').addEventListener('change', () => { S.mediaIdx = Number($('mediaSel').value); showBackground(); });
+$('hideBg').addEventListener('change', applyBgMode);
+$('safeChk').addEventListener('change', () => stage.classList.toggle('showsafe', $('safeChk').checked));
+$('sizeRange').addEventListener('input', () => stage.style.setProperty('--sz', $('sizeRange').value));
+$('fsBtn').addEventListener('click', () => { const w = $('stageWrap'); if (document.fullscreenElement) document.exitFullscreen(); else w.requestFullscreen && w.requestFullscreen(); });
+['design', 'quality', 'scaleMode'].forEach(id => $(id).addEventListener('change', () => { savePrefs(); applyBgMode(); renderStage(); }));
+
+document.addEventListener('keydown', e => {
+  const tag = (e.target.tagName || '').toLowerCase();
+  const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { if (typing && tag === 'textarea') return; e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); return; }
+  if (typing) return;
+  if (e.code === 'Space') { e.preventDefault(); S.playing ? pause() : play(); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); seek(now() - (e.shiftKey ? 5 : 1)); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); seek(now() + (e.shiftKey ? 5 : 1)); }
+});
+
+/* ====================== بدء التشغيل ====================== */
+loadPrefs();
+loadAll(false).catch(e => { chip('تعذر تحميل البيانات: ' + e.message, 'err'); });
+})();
+</script>
+</body>
+</html>
