@@ -607,6 +607,37 @@
                     <label for="video-clip-duration">مدة المقطع (لوضع التتابع)</label>
                     <input type="number" id="video-clip-duration" value="20" min="1">
                 </div>
+                <div class="form-group">
+                    <label for="text-effect">✨ تأثير ظهور النصوص</label>
+                    <select id="text-effect">
+                        <option value="none">بدون</option>
+                        <option value="fade">ظهور تدريجي (Fade)</option>
+                        <option value="slide_up">انزلاق من الأسفل</option>
+                        <option value="slide_down">انزلاق من الأعلى</option>
+                        <option value="slide_left">انزلاق من اليمين</option>
+                        <option value="slide_right">انزلاق من اليسار</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="text-effect-dur">مدة تأثير النص (ثانية)</label>
+                    <input type="number" id="text-effect-dur" value="0.4" min="0.1" max="2" step="0.1">
+                </div>
+                <div class="form-group">
+                    <label for="image-effect">🖼 حركة الصور (Ken Burns)</label>
+                    <select id="image-effect">
+                        <option value="none">بدون</option>
+                        <option value="zoom_in">تقريب تدريجي</option>
+                        <option value="zoom_out">تبعيد تدريجي</option>
+                        <option value="pan_left">تحريك لليسار</option>
+                        <option value="pan_right">تحريك لليمين</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label class="filter-checkbox" for="image-fade" style="margin-top:28px">
+                        <input type="checkbox" id="image-fade">
+                        مزج تدريجي بين الصور (يعمل مع الصور فقط)
+                    </label>
+                </div>
             </div>
         </div>
         </section>
@@ -788,16 +819,23 @@
             document.getElementById('scale-mode').addEventListener('change', renderComposition);
             // مزامنة التفضيلات مع صفحة الاستوديو (/studio) وفتح تبويب من الرابط ?tab=
             (function syncStudioPrefs() {
-                const ids = { design: 'design', quality: 'quality', scale: 'scale-mode' };
+                const ids = { design: 'design', quality: 'quality', scale: 'scale-mode', tfx: 'text-effect', tfxd: 'text-effect-dur', ifx: 'image-effect' };
+                const fadeEl = document.getElementById('image-fade');
                 try {
                     const p = JSON.parse(localStorage.getItem('studioPrefs') || 'null');
-                    if (p) Object.entries(ids).forEach(([k, id]) => { const el = document.getElementById(id); if (p[k] && el) el.value = p[k]; });
+                    if (p) {
+                        Object.entries(ids).forEach(([k, id]) => { const el = document.getElementById(id); if (p[k] && el) el.value = p[k]; });
+                        fadeEl.checked = !!p.ifade;
+                    }
                 } catch (_) {}
-                const save = () => { try { localStorage.setItem('studioPrefs', JSON.stringify({
-                    design: document.getElementById('design').value,
-                    quality: document.getElementById('quality').value,
-                    scale: document.getElementById('scale-mode').value })); } catch (_) {} };
+                const save = () => { try {
+                    const old = JSON.parse(localStorage.getItem('studioPrefs') || '{}') || {};
+                    const next = { ...old };
+                    Object.entries(ids).forEach(([k, id]) => { next[k] = document.getElementById(id).value; });
+                    next.ifade = fadeEl.checked;
+                    localStorage.setItem('studioPrefs', JSON.stringify(next)); } catch (_) {} };
                 Object.values(ids).forEach(id => document.getElementById(id).addEventListener('change', save));
+                fadeEl.addEventListener('change', save);
                 const tab = new URLSearchParams(location.search).get('tab');
                 if (tab && document.getElementById(tab)) switchTab(tab);
                 updateCompositionAspect();
@@ -1433,6 +1471,10 @@
                 formData.append('scale_mode', document.getElementById('scale-mode').value);
                 formData.append('video_mode', document.getElementById('video-mode').value);
                 formData.append('video_clip_duration', document.getElementById('video-clip-duration').value);
+                formData.append('text_effect', document.getElementById('text-effect').value);
+                formData.append('text_effect_dur', document.getElementById('text-effect-dur').value || '0.4');
+                formData.append('image_effect', document.getElementById('image-effect').value);
+                formData.append('image_fade', document.getElementById('image-fade').checked ? 'true' : 'false');
 
                 try {
                     const response = await fetch(`${API_URL}/generate`, { method: 'POST', body: formData });

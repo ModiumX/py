@@ -475,11 +475,91 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
         draw.text((x, line_y), display_text, font=font, fill=text_hex, anchor="mm", **text_kwargs)
     img.save(output_path)
 
-async def _do_generate_video_impl(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int):
+
+def missing_required_files(state) -> List[str]:
+    """أسماء الملفات الناقصة لتوليد الفيديو (بالعربية) لتظهر للمستخدم بدقة."""
+    out = []
+    if not state.audio_file_path or not os.path.isfile(state.audio_file_path):
+        out.append("ملف الصوت")
+    if not state.json_file_path or not os.path.isfile(state.json_file_path):
+        out.append("ملف JSON (النصوص والتوقيت)")
+    if not state.media_files:
+        out.append("خلفيات (صور أو فيديوهات)")
+    if not state.font_file_path or not os.path.isfile(state.font_file_path):
+        out.append("الخط الافتراضي (TTF/OTF)")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# تأثيرات الظهور (النصوص + الصور)
+# ---------------------------------------------------------------------------
+TEXT_EFFECTS = {"none", "fade", "slide_up", "slide_down", "slide_left", "slide_right"}
+IMAGE_EFFECTS = {"none", "zoom_in", "zoom_out", "pan_left", "pan_right"}
+
+
+def build_text_fx(effect: str, d: float, start: float, dur: float, w: int, h: int):
+    """يرجع (فلاتر الإدخال, تعبير x, تعبير y) لتأثير ظهور/اختفاء نص مقطع.
+    الإدخال يُقرأ بـ -itsoffset=start لذا زمنه المطلق = زمن الفيديو."""
+    d = max(0.05, min(float(d), dur / 2.5))
+    vf = (f"format=rgba,fade=t=in:st={start:.3f}:d={d:.3f}:alpha=1,"
+          f"fade=t=out:st={start + dur - d:.3f}:d={d:.3f}:alpha=1")
+    ease = f"pow(1-min(1,max(0,(t-{start:.3f})/{d:.3f})),2)"
+    x, y = "0", "0"
+    if effect == "slide_up":
+        y = f"{h * 0.06:.1f}*{ease}"
+    elif effect == "slide_down":
+        y = f"-{h * 0.06:.1f}*{ease}"
+    elif effect == "slide_left":
+        x = f"{w * 0.08:.1f}*{ease}"
+    elif effect == "slide_right":
+        x = f"-{w * 0.08:.1f}*{ease}"
+    return vf, x, y
+
+
+def build_image_fx_chain(idx: int, label: str, b0: float, length: float, w: int, h: int, fps: int,
+                         scale_filter: str, effect: str, fade: bool, d: float = 0.5, fade_out: bool = True) -> str:
+    """سلسلة فلاتر لخلفية صورة: تحجيم + (Ken Burns) + (ظهور/اختفاء تدريجي). المدخل بـ -itsoffset=b0."""
+    n = max(2, int(round(length * fps)))
+    parts = [f"[{idx}:v]{scale_filter}"]
+    if effect in IMAGE_EFFECTS and effect != "none":
+        k = 2 if w <= 1920 else 1.25
+        cx, cy = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
+        if effect == "zoom_in":
+            z, x, y = f"1+0.15*on/{n}", cx, cy
+        elif effect == "zoom_out":
+            z, x, y = f"1.15-0.15*on/{n}", cx, cy
+        elif effect == "pan_left":
+            z, x, y = "1.12", f"(iw-iw/zoom)*on/{n}", cy
+        else:  # pan_right
+            z, x, y = "1.12", f"(iw-iw/zoom)*(1-on/{n})", cy
+        parts.append(f"scale=trunc(iw*{k}/2)*2:trunc(ih*{k}/2)*2")
+        parts.append(f"zoompan=z='{z}':x='{x}':y='{y}':d=1:s={w}x{h}:fps={fps}")
+        parts.append(f"setpts=PTS-STARTPTS+{b0:.3f}/TB")
+    if fade:
+        d = max(0.05, min(d, length / 2.5))
+        parts.append("format=yuva420p")
+        parts.append(f"fade=t=in:st={b0:.3f}:d={d:.3f}:alpha=1")
+        if fade_out:
+            parts.append(f"fade=t=out:st={b0 + length - d:.3f}:d={d:.3f}:alpha=1")
+    else:
+        parts.append("format=yuv420p")
+    return ",".join(parts) + f"[{label}]"
+
+
+async def _do_generate_video_impl(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int, fx: Optional[Dict[str, Any]] = None):
     """الدالة الفعلية لتوليد الفيديو، تعمل في الخلفية."""
-    if not state.audio_file_path or not state.json_file_path or not state.media_files or not state.font_file_path:
-        state.generation_status = {"status": "failed", "message": "Missing required files (audio, json, media, font).", "filename": output_filename}
+    _missing = missing_required_files(state)
+    if _missing:
+        state.generation_status = {"status": "failed", "message": "ملفات ناقصة: " + "، ".join(_missing) + ". ارفعها أولًا ثم أعد المحاولة.", "filename": output_filename}
         return
+    fx = fx or {}
+    text_effect = fx.get("text_effect", "none") if fx.get("text_effect") in TEXT_EFFECTS else "none"
+    try:
+        tfx_dur = max(0.1, min(2.0, float(fx.get("text_effect_dur", 0.4))))
+    except (TypeError, ValueError):
+        tfx_dur = 0.4
+    image_effect = fx.get("image_effect", "none") if fx.get("image_effect") in IMAGE_EFFECTS else "none"
+    image_fade = bool(fx.get("image_fade", False))
 
     state.generation_status = {"status": "processing", "message": "Reading input files...", "filename": output_filename}
     try:
@@ -623,8 +703,9 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
     
     media_mode = 'images' if run_media_files[0].lower().endswith(('.png', '.jpg', '.jpeg')) else 'videos'
     num_media = len(run_media_files)
+    use_img_fx = media_mode == 'images' and (image_effect != "none" or image_fade)
 
-    for media_file in run_media_files: # استخدام الوسائط المنسوخة
+    for media_file in ([] if use_img_fx else run_media_files): # استخدام الوسائط المنسوخة
         if media_file.lower().endswith(('.png', '.jpg', '.jpeg')):
             ffmpeg_command.extend(["-loop", "1", "-framerate", str(fps)])
         ffmpeg_command.extend(["-i", media_file])
@@ -654,6 +735,28 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         filter_complex_parts.append(f"{concat_inputs}{concat_streams}concat=n={num_media}:v=1:a=0,loop=-1:size={int(fps*audio_duration)}[continuous_media]")
         filter_complex_parts.append(f"{last_video_stream}[continuous_media]overlay=0:0[final_bg]")
         last_video_stream = "[final_bg]"
+    elif use_img_fx:  # صور مع تأثيرات (Ken Burns / ظهور تدريجي): خلفية متصلة بلا فراغات
+        if num_media == 1:
+            spans = [(0.0, audio_duration, 0)]
+        else:
+            starts = [0.0] + [seg['start'] for seg in data[1:]]
+            ends = starts[1:] + [audio_duration]
+            spans = [(a, b, i % num_media) for i, (a, b) in enumerate(zip(starts, ends))]
+        xfade_d = 0.5   # مدة المزج بين صورتين: الصورة تمتد تحت التالية فيظهر مزج حقيقي
+        for k, (b0, b1, mi) in enumerate(spans):
+            is_last = k == len(spans) - 1
+            b1x = b1 if is_last else min(b1 + xfade_d, audio_duration)
+            length = b1x - b0
+            if length < 0.1:
+                continue
+            ffmpeg_command.extend(["-loop", "1", "-framerate", str(fps), "-itsoffset", f"{b0:.3f}",
+                                   "-t", f"{length:.3f}", "-i", run_media_files[mi]])
+            filter_complex_parts.append(build_image_fx_chain(input_counter, f"bgfx_{k}", b0, length, width, height, fps,
+                                                             scale_filter, image_effect, image_fade, xfade_d, fade_out=is_last))
+            input_counter += 1
+            next_stream_name = f"[bg_step_{k}]"
+            filter_complex_parts.append(f"{last_video_stream}[bgfx_{k}]overlay=0:0:enable='between(t,{b0:.3f},{b1x:.3f})'{next_stream_name}")
+            last_video_stream = next_stream_name
     else: # images
         if num_media == 1:
             filter_complex_parts.append(f"[0:v]{scale_filter},format=yuv420p[scaled_img]")
@@ -673,9 +776,17 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         start_time, end_time = min(segment['start'], audio_duration), min(segment['end'], audio_duration)
         if start_time >= end_time: continue
         main_text_img_path = os.path.join(run_temp_dir, f"main_text_{i}.png").replace('\\', '/')
-        ffmpeg_command.extend(["-i", main_text_img_path])
         next_stream = f"[v_out_main_{i}]"
-        filter_complex_parts.append(f"{current_stream}[{input_counter}:v]overlay=0:0:enable='between(t,{start_time},{end_time})'{next_stream}")
+        if text_effect != "none":
+            seg_dur = end_time - start_time
+            vf, ox, oy = build_text_fx(text_effect, tfx_dur, start_time, seg_dur, width, height)
+            ffmpeg_command.extend(["-loop", "1", "-framerate", str(fps), "-itsoffset", f"{start_time:.3f}",
+                                   "-t", f"{seg_dur:.3f}", "-i", main_text_img_path])
+            filter_complex_parts.append(f"[{input_counter}:v]{vf}[txfx_{i}]")
+            filter_complex_parts.append(f"{current_stream}[txfx_{i}]overlay=x='{ox}':y='{oy}':enable='between(t,{start_time:.3f},{end_time:.3f})'{next_stream}")
+        else:
+            ffmpeg_command.extend(["-i", main_text_img_path])
+            filter_complex_parts.append(f"{current_stream}[{input_counter}:v]overlay=0:0:enable='between(t,{start_time},{end_time})'{next_stream}")
         current_stream = next_stream
         input_counter += 1
 
@@ -827,7 +938,7 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
     finally:
         shutil.rmtree(run_temp_dir, ignore_errors=True)
 
-async def do_generate_video(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int):
+async def do_generate_video(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int, fx: Optional[Dict[str, Any]] = None):
     """غلاف آمن: طابور (حد أقصى للمهام المتزامنة) + تنظيف + منع بقاء الواجهة في processing."""
     try:
         if JOB_SEMAPHORE.locked():
@@ -838,7 +949,7 @@ async def do_generate_video(state: "AppState", output_filename: str, design: str
                 "progress": 0,
             }
         async with JOB_SEMAPHORE:
-            await _do_generate_video_impl(state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration)
+            await _do_generate_video_impl(state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration, fx)
     except Exception as exc:
         import traceback
         traceback.print_exc()
@@ -1570,13 +1681,18 @@ async def generate_video_endpoint(*, state: AppState = Depends(get_state),
     fps: int = Form(30, ge=1),
     scale_mode: Literal["fit_center", "center_crop"] = Form("fit_center", description="طريقة تحجيم الوسائط"),
     video_mode: Literal["loop", "sequence"] = Form("loop", description="طريقة عرض الفيديوهات"),
-    video_clip_duration: int = Form(20, ge=1, description="مدة المقطع بالثواني (لوضع sequence)")
+    video_clip_duration: int = Form(20, ge=1, description="مدة المقطع بالثواني (لوضع sequence)"),
+    text_effect: Literal["none", "fade", "slide_up", "slide_down", "slide_left", "slide_right"] = Form("none", description="تأثير ظهور النصوص"),
+    text_effect_dur: float = Form(0.4, ge=0.1, le=2.0, description="مدة تأثير النص بالثواني"),
+    image_effect: Literal["none", "zoom_in", "zoom_out", "pan_left", "pan_right"] = Form("none", description="حركة الصور (Ken Burns)"),
+    image_fade: bool = Form(False, description="ظهور/اختفاء تدريجي للصور"),
 ):
     """
     بدء عملية توليد الفيديو في الخلفية.
     """
-    if not all([state.audio_file_path, state.json_file_path, state.media_files, state.font_file_path]):
-        raise HTTPException(status_code=400, detail="Missing one or more required files (audio, json, media, font). Please upload them first.")
+    _missing = missing_required_files(state)
+    if _missing:
+        raise HTTPException(status_code=400, detail="ملفات ناقصة: " + "، ".join(_missing) + ". ارفعها أولًا (من الاستوديو: رفع ملفات).")
     if state.generation_status.get("status") == "processing":
         raise HTTPException(status_code=409, detail="لديك عملية توليد قيد التنفيذ بالفعل. انتظر حتى تنتهي.")
     output_filename = clean_filename(output_filename.strip(), "final_video.mp4")
@@ -1584,7 +1700,8 @@ async def generate_video_endpoint(*, state: AppState = Depends(get_state),
         output_filename += ".mp4"
 
     state.generation_status = {"status": "processing", "message": "Task accepted, preparing to generate...", "filename": output_filename}
-    background_tasks.add_task(do_generate_video, state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration)
+    background_tasks.add_task(do_generate_video, state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration,
+                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade})
     
     return JSONResponse(
         status_code=202, 

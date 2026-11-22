@@ -118,6 +118,30 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:14px;padding:14p
 .modal select[multiple]{width:100%;max-width:none;height:150px}
 .modal .pbar{height:18px;background:var(--bg);border:1px solid var(--line);border-radius:6px;overflow:hidden;margin-top:8px}
 .modal .pbar>div{height:100%;width:0;background:var(--accent);transition:width .4s;color:#fff;font-size:11px;text-align:center;line-height:18px}
+
+/* ---------- تأثيرات المعاينة ---------- */
+@keyframes fxFade{from{opacity:0}to{opacity:1}}
+@keyframes fxUp{from{opacity:0;translate:0 45%}to{opacity:1;translate:0 0}}
+@keyframes fxDown{from{opacity:0;translate:0 -45%}to{opacity:1;translate:0 0}}
+@keyframes fxLeft{from{opacity:0;translate:40% 0}to{opacity:1;translate:0 0}}
+@keyframes fxRight{from{opacity:0;translate:-40% 0}to{opacity:1;translate:0 0}}
+.tl.fx-fade{animation:fxFade var(--fxd,.4s) ease-out both}
+.tl.fx-slide_up{animation:fxUp var(--fxd,.4s) ease-out both}
+.tl.fx-slide_down{animation:fxDown var(--fxd,.4s) ease-out both}
+.tl.fx-slide_left{animation:fxLeft var(--fxd,.4s) ease-out both}
+.tl.fx-slide_right{animation:fxRight var(--fxd,.4s) ease-out both}
+@keyframes kbIn{from{transform:scale(1)}to{transform:scale(1.15)}}
+@keyframes kbOut{from{transform:scale(1.15)}to{transform:scale(1)}}
+@keyframes kbPanL{from{transform:scale(1.12) translateX(-5%)}to{transform:scale(1.12) translateX(5%)}}
+@keyframes kbPanR{from{transform:scale(1.12) translateX(5%)}to{transform:scale(1.12) translateX(-5%)}}
+#bg img.kb-zoom_in{animation:kbIn 8s ease-in-out infinite alternate}
+#bg img.kb-zoom_out{animation:kbOut 8s ease-in-out infinite alternate}
+#bg img.kb-pan_left{animation:kbPanL 8s ease-in-out infinite alternate}
+#bg img.kb-pan_right{animation:kbPanR 8s ease-in-out infinite alternate}
+.fstat{display:inline-flex;gap:4px;flex-wrap:wrap}
+.fstat .chip{cursor:pointer;padding:2px 8px}
+.fstat .chip.no{color:var(--danger);border-color:#e5534b66}
+.fstat .chip.yes{color:var(--accent2)}
 </style>
 </head>
 <body>
@@ -140,12 +164,33 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:14px;padding:14p
   <input type="file" id="fMedia" accept="image/*,video/*" multiple hidden>
   <input type="file" id="fFont" accept=".ttf,.otf" hidden>
 
+  <div class="menu" id="fxMenu">
+    <button class="btn small" id="fxMenuBtn">✨ تأثيرات ▾</button>
+    <div class="menu-pop" id="fxPop" style="min-width:270px">
+      <label class="lbl" style="margin-top:2px">تأثير ظهور النص</label>
+      <select id="textFx" style="max-width:none;width:100%">
+        <option value="none">بدون</option><option value="fade">ظهور تدريجي (Fade)</option>
+        <option value="slide_up">انزلاق من الأسفل</option><option value="slide_down">انزلاق من الأعلى</option>
+        <option value="slide_left">انزلاق من اليمين</option><option value="slide_right">انزلاق من اليسار</option>
+      </select>
+      <label class="lbl">مدة تأثير النص (ث)</label>
+      <input type="number" id="textFxDur" min="0.1" max="2" step="0.1" value="0.4">
+      <label class="lbl">حركة الصور (Ken Burns)</label>
+      <select id="imgFx" style="max-width:none;width:100%">
+        <option value="none">بدون</option><option value="zoom_in">تقريب تدريجي</option>
+        <option value="zoom_out">تبعيد تدريجي</option><option value="pan_left">تحريك لليسار</option><option value="pan_right">تحريك لليمين</option>
+      </select>
+      <label class="row hint" style="margin-top:8px;gap:6px"><input type="checkbox" id="imgFade"> مزج تدريجي بين الصور</label>
+      <div class="hint" style="margin-top:6px">تظهر في المعاينة وتُطبَّق عند توليد الفيديو. تخص الصور فقط (الفيديوهات بدون حركة). مع الحركة يتم تعبئة الخلفية متصلة بين المقاطع.</div>
+    </div>
+  </div>
+  <span class="fstat" id="fileStatus"></span>
   <span class="spacer"></span>
   <select id="design" title="تصميم الفيديو"><option value="يوتيوب">يوتيوب 16:9</option><option value="تيك توك">تيك توك 9:16</option></select>
   <select id="quality" title="الجودة"><option value="HD">HD 720p</option><option value="FullHD" selected>FullHD 1080p</option><option value="2K">2K</option><option value="4K">4K</option></select>
   <select id="scaleMode" title="تحجيم الخلفية"><option value="fit_center">الخلفية: ملائمة (Fit)</option><option value="center_crop">الخلفية: ملء وقص (Crop)</option></select>
   <span class="chip" id="saveChip">—</span>
-  <a class="btn good small" href="/?tab=panel-generate">توليد الفيديو ←</a>
+  <a class="btn good small" id="genLink" href="/?tab=panel-generate">توليد الفيديو ←</a>
 </header>
 <div class="modal-bg" id="asrModal">
   <div class="modal">
@@ -357,11 +402,30 @@ const outDims = () => {
 function loadPrefs() {
   try {
     const p = JSON.parse(localStorage.getItem('studioPrefs') || 'null');
-    if (p) { if (p.design) $('design').value = p.design; if (p.quality) $('quality').value = p.quality; if (p.scale) $('scaleMode').value = p.scale; }
+    if (p) {
+      if (p.design) $('design').value = p.design; if (p.quality) $('quality').value = p.quality; if (p.scale) $('scaleMode').value = p.scale;
+      if (p.tfx) $('textFx').value = p.tfx; if (p.tfxd) $('textFxDur').value = p.tfxd;
+      if (p.ifx) $('imgFx').value = p.ifx; $('imgFade').checked = !!p.ifade;
+    }
   } catch (_) {}
 }
 function savePrefs() {
-  try { localStorage.setItem('studioPrefs', JSON.stringify({ design: $('design').value, quality: $('quality').value, scale: $('scaleMode').value })); } catch (_) {}
+  try {
+    const old = JSON.parse(localStorage.getItem('studioPrefs') || '{}') || {};
+    localStorage.setItem('studioPrefs', JSON.stringify({ ...old, design: $('design').value, quality: $('quality').value, scale: $('scaleMode').value,
+      tfx: $('textFx').value, tfxd: $('textFxDur').value, ifx: $('imgFx').value, ifade: $('imgFade').checked }));
+  } catch (_) {}
+}
+function applyImgFx() {
+  const img = bgEl.querySelector('img'); if (!img) return;
+  img.className = $('imgFx').value !== 'none' ? 'kb-' + $('imgFx').value : '';
+}
+function playTextFx(node) {
+  const fx = $('textFx').value;
+  node.className = node.className.replace(/\s*fx-\w+/g, '');
+  if (fx === 'none') return;
+  node.style.setProperty('--fxd', (parseFloat($('textFxDur').value) || 0.4) + 's');
+  void node.offsetWidth; node.classList.add('fx-' + fx);
 }
 
 /* ====================== تحميل البيانات ====================== */
@@ -383,6 +447,9 @@ async function loadAll(keepSel = true) {
   const msgs = [];
   if (!S.segments.length) msgs.push('لا توجد مقاطع نصية بعد: ارفع ملف JSON من «رفع ملفات» أو نفّذ التفريغ/الفلترة من الصفحة الرئيسية، أو أضف مقطعًا يدويًا.');
   if (!S.audio.available) msgs.push('لم يتم رفع ملف صوت؛ المعاينة ستعمل بمؤقّت صامت.');
+  updateFileStatus(data);
+  const miss = missingFiles();
+  if (miss.length) msgs.push('⚠ ملفات ناقصة للتوليد: ' + miss.join('، '));
   nb.style.display = msgs.length ? 'block' : 'none'; nb.textContent = msgs.join(' ');
   chip(S.segments.length ? 'جاهز' : 'لا مقاطع', '');
 }
@@ -421,7 +488,7 @@ function showBackground() {
     el.addEventListener('loadedmetadata', () => syncBg(now()));
     if (S.playing) el.play().catch(() => {});
   }
-  applyBgMode();
+  applyBgMode(); applyImgFx();
 }
 function applyBgMode() {
   bgEl.classList.toggle('fit', $('scaleMode').value === 'fit_center');
@@ -500,6 +567,7 @@ function updateMainText(ai) {
   else txt = '';
   node.textContent = txt; node.classList.toggle('ghost', ghost);
   node.style.display = txt ? '' : 'none';
+  if (txt && !ghost && ai >= 0) playTextFx(node);
 }
 
 /* ====================== رسم المسرح ====================== */
@@ -627,7 +695,7 @@ function fillEditor(withText = true) {
   $('mergeBtn').disabled = S.selSeg >= S.segments.length - 1;
 }
 function selectSeg(i, doSeek) {
-  S.selSeg = i;
+  S.selSeg = i; S.caretTouched = false;
   document.querySelectorAll('.blk.sel').forEach(b => b.classList.remove('sel'));
   document.querySelectorAll('.seg-row.sel').forEach(b => b.classList.remove('sel'));
   const b = $('track').children[i], r = $('segList').children[i];
@@ -696,52 +764,77 @@ $('playSegBtn').addEventListener('click', () => {
   const sg = S.segments[S.selSeg]; if (!sg) return;
   if (S.playing) pause(); seek(sg.start + 0.001); S.stopAt = sg.end; play();
 });
+/* تتبّع: هل وضع المستخدم مؤشر الكتابة داخل مربع النص؟ (يُصفَّر عند تغيير المقطع) */
+['click', 'keyup', 'select'].forEach(ev => $('segText').addEventListener(ev, () => { S.caretTouched = true; }));
+function splitWords(txt) {            // كلمات مع مواضعها في النص
+  const out = []; const re = /\S+/g; let m;
+  while ((m = re.exec(txt))) out.push({ w: m[0], a: m.index, b: m.index + m[0].length });
+  return out;
+}
 $('splitBtn').addEventListener('click', () => {
   const i = S.selSeg, sg = S.segments[i]; if (!sg) return;
-  const ta = $('segText');
+  const ta = $('segText'), txt = sg.text, dur = sg.end - sg.start;
+  const nz = s => s.replace(/\s+/g, '').length, total = Math.max(1, nz(txt));
+  const t = now(), tIn = t > sg.start + 0.1 && t < sg.end - 0.1;
   let a = ta.selectionStart, b = ta.selectionEnd;
-  /* ---- حالة 1: في نص محدد → يتحول لمقطع مستقل بالضبط (قبل | المحدد | بعد) ---- */
-  if (a !== b && sg.text === ta.value) {
-    const txt = sg.text;
-    /* توسيع التحديد لحدود الكلمات */
+  const textInSync = sg.text === ta.value;
+
+  /* ---- 1) نص محدد: يصير مقطعًا مستقلًا بالضبط (قبل | المحدد | بعد) ---- */
+  if (textInSync && S.caretTouched && a !== b) {
     while (a > 0 && !/\s/.test(txt[a - 1])) a--;
     while (b < txt.length && !/\s/.test(txt[b])) b++;
     const parts = [txt.slice(0, a).trim(), txt.slice(a, b).trim(), txt.slice(b).trim()];
     if (parts[1]) {
-      /* التوقيت بالتقدير حسب عدد الحروف (يمكن ضبطه بعد ذلك بالسحب أو الأرقام) */
-      const total = Math.max(1, txt.replace(/\s+/g, '').length), dur = sg.end - sg.start;
-      const len = s => s.replace(/\s+/g, '').length;
-      let cur = sg.start;
-      const made = [];
+      let cur = sg.start; const made = [];
       parts.forEach((p, k) => {
         if (!p) return;
-        const isLast = !parts.slice(k + 1).some(Boolean);
-        const e = isLast ? sg.end : round2(cur + dur * len(p) / total);
+        const last = !parts.slice(k + 1).some(Boolean);
+        const e = last ? sg.end : round2(cur + dur * nz(p) / total);
         made.push({ ...sg, _id: uid++, start: round2(cur), end: e, text: p, _sel: k === 1 });
         cur = e;
       });
       if (made.length > 1 && made.every(m => m.end - m.start >= 0.1)) {
         mutate(() => { S.segments.splice(i, 1, ...made); });
-        const idx = S.segments.findIndex(m => m._sel);
-        S.segments.forEach(m => delete m._sel);
+        const idx = S.segments.findIndex(m => m._sel); S.segments.forEach(m => delete m._sel);
         selectSeg(idx, false);
-        chip('تم فصل الجزء المحدد في مقطع مستقل؛ ضبط التوقيت بالسحب أو الأرقام إن لزم', 'ok');
-        return;
+        chip('تم فصل الجزء المحدد؛ اضبط التوقيت بالسحب أو الأرقام إن لزم', 'ok'); return;
       }
-      chip('الجزء المحدد قصير جدًا لتقسيمه (أقل من 0.1 ث)؛ حدّد كلمات أكثر', 'err'); return;
+      chip('الجزء المحدد قصير جدًا (أقل من 0.1 ث)', 'err'); return;
     }
   }
-  /* ---- حالة 2: لا تحديد → التقسيم عند مؤشر التشغيل كما كان ---- */
-  const t = now();
-  if (!(t > sg.start + 0.1 && t < sg.end - 0.1)) { chip('حدّد جزءًا من النص، أو ضع المؤشر داخل المقطع لتقسيمه', 'err'); return; }
-  const words = sg.text.split(/\s+/).filter(Boolean), ratio = (t - sg.start) / (sg.end - sg.start);
-  const cut = clamp(Math.round(words.length * ratio), words.length > 1 ? 1 : 0, words.length > 1 ? words.length - 1 : 0);
+
+  /* ---- 2) مؤشر كتابة داخل النص: القص عند موضع المؤشر بالضبط ---- */
+  if (textInSync && S.caretTouched && a === b && a > 0 && a < txt.length) {
+    const before = txt.slice(0, a).trim(), after = txt.slice(a).trim();
+    if (before && after) {
+      /* الزمن: مؤشر التشغيل إن كان داخل المقطع، وإلا تقدير بنسبة الحروف */
+      const cut = tIn ? round2(t) : round2(sg.start + dur * nz(before) / total);
+      if (cut - sg.start >= 0.1 && sg.end - cut >= 0.1) {
+        mutate(() => {
+          const second = { ...sg, _id: uid++, start: cut, text: after };
+          sg.end = cut; sg.text = before; S.segments.splice(i + 1, 0, second);
+        });
+        selectSeg(i, false);
+        chip(tIn ? 'تم القص: النص عند مؤشر الكتابة والزمن عند مؤشر التشغيل' : 'تم القص عند مؤشر الكتابة (الزمن تقديري)', 'ok'); return;
+      }
+    }
+  }
+
+  /* ---- 3) بدون مؤشر كتابة: القص عند مؤشر التشغيل، وأقرب حد كلمة بنسبة الحروف ---- */
+  if (!tIn) { chip('اضغط داخل النص لتحديد مكان القص، أو حدّد جزءًا، أو ضع مؤشر التشغيل داخل المقطع', 'err'); return; }
+  const ws = splitWords(txt);
+  if (ws.length < 2) { chip('المقطع كلمة واحدة؛ لا يمكن تقسيم النص', 'err'); return; }
+  const ratio = (t - sg.start) / dur; let best = 1, bd = 9;
+  for (let k = 1; k < ws.length; k++) {
+    const r = nz(txt.slice(0, ws[k].a)) / total, d = Math.abs(r - ratio);
+    if (d < bd) { bd = d; best = k; }
+  }
   mutate(() => {
-    const second = { ...sg, _id: uid++, start: round2(t), text: words.slice(cut).join(' ') || sg.text };
-    sg.end = round2(t); sg.text = words.slice(0, cut).join(' ') || sg.text;
-    S.segments.splice(i + 1, 0, second);
+    const second = { ...sg, _id: uid++, start: round2(t), text: txt.slice(ws[best].a).trim() };
+    sg.end = round2(t); sg.text = txt.slice(0, ws[best].a).trim(); S.segments.splice(i + 1, 0, second);
   });
   selectSeg(i, false);
+  chip('تم القص عند مؤشر التشغيل (النص تقديري: ضع مؤشر الكتابة داخل النص لقص أدق)', 'ok');
 });
 $('mergeBtn').addEventListener('click', () => {
   const i = S.selSeg, a = S.segments[i], b = S.segments[i + 1]; if (!a || !b) return;
@@ -959,6 +1052,38 @@ $('aRaw').addEventListener('change', aSync);
 $('aSurahSearch').addEventListener('input', aRenderSurahs);
 $('aStart').addEventListener('click', aRun);
 $('aCancel').addEventListener('click', () => { if (!A.busy) { $('asrModal').classList.remove('open'); aReset(); } });
+
+
+/* ====================== حالة الملفات المطلوبة للتوليد ====================== */
+const FILE_DEFS = [
+  ['audio', '🔊 صوت', 'ملف الصوت', 'fAudio', d => d.audio && d.audio.available],
+  ['json', '📄 JSON', 'ملف JSON (النصوص والتوقيت)', 'fJson', d => (d.segments || []).length > 0],
+  ['media', '🖼 خلفيات', 'خلفيات (صور أو فيديوهات)', 'fMedia', d => (d.media || []).length > 0],
+  ['font', '🔤 خط', 'الخط الافتراضي (TTF/OTF)', 'fFont', d => !!d.has_font],
+];
+let lastData = null;
+function missingFiles() { return lastData ? FILE_DEFS.filter(f => !f[4](lastData)).map(f => f[2]) : []; }
+function updateFileStatus(data) {
+  lastData = data; const box = $('fileStatus'); box.innerHTML = '';
+  FILE_DEFS.forEach(([k, label, , inp, ok]) => {
+    const good = ok(data), c = document.createElement('span');
+    c.className = 'chip ' + (good ? 'yes' : 'no'); c.textContent = (good ? '✓ ' : '✗ ') + label;
+    c.title = good ? 'تم رفعه' : 'ناقص: اضغط للرفع';
+    c.addEventListener('click', () => { if (!good) { if (k === 'audio') aOpen(); else $(inp).click(); } });
+    box.appendChild(c);
+  });
+}
+$('genLink').addEventListener('click', e => {
+  const miss = missingFiles();
+  if (miss.length) { e.preventDefault(); chip('ملفات ناقصة: ' + miss.join('، '), 'err'); alert('لا يمكن بدء التوليد، الملفات الناقصة:\n• ' + miss.join('\n• ') + '\n\nارفعها من «رفع ملفات» (أو اضغط على العلامة ✗ في الشريط العلوي).'); }
+});
+$('fxMenuBtn').addEventListener('click', e => { e.stopPropagation(); $('fxMenu').classList.toggle('open'); });
+$('fxPop').addEventListener('click', e => e.stopPropagation());
+document.addEventListener('click', () => $('fxMenu').classList.remove('open'));
+['textFx', 'textFxDur', 'imgFx', 'imgFade'].forEach(id => $(id).addEventListener('change', () => {
+  savePrefs(); applyImgFx();
+  if (id === 'textFx' || id === 'textFxDur') { const n = layerNodes[0]; if (n) playTextFx(n); }
+}));
 
 /* ====================== أحداث عامة ====================== */
 $('playBtn').addEventListener('click', () => S.playing ? pause() : play());
