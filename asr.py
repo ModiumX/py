@@ -172,7 +172,8 @@ def words_to_srt(words: List[Dict]) -> str:
 
 
 def words_to_json_segments(words: List[Dict], segments: List[Dict], words_per_segment: int = 0) -> List[Dict]:
-    """نفس بنية أداة نصوص.py: إما مقاطع Whisper كما هي، أو تقسيم كل N كلمة."""
+    """نفس بنية أداة نصوص.py: إما مقاطع Whisper كما هي، أو تقسيم كل N كلمة.
+    كل مقطع يحمل word_starts: توقيت بداية كل كلمة (يستعمله الاستوديو للتقسيم الدقيق)."""
     out: List[Dict] = []
     if words_per_segment and words_per_segment > 0:
         for i in range(0, len(words), words_per_segment):
@@ -183,9 +184,14 @@ def words_to_json_segments(words: List[Dict], segments: List[Dict], words_per_se
                 "text": " ".join(w["word"] for w in chunk).strip(),
                 "surah": "غير محدد",
                 "ayah": None,
+                "word_starts": [round(float(w["start"]), 3) for w in chunk],
             })
     else:
         for seg in segments:
-            out.append({"start": seg["start"], "end": seg["end"], "text": seg["text"],
-                        "surah": "غير محدد", "ayah": None})
+            item = {"start": seg["start"], "end": seg["end"], "text": seg["text"],
+                    "surah": "غير محدد", "ayah": None}
+            inside = [w for w in words if seg["start"] - 0.02 <= w["start"] < seg["end"] - 0.001]
+            if len(inside) == len(seg["text"].split()):
+                item["word_starts"] = [round(float(w["start"]), 3) for w in inside]
+            out.append(item)
     return out

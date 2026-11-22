@@ -491,59 +491,211 @@ def missing_required_files(state) -> List[str]:
 
 
 # ---------------------------------------------------------------------------
-# تأثيرات الظهور (النصوص + الصور)
+# توليد الفيديو على دفعات صغيرة (ذاكرة ثابتة حتى 4K على سيرفر 1GB) + التأثيرات
 # ---------------------------------------------------------------------------
 TEXT_EFFECTS = {"none", "fade", "slide_up", "slide_down", "slide_left", "slide_right"}
 IMAGE_EFFECTS = {"none", "zoom_in", "zoom_out", "pan_left", "pan_right"}
+CHUNK_SECONDS = max(4, _env_int("CHUNK_SECONDS", 15))      # أقصى طول للدفعة الواحدة
+CHUNK_MAX_SEGS = max(1, _env_int("CHUNK_MAX_SEGS", 6))     # أقصى عدد مقاطع نصية في الدفعة
+CHUNK_MAX_BG = max(1, _env_int("CHUNK_MAX_BG", 2))         # أقصى عدد خلفيات (صور/فيديوهات) مفتوحة معًا
+IMAGE_XFADE = 0.5                                          # مدة المزج بين صورتين (ث)
 
 
-def build_text_fx(effect: str, d: float, start: float, dur: float, w: int, h: int):
-    """يرجع (فلاتر الإدخال, تعبير x, تعبير y) لتأثير ظهور/اختفاء نص مقطع.
-    الإدخال يُقرأ بـ -itsoffset=start لذا زمنه المطلق = زمن الفيديو."""
-    d = max(0.05, min(float(d), dur / 2.5))
-    vf = (f"format=rgba,fade=t=in:st={start:.3f}:d={d:.3f}:alpha=1,"
-          f"fade=t=out:st={start + dur - d:.3f}:d={d:.3f}:alpha=1")
-    ease = f"pow(1-min(1,max(0,(t-{start:.3f})/{d:.3f})),2)"
-    x, y = "0", "0"
+def x264_params(width: int, height: int) -> str:
+    """إعدادات x264 مقتصدة في الرام: 2K/4K أخف بكثير (بدون lookahead/B-frames)."""
+    threads = FFMPEG_THREADS if FFMPEG_THREADS > 0 else 2
+    if width * height >= 2560 * 1440:
+        return f"threads={threads}:sliced-threads=1:rc-lookahead=0:mbtree=0:ref=1:bframes=0:sync-lookahead=0"
+    return f"threads={threads}:rc-lookahead=10:ref=2:bframes=2:sync-lookahead=0"
+
+
+def crop_text_png(path: str):
+    """يقصّ صورة النص على حدود الكتابة فقط (يوفّر ذاكرة هائلة على 4K) ويرجع (x, y) أو None إن كانت فارغة."""
+    with Image.open(path) as im:
+        im = im.convert("RGBA")
+        bbox = im.getchannel("A").getbbox()
+        if not bbox:
+            return None
+        pad = 2
+        left, top = max(0, bbox[0] - pad), max(0, bbox[1] - pad)
+        right, bottom = min(im.width, bbox[2] + pad), min(im.height, bbox[3] + pad)
+        im.crop((left, top, right, bottom)).save(path)
+    return left, top
+
+
+def plan_chunks(seg_times: List, nf: int, fps: int, no_cut: Optional[List] = None, bg_times: Optional[List] = None) -> List:
+    """يقسم الفيديو إلى نوافذ (إطار بداية، إطار نهاية) بحدود زمنية وعدد مقاطع نصية.
+    no_cut: فترات (a, b) لا يُقطع داخلها حتى لا تبدأ دفعة في منتصف تلاشٍ (fade)."""
+    no_cut = no_cut or []
+    chunks, f0 = [], 0
+    while f0 < nf:
+        t0 = f0 / fps
+        f1 = min(nf, f0 + int(CHUNK_SECONDS * fps))
+        t1 = f1 / fps
+        overlapping = sorted(e for (s_, e) in seg_times if e > t0 and s_ < t1)
+        if len(overlapping) > CHUNK_MAX_SEGS:
+            f1 = max(f0 + 1, min(f1, int(math.ceil(overlapping[CHUNK_MAX_SEGS - 1] * fps))))
+        bg_ov = sorted(e for (s_, e) in (bg_times or []) if e > t0 and s_ < f1 / fps)
+        if len(bg_ov) > CHUNK_MAX_BG:   # لا أكثر من خلفيتين مفتوحتين معًا (يوفّر ذاكرة على 4K)
+            f1 = max(f0 + 1, min(f1, int(math.ceil(bg_ov[CHUNK_MAX_BG - 1] * fps))))
+        moved = True
+        while moved and f1 < nf:
+            moved = False
+            for a, b in no_cut:
+                if a + 1e-6 < f1 / fps < b - 1e-6:
+                    f1 = min(nf, int(math.ceil(b * fps)))
+                    moved = True
+        chunks.append((f0, f1))
+        f0 = f1
+    return chunks
+
+
+def text_fx_chain(effect: str, d: float, s: float, e: float, t0: float, t1: float, fps: int,
+                  x0: int, y0: int, height: int, width: int):
+    """سلسلة فلاتر نص مقطع داخل نافذة [t0,t1): كل الأزمنة محلية للنافذة، والتأثير متصل بين النوافذ."""
+    d = max(0.05, min(float(d), (e - s) / 2.5))
+    ls, le = max(s, t0) - t0, min(e, t1) - t0
+    n = int(math.ceil(max(0.0, le - ls) * fps)) + 2
+    vf = f"format=rgba,loop=loop={n}:size=1,setpts=N/({fps}*TB)+{ls:.4f}/TB"
+    if s + d > t0:
+        vf += f",fade=t=in:st={s - t0:.4f}:d={d:.4f}:alpha=1"
+    if e - d < t1:
+        vf += f",fade=t=out:st={e - d - t0:.4f}:d={d:.4f}:alpha=1"
+    x, y = str(x0), str(y0)
+    ease = f"pow(1-min(1,max(0,(t-({s - t0:.4f}))/{d:.4f})),2)"
     if effect == "slide_up":
-        y = f"{h * 0.06:.1f}*{ease}"
+        y = f"{y0}+{height * 0.06:.1f}*{ease}"
     elif effect == "slide_down":
-        y = f"-{h * 0.06:.1f}*{ease}"
+        y = f"{y0}-{height * 0.06:.1f}*{ease}"
     elif effect == "slide_left":
-        x = f"{w * 0.08:.1f}*{ease}"
+        x = f"{x0}+{width * 0.08:.1f}*{ease}"
     elif effect == "slide_right":
-        x = f"-{w * 0.08:.1f}*{ease}"
+        x = f"{x0}-{width * 0.08:.1f}*{ease}"
     return vf, x, y
 
 
-def build_image_fx_chain(idx: int, label: str, b0: float, length: float, w: int, h: int, fps: int,
-                         scale_filter: str, effect: str, fade: bool, d: float = 0.5, fade_out: bool = True) -> str:
-    """سلسلة فلاتر لخلفية صورة: تحجيم + (Ken Burns) + (ظهور/اختفاء تدريجي). المدخل بـ -itsoffset=b0."""
-    n = max(2, int(round(length * fps)))
+def bg_image_chain(idx: int, label: str, span, t0: float, t1: float, w: int, h: int, fps: int,
+                   scale_filter: str, effect: str, fade: bool, is_last: bool) -> str:
+    """خلفية صورة داخل نافذة: Ken Burns متصل بين النوافذ + مزج تدريجي. إدخال الصورة إطار واحد (بلا -loop)."""
+    b0, b1x, _ = span
+    gs, ge = max(b0, t0), min(b1x, t1)
+    ls = gs - t0
+    n = max(1, int(round((ge - gs) * fps)))
+    off = int(round((gs - b0) * fps))
+    total = max(2, int(round((b1x - b0) * fps)))
     parts = [f"[{idx}:v]{scale_filter}"]
     if effect in IMAGE_EFFECTS and effect != "none":
-        k = 2 if w <= 1920 else 1.25
+        k = 2 if max(w, h) <= 1280 else (1.5 if max(w, h) <= 1920 else (1.2 if max(w, h) <= 2560 else 1.0))
         cx, cy = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
         if effect == "zoom_in":
-            z, x, y = f"1+0.15*on/{n}", cx, cy
+            z, x, y = f"1+0.15*(on+{off})/{total}", cx, cy
         elif effect == "zoom_out":
-            z, x, y = f"1.15-0.15*on/{n}", cx, cy
+            z, x, y = f"1.15-0.15*(on+{off})/{total}", cx, cy
         elif effect == "pan_left":
-            z, x, y = "1.12", f"(iw-iw/zoom)*on/{n}", cy
-        else:  # pan_right
-            z, x, y = "1.12", f"(iw-iw/zoom)*(1-on/{n})", cy
-        parts.append(f"scale=trunc(iw*{k}/2)*2:trunc(ih*{k}/2)*2")
-        parts.append(f"zoompan=z='{z}':x='{x}':y='{y}':d=1:s={w}x{h}:fps={fps}")
-        parts.append(f"setpts=PTS-STARTPTS+{b0:.3f}/TB")
+            z, x, y = "1.12", f"(iw-iw/zoom)*(on+{off})/{total}", cy
+        else:
+            z, x, y = "1.12", f"(iw-iw/zoom)*(1-(on+{off})/{total})", cy
+        if k > 1.0:
+            parts.append(f"scale=trunc(iw*{k}/2)*2:trunc(ih*{k}/2)*2")
+        parts.append(f"zoompan=z='{z}':x='{x}':y='{y}':d={n}:s={w}x{h}:fps={fps}")
+    else:
+        parts.append(f"loop=loop={n}:size=1")
+    parts.append(f"setpts=N/({fps}*TB)+{ls:.4f}/TB")
     if fade:
-        d = max(0.05, min(d, length / 2.5))
         parts.append("format=yuva420p")
-        parts.append(f"fade=t=in:st={b0:.3f}:d={d:.3f}:alpha=1")
-        if fade_out:
-            parts.append(f"fade=t=out:st={b0 + length - d:.3f}:d={d:.3f}:alpha=1")
+        if b0 + IMAGE_XFADE > t0:
+            parts.append(f"fade=t=in:st={b0 - t0:.4f}:d={IMAGE_XFADE:.3f}:alpha=1")
+        if is_last and b1x - IMAGE_XFADE < t1:
+            parts.append(f"fade=t=out:st={b1x - IMAGE_XFADE - t0:.4f}:d={IMAGE_XFADE:.3f}:alpha=1")
     else:
         parts.append("format=yuv420p")
     return ",".join(parts) + f"[{label}]"
+
+
+def build_video_items(mode: str, durs: List[float], clip_len: float, total: float) -> List:
+    """جدول عرض الفيديوهات: (رقم الملف, بداية عامة, نهاية عامة, مدة الملف)."""
+    n, items, t, i = len(durs), [], 0.0, 0
+    while t < total - 1e-6:
+        d = durs[i % n]
+        length = clip_len if mode == "sequence" else d
+        items.append((i % n, t, min(t + length, total), d))
+        t += length
+        i += 1
+    return items
+
+
+def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[str]:
+    """أمر ffmpeg لنافذة واحدة من الفيديو (فيديو فقط، الصوت يُضاف في النهاية)."""
+    fps, w, h = c["fps"], c["w"], c["h"]
+    t0, t1 = f0 / fps, f1 / fps
+    length = t1 - t0
+    inputs: List[str] = []
+    parts: List[str] = [f"color=c=black:s={w}x{h}:r={fps}:d={length:.4f},format=yuv420p[base]"]
+    count = {"in": 0, "lab": 0}
+
+    def add_input(path: str, pre: Optional[List[str]] = None) -> int:
+        inputs.extend((pre or []) + ["-i", path])
+        count["in"] += 1
+        return count["in"] - 1
+
+    cur = "[base]"
+
+    def overlay(stream: str, opts: str) -> None:
+        nonlocal cur
+        count["lab"] += 1
+        nxt = f"[o{count['lab']}]"
+        parts.append(f"{cur}{stream}overlay={opts}{nxt}")
+        cur = nxt
+
+    # ---- الخلفية ----
+    if c["bg_kind"] == "images":
+        spans = c["spans"]
+        for k, span in enumerate(spans):
+            b0, b1x, mi = span
+            if b1x <= t0 or b0 >= t1:
+                continue
+            idx = add_input(c["media"][mi])
+            parts.append(bg_image_chain(idx, f"bg{k}", span, t0, t1, w, h, fps, c["scale_filter"],
+                                        c["image_effect"], c["image_fade"], k == len(spans) - 1))
+            overlay(f"[bg{k}]", f"0:0:enable='between(t,{max(b0, t0) - t0:.4f},{min(b1x, t1) - t0:.4f})'")
+    else:
+        for k, (mi, g0, g1, src_dur) in enumerate(c["video_items"]):
+            if g1 <= t0 or g0 >= t1:
+                continue
+            gs, ge = max(g0, t0), min(g1, t1)
+            span_len, ls = ge - gs, gs - t0
+            src_off = max(0.0, min(gs - g0, max(0.0, src_dur - 0.1)))
+            pre = ["-ss", f"{src_off:.3f}"] if src_off > 0.01 else []
+            idx = add_input(c["media"][mi], pre)
+            parts.append(f"[{idx}:v]fps={fps},{c['scale_filter']},format=yuv420p,"
+                         f"tpad=stop_mode=clone:stop_duration={span_len:.3f},trim=duration={span_len:.4f},"
+                         f"setpts=PTS-STARTPTS+{ls:.4f}/TB[vid{k}]")
+            overlay(f"[vid{k}]", f"0:0:enable='between(t,{ls:.4f},{ls + span_len:.4f})'")
+
+    # ---- نصوص المقاطع ----
+    for seg in c["segs"]:
+        s, e = seg["start"], seg["end"]
+        if e <= t0 or s >= t1:
+            continue
+        idx = add_input(seg["png"])
+        ls, le = max(s, t0) - t0, min(e, t1) - t0
+        if c["text_effect"] != "none":
+            vf, ox, oy = text_fx_chain(c["text_effect"], c["text_dur"], s, e, t0, t1, fps, seg["x"], seg["y"], h, w)
+            parts.append(f"[{idx}:v]{vf}[tx{idx}]")
+            overlay(f"[tx{idx}]", f"x='{ox}':y='{oy}':enable='between(t,{ls:.4f},{le:.4f})'")
+        else:
+            overlay(f"[{idx}:v]", f"x={seg['x']}:y={seg['y']}:enable='between(t,{ls:.4f},{le:.4f})'")
+
+    # ---- نصوص إضافية ثابتة ----
+    for ex in c["extras"]:
+        idx = add_input(ex["png"])
+        overlay(f"[{idx}:v]", f"x={ex['x']}:y={ex['y']}")
+
+    nf = f1 - f0
+    return ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "1", "-nostats",
+            *inputs, "-filter_complex", ";".join(parts), "-map", cur, "-frames:v", str(nf),
+            "-c:v", "libx264", "-preset", FFMPEG_PRESET, "-x264-params", c["x264"],
+            "-pix_fmt", "yuv420p", "-r", str(fps), "-f", "matroska", out_path]
 
 
 async def _do_generate_video_impl(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int, fx: Optional[Dict[str, Any]] = None):
@@ -667,274 +819,165 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         state.generation_status = {"status": "failed", "message": f"Error copying required files to temp directory: {e}", "filename": output_filename}
         return
 
-    # 1. إنشاء صور النصوص
-    state.generation_status = {"status": "processing", "message": "Generating text images...", "filename": output_filename}
-    state.generation_status["progress"] = 5
-    state.generation_status["progress"] = 10 # إضافة نسبة التقدم
+    # 1. إنشاء صور النصوص (تُقصّ على حدود الكتابة لتقليل الذاكرة)
+    state.generation_status = {"status": "processing", "message": "جاري تجهيز صور النصوص...", "filename": output_filename, "progress": 5}
     main_text_settings = next((item for item in state.extra_texts if item['id'] == 0), None)
     if not main_text_settings:
         state.generation_status = {"status": "failed", "message": "Main text settings not initialized.", "filename": output_filename}
-        return
-
-    for i, segment in enumerate(data):
-        text = segment["text"]
-        main_text_img_path = os.path.join(run_temp_dir, f"main_text_{i}.png")
-        main_font_to_use = main_text_settings['font_path_specific'] or run_font_path # استخدام الخط المنسوخ
-        try:
-            await asyncio.to_thread(create_text_image, text, main_text_img_path, width, height, main_text_settings['font_size'], main_text_settings['outline_size'], main_text_settings['text_hex'], main_text_settings['outline_hex'], main_text_settings['x_ratio'], main_text_settings['y_ratio'], main_font_to_use)
-        except Exception as e:
-            state.generation_status = {"status": "failed", "message": f"Error creating text image: {e}", "filename": output_filename}
-            return
-    
-    for item in state.extra_texts:
-        if not item['is_main']:
-            extra_img_path = os.path.join(run_temp_dir, f"extra_text_{item['id']}.png")
-            font_to_use = item['font_path_specific'] or run_font_path # استخدام الخط المنسوخ
-            await asyncio.to_thread(create_text_image, item['text'], extra_img_path, width, height, item['font_size'], item['outline_size'], item['text_hex'], item['outline_hex'], item['x_ratio'], item['y_ratio'], font_to_use)
-    
-    state.generation_status["progress"] = 30
-    state.generation_status["message"] = "Text images generated. Building FFmpeg command..."
-    # 2. بناء أمر FFmpeg
-    state.generation_status["progress"] = 40
-    # اطلب من FFmpeg إرسال تقدم آلي قابل للقراءة على stdout بدل الاكتفاء بنسبة ثابتة.
-    ffmpeg_command = ["ffmpeg", "-y", "-progress", "pipe:1", "-stats_period", "0.5", "-nostats"]
-    filter_complex_parts = []
-    input_counter = 0
-    
-    media_mode = 'images' if run_media_files[0].lower().endswith(('.png', '.jpg', '.jpeg')) else 'videos'
-    num_media = len(run_media_files)
-    use_img_fx = media_mode == 'images' and (image_effect != "none" or image_fade)
-
-    for media_file in ([] if use_img_fx else run_media_files): # استخدام الوسائط المنسوخة
-        if media_file.lower().endswith(('.png', '.jpg', '.jpeg')):
-            ffmpeg_command.extend(["-loop", "1", "-framerate", str(fps)])
-        ffmpeg_command.extend(["-i", media_file])
-        input_counter += 1
-
-    filter_complex_parts.append(f"color=c=black:s={width}x{height}:d={audio_duration}[base_canvas]")
-    last_video_stream = "[base_canvas]"
-
-    scale_filter = f"scale='if(gte(iw/ih,{width}/{height}),-1,{width})':'if(gte(iw/ih,{width}/{height}),{height},-1)',crop={width}:{height}" if scale_mode == "center_crop" else f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
-
-    if media_mode == 'videos' and video_mode == 'sequence':
-        num_clips_needed = math.ceil(audio_duration / video_clip_duration)
-        for i in range(num_media):
-            filter_complex_parts.append(f"[{i}:v]trim=start=0,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={video_clip_duration},trim=duration={video_clip_duration},{scale_filter},format=yuv420p[clip_{i}]")
-        for i in range(num_clips_needed):
-            media_input_index = i % num_media
-            start_time = i * video_clip_duration
-            end_time = min((i + 1) * video_clip_duration, audio_duration)
-            next_stream_name = f"[bg_step_{i}]"
-            filter_complex_parts.append(f"{last_video_stream}[clip_{media_input_index}]overlay=0:0:enable='between(t,{start_time},{end_time})'{next_stream_name}")
-            last_video_stream = next_stream_name
-    elif media_mode == 'videos' and video_mode == 'loop':
-        concat_inputs = ""
-        for i in range(num_media):
-            concat_inputs += f"[{i}:v]setpts=PTS-STARTPTS,{scale_filter},format=yuv420p[v{i}];"
-        concat_streams = "".join([f"[v{i}]" for i in range(num_media)])
-        filter_complex_parts.append(f"{concat_inputs}{concat_streams}concat=n={num_media}:v=1:a=0,loop=-1:size={int(fps*audio_duration)}[continuous_media]")
-        filter_complex_parts.append(f"{last_video_stream}[continuous_media]overlay=0:0[final_bg]")
-        last_video_stream = "[final_bg]"
-    elif use_img_fx:  # صور مع تأثيرات (Ken Burns / ظهور تدريجي): خلفية متصلة بلا فراغات
-        if num_media == 1:
-            spans = [(0.0, audio_duration, 0)]
-        else:
-            starts = [0.0] + [seg['start'] for seg in data[1:]]
-            ends = starts[1:] + [audio_duration]
-            spans = [(a, b, i % num_media) for i, (a, b) in enumerate(zip(starts, ends))]
-        xfade_d = 0.5   # مدة المزج بين صورتين: الصورة تمتد تحت التالية فيظهر مزج حقيقي
-        for k, (b0, b1, mi) in enumerate(spans):
-            is_last = k == len(spans) - 1
-            b1x = b1 if is_last else min(b1 + xfade_d, audio_duration)
-            length = b1x - b0
-            if length < 0.1:
-                continue
-            ffmpeg_command.extend(["-loop", "1", "-framerate", str(fps), "-itsoffset", f"{b0:.3f}",
-                                   "-t", f"{length:.3f}", "-i", run_media_files[mi]])
-            filter_complex_parts.append(build_image_fx_chain(input_counter, f"bgfx_{k}", b0, length, width, height, fps,
-                                                             scale_filter, image_effect, image_fade, xfade_d, fade_out=is_last))
-            input_counter += 1
-            next_stream_name = f"[bg_step_{k}]"
-            filter_complex_parts.append(f"{last_video_stream}[bgfx_{k}]overlay=0:0:enable='between(t,{b0:.3f},{b1x:.3f})'{next_stream_name}")
-            last_video_stream = next_stream_name
-    else: # images
-        if num_media == 1:
-            filter_complex_parts.append(f"[0:v]{scale_filter},format=yuv420p[scaled_img]")
-            filter_complex_parts.append(f"{last_video_stream}[scaled_img]overlay=0:0[final_bg]")
-            last_video_stream = "[final_bg]"
-        else:
-            for i, segment in enumerate(data):
-                media_input_index = i % num_media
-                start_time, end_time = segment['start'], segment['end']
-                filter_complex_parts.append(f"[{media_input_index}:v]{scale_filter}[scaled_img_{i}]")
-                next_stream_name = f"[bg_step_{i}]"
-                filter_complex_parts.append(f"{last_video_stream}[scaled_img_{i}]overlay=0:0:enable='between(t,{start_time},{end_time})'{next_stream_name}")
-                last_video_stream = next_stream_name
-
-    current_stream = last_video_stream
-    for i, segment in enumerate(data):
-        start_time, end_time = min(segment['start'], audio_duration), min(segment['end'], audio_duration)
-        if start_time >= end_time: continue
-        main_text_img_path = os.path.join(run_temp_dir, f"main_text_{i}.png").replace('\\', '/')
-        next_stream = f"[v_out_main_{i}]"
-        if text_effect != "none":
-            seg_dur = end_time - start_time
-            vf, ox, oy = build_text_fx(text_effect, tfx_dur, start_time, seg_dur, width, height)
-            ffmpeg_command.extend(["-loop", "1", "-framerate", str(fps), "-itsoffset", f"{start_time:.3f}",
-                                   "-t", f"{seg_dur:.3f}", "-i", main_text_img_path])
-            filter_complex_parts.append(f"[{input_counter}:v]{vf}[txfx_{i}]")
-            filter_complex_parts.append(f"{current_stream}[txfx_{i}]overlay=x='{ox}':y='{oy}':enable='between(t,{start_time:.3f},{end_time:.3f})'{next_stream}")
-        else:
-            ffmpeg_command.extend(["-i", main_text_img_path])
-            filter_complex_parts.append(f"{current_stream}[{input_counter}:v]overlay=0:0:enable='between(t,{start_time},{end_time})'{next_stream}")
-        current_stream = next_stream
-        input_counter += 1
-
-    for item in state.extra_texts:
-        if not item['is_main']:
-            extra_img_path = os.path.join(run_temp_dir, f"extra_text_{item['id']}.png").replace('\\', '/')
-            ffmpeg_command.extend(["-i", extra_img_path])
-            next_stream = f"[v_out_extra_{item['id']}]"
-            filter_complex_parts.append(f"{current_stream}[{input_counter}:v]overlay=0:0{next_stream}")
-            current_stream = next_stream
-            input_counter += 1
-
-    ffmpeg_command.extend(["-i", run_audio_path]) # استخدام الصوت المنسوخ
-    final_filter_complex = ";".join(filter_complex_parts)
-    
-    output_path = os.path.join(state.output_dir, output_filename).replace('\\', '/')
-
-    ffmpeg_command.extend([
-        "-filter_complex", final_filter_complex,
-        "-map", current_stream,
-        "-map", f"{input_counter}:a", # يجب أن يكون هذا هو مدخل الصوت
-        "-c:v", "libx264", "-preset", FFMPEG_PRESET, "-pix_fmt", "yuv420p", "-r", str(fps),
-        *(["-threads", str(FFMPEG_THREADS)] if FFMPEG_THREADS > 0 else []),
-        "-c:a", "aac", "-b:a", "192k",
-        "-t", str(audio_duration),
-        output_path
-    ])
-
-    state.generation_status["message"] = "تم تجهيز أمر FFmpeg. جاري بدء الترميز..."
-    state.generation_status["progress"] = 49
-
-    # 3. تنفيذ أمر FFmpeg مع متابعة الزمن المعالج فعليًا.
-    if not shutil.which("ffmpeg"):
-        state.generation_status = {
-            "status": "failed",
-            "message": "لم يتم العثور على FFmpeg. ثبّت FFmpeg وأضفه إلى PATH ثم أعد تشغيل المشروع.",
-            "filename": output_filename,
-        }
         shutil.rmtree(run_temp_dir, ignore_errors=True)
         return
 
-    state.generation_status = {
-        "status": "processing",
-        "message": "جاري تجهيز FFmpeg...",
-        "filename": output_filename,
-        "progress": 50,
-    }
-
-    process = None
-    stderr_task = None
-    stderr_chunks = []
+    seg_items = []
     try:
-        process = await asyncio.create_subprocess_exec(
-            *ffmpeg_command,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        for i, segment in enumerate(data):
+            png = os.path.join(run_temp_dir, f"main_text_{i}.png")
+            main_font_to_use = main_text_settings['font_path_specific'] or run_font_path
+            await asyncio.to_thread(create_text_image, segment["text"], png, width, height, main_text_settings['font_size'], main_text_settings['outline_size'], main_text_settings['text_hex'], main_text_settings['outline_hex'], main_text_settings['x_ratio'], main_text_settings['y_ratio'], main_font_to_use)
+            pos = await asyncio.to_thread(crop_text_png, png)
+            if pos:
+                seg_items.append({"start": min(segment['start'], audio_duration), "end": min(segment['end'], audio_duration),
+                                  "png": png, "x": pos[0], "y": pos[1]})
+            if i % 10 == 0:
+                state.generation_status["progress"] = 5 + int(20 * i / max(1, len(data)))
 
-        async def collect_stderr():
-            # قراءة stderr بالتوازي تمنع امتلاء الأنبوب وتوقف FFmpeg.
+        extra_items = []
+        for item in state.extra_texts:
+            if not item['is_main']:
+                png = os.path.join(run_temp_dir, f"extra_text_{item['id']}.png")
+                font_to_use = item['font_path_specific'] or run_font_path
+                await asyncio.to_thread(create_text_image, item['text'], png, width, height, item['font_size'], item['outline_size'], item['text_hex'], item['outline_hex'], item['x_ratio'], item['y_ratio'], font_to_use)
+                pos = await asyncio.to_thread(crop_text_png, png)
+                if pos:
+                    extra_items.append({"png": png, "x": pos[0], "y": pos[1]})
+    except Exception as e:
+        state.generation_status = {"status": "failed", "message": f"Error creating text image: {e}", "filename": output_filename}
+        shutil.rmtree(run_temp_dir, ignore_errors=True)
+        return
+
+    # 2. خطة الخلفية
+    fps = max(1, int(fps))
+    nf = max(1, int(math.ceil(audio_duration * fps - 1e-6)))
+    scale_filter = (f"scale='if(gte(iw/ih,{width}/{height}),-1,{width})':'if(gte(iw/ih,{width}/{height}),{height},-1)',crop={width}:{height}"
+                    if scale_mode == "center_crop"
+                    else f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2")
+    media_mode = 'images' if run_media_files[0].lower().endswith(('.png', '.jpg', '.jpeg')) else 'videos'
+    num_media = len(run_media_files)
+    ctx: Dict[str, Any] = {
+        "fps": fps, "w": width, "h": height, "scale_filter": scale_filter, "media": run_media_files,
+        "segs": seg_items, "extras": extra_items, "x264": x264_params(width, height),
+        "text_effect": text_effect, "text_dur": tfx_dur, "image_effect": image_effect,
+        "image_fade": image_fade, "bg_kind": media_mode,
+    }
+    if media_mode == 'images':
+        if num_media == 1:
+            ctx["spans"] = [(0.0, audio_duration, 0)]
+        else:
+            starts = [0.0] + [sg['start'] for sg in data[1:]]
+            ends = starts[1:] + [audio_duration]
+            raw = list(zip(starts, ends))
+            ctx["spans"] = [(a, (min(b + IMAGE_XFADE, audio_duration) if (image_fade and k < len(raw) - 1) else b), k % num_media)
+                            for k, (a, b) in enumerate(raw) if b - a > 0.05]
+    else:
+        durs = []
+        for mf in run_media_files:
+            try:
+                d = await asyncio.to_thread(get_media_duration, mf)
+            except Exception:
+                d = 0.0
+            durs.append(d if d > 0.5 else 10.0)
+        ctx["video_items"] = build_video_items(video_mode, durs, float(video_clip_duration), audio_duration)
+
+    no_cut: List = []
+    if text_effect != "none":
+        for sg in seg_items:
+            dd = max(0.05, min(tfx_dur, (sg["end"] - sg["start"]) / 2.5))
+            no_cut += [(sg["start"], sg["start"] + dd), (sg["end"] - dd, sg["end"])]
+    if media_mode == 'images' and image_fade:
+        for (b0, b1x, _m) in ctx["spans"]:
+            no_cut += [(b0, b0 + IMAGE_XFADE), (b1x - IMAGE_XFADE, b1x)]
+    bg_times = ([(b0, b1x) for (b0, b1x, _m) in ctx["spans"]] if media_mode == 'images'
+                else [(g0, g1) for (_m, g0, g1, _d) in ctx["video_items"]])
+    chunks = plan_chunks([(sg["start"], sg["end"]) for sg in seg_items], nf, fps, no_cut, bg_times)
+    if not shutil.which("ffmpeg"):
+        state.generation_status = {"status": "failed", "message": "لم يتم العثور على FFmpeg. ثبّت FFmpeg وأضفه إلى PATH ثم أعد تشغيل المشروع.", "filename": output_filename}
+        shutil.rmtree(run_temp_dir, ignore_errors=True)
+        return
+
+    output_path = os.path.join(state.output_dir, output_filename).replace('\\', '/')
+    piece_paths: List[str] = []
+    state.generation_status = {"status": "processing", "message": f"جاري الترميز على {len(chunks)} دفعة...", "filename": output_filename, "progress": 30}
+
+    async def run_ffmpeg(cmd: List[str], on_progress=None):
+        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        err_chunks: List[bytes] = []
+
+        async def read_err():
             while True:
-                chunk = await process.stderr.read(8192)
+                chunk = await proc.stderr.read(8192)
                 if not chunk:
                     break
-                stderr_chunks.append(chunk)
-                # احتفظ بآخر 1MB فقط لتفادي استهلاك ذاكرة كبير.
-                while sum(len(part) for part in stderr_chunks) > 1024 * 1024:
-                    stderr_chunks.pop(0)
-
-        stderr_task = asyncio.create_task(collect_stderr())
-        progress_values = {}
-
-        async for raw_line in process.stdout:
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            progress_values[key] = value
-
-            if key == "progress":
-                # out_time_us هو عدد الميكروثواني التي عالجها FFmpeg حتى الآن.
-                elapsed = None
-                raw_us = progress_values.get("out_time_us")
-                if raw_us and raw_us not in ("N/A", "-1"):
+                err_chunks.append(chunk)
+                while sum(len(p) for p in err_chunks) > 256 * 1024:
+                    err_chunks.pop(0)
+        err_task = asyncio.create_task(read_err())
+        try:
+            async for raw in proc.stdout:
+                line = raw.decode("utf-8", errors="replace").strip()
+                if on_progress and line.startswith("out_time_us="):
                     try:
-                        elapsed = int(raw_us) / 1_000_000.0
+                        on_progress(int(line.split("=", 1)[1]) / 1_000_000.0)
                     except ValueError:
-                        elapsed = None
+                        pass
+            rc = await proc.wait()
+            await err_task
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            raise
+        return rc, b"".join(err_chunks).decode("utf-8", errors="replace").strip()
 
-                # fallback لإصدارات FFmpeg التي لا ترسل out_time_us.
-                if elapsed is None:
-                    raw_time = progress_values.get("out_time", "")
-                    try:
-                        hh, mm, ss = raw_time.split(":")
-                        elapsed = int(hh) * 3600 + int(mm) * 60 + float(ss)
-                    except (ValueError, TypeError):
-                        elapsed = None
-
-                if elapsed is not None and audio_duration > 0:
-                    ratio = max(0.0, min(1.0, elapsed / audio_duration))
-                    percent = min(98, 50 + int(ratio * 48))
-                    state.generation_status.update({
-                        "progress": percent,
-                        "message": f"جاري ترميز الفيديو: {percent}% من مدة الفيديو",
-                    })
-                else:
-                    state.generation_status["message"] = "FFmpeg يعمل الآن ويعالج إطارات الفيديو..."
-                progress_values = {}
-
-        return_code = await process.wait()
-        if stderr_task:
-            await stderr_task
-        stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
-
-        if return_code != 0:
-            state.generation_status = {
-                "status": "failed",
-                "message": "FFmpeg فشل أثناء التوليد. التفاصيل: " + (stderr_text[-12000:] or f"رمز الخروج: {return_code}"),
-                "filename": output_filename,
-            }
-        elif not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
-            state.generation_status = {
-                "status": "failed",
-                "message": "انتهى FFmpeg دون إنشاء ملف فيديو صالح. راجع ملفات الوسائط والتوقيتات.",
-                "filename": output_filename,
-            }
+    def fail(rc: int, err: str, where: str) -> None:
+        if rc in (-9, 137):
+            msg = ("نفدت ذاكرة السيرفر أثناء الترميز (تم إنهاء FFmpeg). خفّض الجودة (مثلًا FullHD بدل 4K) أو قلّل الـ FPS، "
+                   "أو قلّل CHUNK_SECONDS في المتغيرات.")
         else:
-            state.generation_status = {
-                "status": "completed",
-                "message": "اكتمل توليد الفيديو بنجاح.",
-                "filename": output_filename,
-                "progress": 100,
-            }
+            msg = f"FFmpeg فشل ({where}). التفاصيل: " + (err[-6000:] or f"رمز الخروج: {rc}")
+        state.generation_status = {"status": "failed", "message": msg, "filename": output_filename}
+
+    try:
+        for ci, (f0, f1) in enumerate(chunks):
+            piece = os.path.join(run_temp_dir, f"piece_{ci:04d}.mkv")
+            cmd = build_chunk_cmd(f0, f1, piece, ctx)
+
+            def on_prog(sec, f0=f0, ci=ci):
+                pct = 30 + int(min(1.0, (f0 / fps + sec) / max(0.1, nf / fps)) * 66)
+                state.generation_status.update({"progress": min(96, pct),
+                                                "message": f"جاري الترميز: الدفعة {ci + 1} من {len(chunks)} ({min(96, pct)}%)"})
+            rc, err = await run_ffmpeg(cmd, on_prog)
+            if rc != 0 or not os.path.isfile(piece) or os.path.getsize(piece) == 0:
+                fail(rc, err, f"الدفعة {ci + 1}/{len(chunks)}")
+                return
+            piece_paths.append(piece)
+
+        # دمج الدفعات + إضافة الصوت
+        state.generation_status.update({"progress": 97, "message": "جاري دمج الدفعات وإضافة الصوت..."})
+        list_path = os.path.join(run_temp_dir, "pieces.txt")
+        with open(list_path, "w", encoding="utf-8") as lf:
+            for pth in piece_paths:
+                lf.write("file '" + pth.replace("\\", "/").replace("'", "'\\''") + "'\n")
+        mux_cmd = ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list_path,
+                   "-i", run_audio_path, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+                   "-c:a", "aac", "-b:a", "192k", "-t", f"{audio_duration:.3f}", "-movflags", "+faststart", output_path]
+        rc, err = await run_ffmpeg(mux_cmd)
+        if rc != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
+            fail(rc, err, "الدمج النهائي")
+            return
+        state.generation_status = {"status": "completed", "message": "اكتمل توليد الفيديو بنجاح.", "filename": output_filename, "progress": 100}
     except Exception as exc:
-        if process and process.returncode is None:
-            process.kill()
-            await process.wait()
-        if stderr_task:
-            try:
-                await stderr_task
-            except Exception:
-                pass
-        error_details = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
-        state.generation_status = {
-            "status": "failed",
-            "message": f"حدث خطأ أثناء تشغيل FFmpeg: {exc}" + (f"\n{error_details[-8000:]}" if error_details else ""),
-            "filename": output_filename,
-        }
+        import traceback
+        traceback.print_exc()
+        state.generation_status = {"status": "failed", "message": f"حدث خطأ أثناء التوليد: {type(exc).__name__}: {exc}", "filename": output_filename}
     finally:
         shutil.rmtree(run_temp_dir, ignore_errors=True)
 
@@ -1507,6 +1550,17 @@ async def studio_page():
     return FileResponse(html_path, media_type="text/html", headers=_NO_CACHE)
 
 
+def _clean_word_starts(v: Any) -> Optional[List[float]]:
+    """توقيت بداية كل كلمة (قائمة أرقام منتهية) أو None."""
+    if not isinstance(v, list) or not v or len(v) > 2000:
+        return None
+    try:
+        out = [round(float(x), 3) for x in v]
+    except (TypeError, ValueError):
+        return None
+    return out if all(math.isfinite(x) for x in out) else None
+
+
 def _studio_read_segments(state: "AppState") -> List[Dict[str, Any]]:
     path = state.json_file_path
     if not path or not os.path.isfile(path):
@@ -1535,6 +1589,9 @@ def _studio_read_segments(state: "AppState") -> List[Dict[str, Any]]:
         item = {k: v for k, v in seg.items() if isinstance(v, (str, int, float, bool)) or v is None}
         item["start"], item["end"] = start, (end if end is not None and math.isfinite(end) else None)
         item["text"] = str(seg.get("text") or "")
+        ws = _clean_word_starts(seg.get("word_starts"))
+        if ws:
+            item["word_starts"] = ws
         out.append(item)
     # مقطع بلا نهاية: ينتهي عند بداية التالي (نفس منطق التوليد)
     for i, item in enumerate(out):
@@ -1593,6 +1650,9 @@ async def studio_save_segments(*, state: AppState = Depends(get_state), payload:
         item = {k: v for k, v in seg.items()
                 if k not in ("start", "end", "text") and isinstance(v, (str, int, float, bool)) or v is None and k not in ("start", "end", "text")}
         item.update({"start": round(start, 3), "end": round(end, 3), "text": text})
+        ws = _clean_word_starts(seg.get("word_starts"))
+        if ws and len(ws) == len(text.split()):
+            item["word_starts"] = ws
         cleaned.append(item)
     cleaned.sort(key=lambda x: x["start"])
     out_path = os.path.join(state.temp_dir, "studio_segments.json")

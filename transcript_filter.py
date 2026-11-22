@@ -516,8 +516,10 @@ def build_json_segments(input_tokens, alignment, keep_unmatched=True):
     segments = []
     for unit in units:
         key = (unit["surah"], unit["ayah"])
+        n_words = max(1, len(unit["text"].split()))
         if segments and (segments[-1]["surah"], segments[-1]["ayah"]) == key:
             segments[-1]["text"] += " " + unit["text"]
+            segments[-1]["word_starts"].extend([round(unit["time"], 3)] * n_words)
         else:
             segments.append({
                 "start": round(unit["time"], 3),
@@ -525,6 +527,7 @@ def build_json_segments(input_tokens, alignment, keep_unmatched=True):
                 "text": unit["text"],
                 "surah": unit["surah"],
                 "ayah": unit["ayah"],
+                "word_starts": [round(unit["time"], 3)] * n_words,
             })
 
     if not segments:
@@ -561,6 +564,9 @@ def build_json_segments(input_tokens, alignment, keep_unmatched=True):
         )
         window_end = max(window_end, start + 0.3)
         group = segments[index:group_end + 1]
+        if len(group) > 1:   # توقيتات الكلمات هنا مشتركة (متطابقة) فلا فائدة منها
+            for item in group:
+                item.pop("word_starts", None)
         weights = [max(1, len(item["text"].split())) for item in group]
         total = sum(weights)
         done = 0
@@ -569,6 +575,10 @@ def build_json_segments(input_tokens, alignment, keep_unmatched=True):
             done += weight
             item["end"] = round(start + (window_end - start) * done / total, 3)
         index = group_end + 1
+    for item in segments:
+        ws = item.get("word_starts")
+        if ws is not None and (len(ws) != len(item["text"].split()) or len(set(ws)) < 2):
+            item.pop("word_starts", None)
     return segments
 
 

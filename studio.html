@@ -771,74 +771,81 @@ function splitWords(txt) {            // كلمات مع مواضعها في ا�
   while ((m = re.exec(txt))) out.push({ w: m[0], a: m.index, b: m.index + m[0].length });
   return out;
 }
+/* word_starts: توقيت بداية كل كلمة (يأتي من التفريغ/الفلترة). يُستعمل فقط إن طابق عدد كلمات النص */
+const hasWT = sg => Array.isArray(sg.word_starts) && sg.word_starts.length === splitWords(sg.text).length && sg.word_starts.length > 1;
+
 $('splitBtn').addEventListener('click', () => {
   const i = S.selSeg, sg = S.segments[i]; if (!sg) return;
   const ta = $('segText'), txt = sg.text, dur = sg.end - sg.start;
+  const ws = splitWords(txt), wt = hasWT(sg) ? sg.word_starts : null;
   const nz = s => s.replace(/\s+/g, '').length, total = Math.max(1, nz(txt));
   const t = now(), tIn = t > sg.start + 0.1 && t < sg.end - 0.1;
   let a = ta.selectionStart, b = ta.selectionEnd;
   const textInSync = sg.text === ta.value;
 
-  /* ---- 1) نص محدد: يصير مقطعًا مستقلًا بالضبط (قبل | المحدد | بعد) ---- */
-  if (textInSync && S.caretTouched && a !== b) {
-    while (a > 0 && !/\s/.test(txt[a - 1])) a--;
-    while (b < txt.length && !/\s/.test(txt[b])) b++;
-    const parts = [txt.slice(0, a).trim(), txt.slice(a, b).trim(), txt.slice(b).trim()];
-    if (parts[1]) {
-      let cur = sg.start; const made = [];
-      parts.forEach((p, k) => {
-        if (!p) return;
-        const last = !parts.slice(k + 1).some(Boolean);
-        const e = last ? sg.end : round2(cur + dur * nz(p) / total);
-        made.push({ ...sg, _id: uid++, start: round2(cur), end: e, text: p, _sel: k === 1 });
-        cur = e;
-      });
-      if (made.length > 1 && made.every(m => m.end - m.start >= 0.1)) {
-        mutate(() => { S.segments.splice(i, 1, ...made); });
-        const idx = S.segments.findIndex(m => m._sel); S.segments.forEach(m => delete m._sel);
-        selectSeg(idx, false);
-        chip('تم فصل الجزء المحدد؛ اضبط التوقيت بالسحب أو الأرقام إن لزم', 'ok'); return;
+  /* يستبدل المقطع بقطع جاهزة {text,start,end,wt}؛ selIdx = القطعة التي تبقى محددة */
+  const commit = (pieces, selIdx, okMsg) => {
+    if (pieces.some(p => !p.text || p.end - p.start < 0.1)) { chip('أحد الأجزاء أقصر من 0.1 ث؛ غيّر مكان القص', 'err'); return; }
+    const made = pieces.map((p, k) => {
+      const o = { ...sg, _id: uid++, start: round2(p.start), end: round2(p.end), text: p.text, _sel: k === selIdx };
+      if (p.wt && p.wt.length > 1) o.word_starts = p.wt; else delete o.word_starts;
+      return o;
+    });
+    mutate(() => { S.segments.splice(i, 1, ...made); });
+    const idx = S.segments.findIndex(m => m._sel); S.segments.forEach(m => delete m._sel);
+    selectSeg(idx, false); chip(okMsg, 'ok');
+  };
+  const cutAt = (k, time, okMsg) => {   /* قص عند حدّ الكلمة k بالزمن time */
+    commit([{ text: txt.slice(0, ws[k].a).trim(), start: sg.start, end: time, wt: wt && wt.slice(0, k) },
+            { text: txt.slice(ws[k].a).trim(), start: time, end: sg.end, wt: wt && wt.slice(k) }], 1, okMsg);
+  };
+
+  /* ---- 1) نص محدد: يصير مقطعًا مستقلًا (قبل | المحدد | بعد) ---- */
+  if (textInSync && S.caretTouched && a !== b && ws.length) {
+    const first = ws.findIndex(w => w.b > a);
+    let last = -1; ws.forEach((w, k) => { if (w.a < b) last = k; });
+    if (first >= 0 && last >= first) {
+      const n = ws.length;
+      let tS, tE;
+      if (wt) { tS = first > 0 ? wt[first] : sg.start; tE = last < n - 1 ? wt[last + 1] : sg.end; }
+      else {   /* لا توقيت للكلمات: تقدير بنسبة الحروف */
+        const cum = k => nz(txt.slice(0, ws[k].a));
+        tS = first > 0 ? sg.start + dur * cum(first) / total : sg.start;
+        tE = last < n - 1 ? sg.start + dur * cum(last + 1) / total : sg.end;
       }
-      chip('الجزء المحدد قصير جدًا (أقل من 0.1 ث)', 'err'); return;
+      tS = clamp(tS, sg.start, sg.end); tE = clamp(tE, tS, sg.end);
+      const pieces = [];
+      if (first > 0) pieces.push({ text: txt.slice(0, ws[first].a).trim(), start: sg.start, end: tS, wt: wt && wt.slice(0, first) });
+      pieces.push({ text: txt.slice(ws[first].a, ws[last].b).trim(), start: tS, end: tE, wt: wt && wt.slice(first, last + 1) });
+      if (last < n - 1) pieces.push({ text: txt.slice(ws[last + 1].a).trim(), start: tE, end: sg.end, wt: wt && wt.slice(last + 1) });
+      if (pieces.length === 1) { chip('التحديد يشمل كل النص؛ حدّد جزءًا أصغر', 'err'); return; }
+      commit(pieces, first > 0 ? 1 : 0, wt ? 'تم فصل الجزء المحدد بتوقيت كلماته الدقيق' : 'تم فصل الجزء المحدد (التوقيت تقديري: اضبطه بالسحب أو الأرقام)');
+      return;
     }
   }
 
-  /* ---- 2) مؤشر كتابة داخل النص: القص عند موضع المؤشر بالضبط ---- */
-  if (textInSync && S.caretTouched && a === b && a > 0 && a < txt.length) {
-    const before = txt.slice(0, a).trim(), after = txt.slice(a).trim();
-    if (before && after) {
-      /* الزمن: مؤشر التشغيل إن كان داخل المقطع، وإلا تقدير بنسبة الحروف */
-      const cut = tIn ? round2(t) : round2(sg.start + dur * nz(before) / total);
-      if (cut - sg.start >= 0.1 && sg.end - cut >= 0.1) {
-        mutate(() => {
-          const second = { ...sg, _id: uid++, start: cut, text: after };
-          sg.end = cut; sg.text = before; S.segments.splice(i + 1, 0, second);
-        });
-        selectSeg(i, false);
-        chip(tIn ? 'تم القص: النص عند مؤشر الكتابة والزمن عند مؤشر التشغيل' : 'تم القص عند مؤشر الكتابة (الزمن تقديري)', 'ok'); return;
-      }
-    }
+  /* ---- 2) مؤشر كتابة داخل النص: القص عند أقرب حدّ كلمة لمؤشر الكتابة ---- */
+  if (textInSync && S.caretTouched && a === b && ws.length > 1 && a > 0 && a < txt.length) {
+    let k = 1, bd = Infinity;
+    for (let q = 1; q < ws.length; q++) { const d = Math.abs(ws[q].a - a); if (d < bd) { bd = d; k = q; } }
+    const time = wt ? wt[k] : (tIn ? t : sg.start + dur * nz(txt.slice(0, ws[k].a)) / total);
+    cutAt(k, round2(clamp(time, sg.start, sg.end)), wt ? 'تم القص عند مؤشر الكتابة بتوقيت الكلمة الدقيق' : 'تم القص عند مؤشر الكتابة (الزمن تقديري)');
+    return;
   }
 
-  /* ---- 3) بدون مؤشر كتابة: القص عند مؤشر التشغيل، وأقرب حد كلمة بنسبة الحروف ---- */
-  if (!tIn) { chip('اضغط داخل النص لتحديد مكان القص، أو حدّد جزءًا، أو ضع مؤشر التشغيل داخل المقطع', 'err'); return; }
-  const ws = splitWords(txt);
+  /* ---- 3) بدون مؤشر كتابة: المقطع الجديد يبدأ عند مؤشر التشغيل بالضبط ---- */
+  if (!tIn) { chip('ضع مؤشر التشغيل داخل المقطع، أو اضغط داخل النص لتحديد مكان القص، أو حدّد جزءًا', 'err'); return; }
   if (ws.length < 2) { chip('المقطع كلمة واحدة؛ لا يمكن تقسيم النص', 'err'); return; }
-  const ratio = (t - sg.start) / dur; let best = 1, bd = 9;
-  for (let k = 1; k < ws.length; k++) {
-    const r = nz(txt.slice(0, ws[k].a)) / total, d = Math.abs(r - ratio);
-    if (d < bd) { bd = d; best = k; }
+  let k = 1, bd = Infinity;
+  for (let q = 1; q < ws.length; q++) {
+    const at = wt ? wt[q] : sg.start + dur * nz(txt.slice(0, ws[q].a)) / total;   /* زمن بداية الكلمة q */
+    const d = Math.abs(at - t); if (d < bd) { bd = d; k = q; }
   }
-  mutate(() => {
-    const second = { ...sg, _id: uid++, start: round2(t), text: txt.slice(ws[best].a).trim() };
-    sg.end = round2(t); sg.text = txt.slice(0, ws[best].a).trim(); S.segments.splice(i + 1, 0, second);
-  });
-  selectSeg(i, false);
-  chip('تم القص عند مؤشر التشغيل (النص تقديري: ضع مؤشر الكتابة داخل النص لقص أدق)', 'ok');
+  cutAt(k, round2(t), wt ? 'تم القص: المقطع الجديد يبدأ عند مؤشر التشغيل والنص عند أقرب كلمة بتوقيتها' : 'تم القص عند مؤشر التشغيل (النص تقديري: لا يوجد توقيت للكلمات في هذا الملف)');
 });
 $('mergeBtn').addEventListener('click', () => {
   const i = S.selSeg, a = S.segments[i], b = S.segments[i + 1]; if (!a || !b) return;
-  mutate(() => { a.text = (a.text + ' ' + b.text).trim(); a.end = b.end; S.segments.splice(i + 1, 1); });
+  mutate(() => { const w = hasWT(a) && hasWT(b) ? [...a.word_starts, ...b.word_starts] : null; a.text = (a.text + ' ' + b.text).trim(); a.end = b.end; if (w) a.word_starts = w; else delete a.word_starts; S.segments.splice(i + 1, 1); });
   selectSeg(i, false);
 });
 $('delBtn').addEventListener('click', () => {
