@@ -106,6 +106,18 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:14px;padding:14p
 .kbd{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:0 5px;font-size:11px}
 .sidecol{display:flex;flex-direction:column;gap:14px}
 .banner{background:#f0b4291a;border:1px solid #f0b42955;color:#f0d28a;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12px;display:none}
+
+/* ---------- نافذة التفريغ التلقائي ---------- */
+.modal-bg{display:none;position:fixed;inset:0;background:#000a;z-index:100;align-items:center;justify-content:center;padding:16px}
+.modal-bg.open{display:flex}
+.modal{background:var(--panel);border:1px solid var(--line);border-radius:14px;width:min(560px,100%);max-height:92vh;overflow:auto;padding:16px}
+.modal h2{margin:0 0 10px;font-size:16px}
+.modal .opt{display:flex;gap:8px;align-items:flex-start;padding:8px;border:1px solid var(--line);border-radius:10px;margin:6px 0;cursor:pointer}
+.modal .opt.on{border-color:var(--accent);background:var(--panel2)}
+.modal .opt input{margin-top:4px}
+.modal select[multiple]{width:100%;max-width:none;height:150px}
+.modal .pbar{height:18px;background:var(--bg);border:1px solid var(--line);border-radius:6px;overflow:hidden;margin-top:8px}
+.modal .pbar>div{height:100%;width:0;background:var(--accent);transition:width .4s;color:#fff;font-size:11px;text-align:center;line-height:18px}
 </style>
 </head>
 <body>
@@ -117,7 +129,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:14px;padding:14p
   <div class="menu" id="uploadMenu">
     <button class="btn small" id="uploadMenuBtn">⬆ رفع ملفات ▾</button>
     <div class="menu-pop">
-      <button class="btn small" data-up="audio">🔊 ملف الصوت</button>
+      <button class="btn small" data-up="audio">🔊 إضافة صوت + تفريغ النص</button>
       <button class="btn small" data-up="json">📄 ملف JSON (النصوص والتوقيت)</button>
       <button class="btn small" data-up="media">🖼 خلفيات (صور أو فيديوهات)</button>
       <button class="btn small" data-up="font">🔤 الخط الافتراضي (TTF/OTF)</button>
@@ -135,6 +147,44 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:14px;padding:14p
   <span class="chip" id="saveChip">—</span>
   <a class="btn good small" href="/?tab=panel-generate">توليد الفيديو ←</a>
 </header>
+<div class="modal-bg" id="asrModal">
+  <div class="modal">
+    <h2>🔊 إضافة صوت وتفريغ النص</h2>
+    <label class="lbl">1) ملف الصوت</label>
+    <input type="file" id="aAudio" accept="audio/*">
+    <label class="lbl">2) طريقة الحصول على النص</label>
+    <label class="opt on" data-mode="whisper"><input type="radio" name="aMode" value="whisper" checked>
+      <span><b>🎙️ تفريغ تلقائي (Whisper)</b><br><span class="hint">بدون ملف تفريغ جاهز، ثم فلترة بالمصحف.</span></span></label>
+    <label class="opt" data-mode="file"><input type="radio" name="aMode" value="file">
+      <span><b>📄 ارفع ملف التفريغ (TXT أو SRT) لفلترته تلقائيًا</b></span></label>
+    <label class="opt" data-mode="none"><input type="radio" name="aMode" value="none">
+      <span><b>🔊 رفع الصوت فقط</b> <span class="hint">(النص من ملف JSON أو يدويًا)</span></span></label>
+
+    <div id="aWhisper">
+      <label class="lbl">جودة التفريغ</label>
+      <select id="aModel"><option>جاري التحميل...</option></select>
+      <label class="row hint" style="margin-top:6px;gap:6px"><input type="checkbox" id="aVad"> تجاهل الصمت والموسيقى (VAD)</label>
+    </div>
+    <div id="aFile" style="display:none">
+      <label class="lbl">ملف التفريغ (TXT / SRT)</label>
+      <input type="file" id="aTranscript" accept=".txt,.srt,text/plain,application/x-subrip">
+    </div>
+    <div id="aFilter">
+      <label class="lbl">3) السورة أو السور (Ctrl/Shift لتحديد أكثر من واحدة)</label>
+      <input type="text" id="aSurahSearch" placeholder="ابحث عن السورة...">
+      <select id="aSurahs" multiple style="margin-top:6px"></select>
+      <label class="row hint" style="margin-top:6px;gap:6px"><input type="checkbox" id="aKeep" checked> الاحتفاظ بالكلمات غير المطابقة</label>
+      <label class="row hint" style="margin-top:2px;gap:6px" id="aRawRow"><input type="checkbox" id="aRaw"> بدون فلترة بالمصحف (اعتماد التفريغ كما هو)</label>
+    </div>
+    <div class="hint" id="aMsg" style="margin-top:8px"></div>
+    <div class="pbar" id="aBar" style="display:none"><div id="aFill">0%</div></div>
+    <div class="row" style="margin-top:12px;justify-content:flex-end">
+      <button class="btn small" id="aCancel">إغلاق</button>
+      <button class="btn small good" id="aStart">ابدأ</button>
+    </div>
+  </div>
+</div>
+
 
 <main>
   <!-- ================= العمود الرئيسي ================= -->
@@ -604,7 +654,7 @@ async function saveSegments() {
   if (S.saving) { S.saveTimer = setTimeout(saveSegments, 400); return; }
   S.saving = true; chip('جاري الحفظ…', 'busy');
   try {
-    const payload = { segments: S.segments.map(({ _id, ...rest }) => rest) };
+    const payload = { segments: S.segments.map(({ _id, _sel, ...rest }) => rest) };
     const r = await api('/studio/segments', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     S.dirty = false; chip(`تم الحفظ ✓ (${r.saved} مقطع${r.dropped ? '، تم تجاهل ' + r.dropped + ' غير صالح' : ''})`, 'ok');
   } catch (e) { chip('فشل الحفظ: ' + e.message, 'err'); }
@@ -647,8 +697,43 @@ $('playSegBtn').addEventListener('click', () => {
   if (S.playing) pause(); seek(sg.start + 0.001); S.stopAt = sg.end; play();
 });
 $('splitBtn').addEventListener('click', () => {
-  const i = S.selSeg, sg = S.segments[i], t = now(); if (!sg) return;
-  if (!(t > sg.start + 0.1 && t < sg.end - 0.1)) { chip('ضع المؤشر داخل المقطع المحدد لتقسيمه', 'err'); return; }
+  const i = S.selSeg, sg = S.segments[i]; if (!sg) return;
+  const ta = $('segText');
+  let a = ta.selectionStart, b = ta.selectionEnd;
+  /* ---- حالة 1: في نص محدد → يتحول لمقطع مستقل بالضبط (قبل | المحدد | بعد) ---- */
+  if (a !== b && sg.text === ta.value) {
+    const txt = sg.text;
+    /* توسيع التحديد لحدود الكلمات */
+    while (a > 0 && !/\s/.test(txt[a - 1])) a--;
+    while (b < txt.length && !/\s/.test(txt[b])) b++;
+    const parts = [txt.slice(0, a).trim(), txt.slice(a, b).trim(), txt.slice(b).trim()];
+    if (parts[1]) {
+      /* التوقيت بالتقدير حسب عدد الحروف (يمكن ضبطه بعد ذلك بالسحب أو الأرقام) */
+      const total = Math.max(1, txt.replace(/\s+/g, '').length), dur = sg.end - sg.start;
+      const len = s => s.replace(/\s+/g, '').length;
+      let cur = sg.start;
+      const made = [];
+      parts.forEach((p, k) => {
+        if (!p) return;
+        const isLast = !parts.slice(k + 1).some(Boolean);
+        const e = isLast ? sg.end : round2(cur + dur * len(p) / total);
+        made.push({ ...sg, _id: uid++, start: round2(cur), end: e, text: p, _sel: k === 1 });
+        cur = e;
+      });
+      if (made.length > 1 && made.every(m => m.end - m.start >= 0.1)) {
+        mutate(() => { S.segments.splice(i, 1, ...made); });
+        const idx = S.segments.findIndex(m => m._sel);
+        S.segments.forEach(m => delete m._sel);
+        selectSeg(idx, false);
+        chip('تم فصل الجزء المحدد في مقطع مستقل؛ ضبط التوقيت بالسحب أو الأرقام إن لزم', 'ok');
+        return;
+      }
+      chip('الجزء المحدد قصير جدًا لتقسيمه (أقل من 0.1 ث)؛ حدّد كلمات أكثر', 'err'); return;
+    }
+  }
+  /* ---- حالة 2: لا تحديد → التقسيم عند مؤشر التشغيل كما كان ---- */
+  const t = now();
+  if (!(t > sg.start + 0.1 && t < sg.end - 0.1)) { chip('حدّد جزءًا من النص، أو ضع المؤشر داخل المقطع لتقسيمه', 'err'); return; }
   const words = sg.text.split(/\s+/).filter(Boolean), ratio = (t - sg.start) / (sg.end - sg.start);
   const cut = clamp(Math.round(words.length * ratio), words.length > 1 ? 1 : 0, words.length > 1 ? words.length - 1 : 0);
   mutate(() => {
@@ -775,6 +860,7 @@ $('fTextFont').addEventListener('change', async () => {
 $('uploadMenuBtn').addEventListener('click', e => { e.stopPropagation(); $('uploadMenu').classList.toggle('open'); });
 document.addEventListener('click', () => $('uploadMenu').classList.remove('open'));
 document.querySelectorAll('[data-up]').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.up === 'audio') { aOpen(); return; }
   $({ audio:'fAudio', json:'fJson', media:'fMedia', font:'fFont' }[b.dataset.up]).click();
 }));
 async function upload(endpoint, inputId, field = 'file', multi = false) {
@@ -790,6 +876,89 @@ $('fAudio').addEventListener('change', () => upload('/upload/audio', 'fAudio'));
 $('fJson').addEventListener('change', () => upload('/upload/json', 'fJson'));
 $('fMedia').addEventListener('change', () => upload('/upload/media', 'fMedia', 'files', true));
 $('fFont').addEventListener('change', () => upload('/upload/font', 'fFont'));
+
+
+/* ====================== نافذة: صوت + تفريغ + فلترة (تُغلق وتُصفَّر عند الانتهاء) ====================== */
+const A = { surahs: [], busy: false, loaded: false };
+const aMode = () => document.querySelector('input[name=aMode]:checked').value;
+function aSync() {
+  const m = aMode();
+  document.querySelectorAll('#asrModal .opt').forEach(o => o.classList.toggle('on', o.dataset.mode === m));
+  $('aWhisper').style.display = m === 'whisper' ? '' : 'none';
+  $('aFile').style.display = m === 'file' ? '' : 'none';
+  $('aFilter').style.display = m === 'none' ? 'none' : '';
+  $('aRawRow').style.display = m === 'whisper' ? '' : 'none';
+  $('aSurahs').disabled = $('aSurahSearch').disabled = m === 'none' || (m === 'whisper' && $('aRaw').checked);
+}
+function aRenderSurahs() {
+  const q = $('aSurahSearch').value.trim(), sel = $('aSurahs'), keep = new Set(Array.from(sel.selectedOptions).map(o => o.value));
+  sel.innerHTML = '';
+  A.surahs.filter(x => !q || x.display.includes(q) || x.name.includes(q)).forEach(x => {
+    const o = document.createElement('option'); o.value = x.order; o.textContent = x.display; o.selected = keep.has(String(x.order)); sel.appendChild(o);
+  });
+}
+function aReset() {
+  $('aAudio').value = ''; $('aTranscript').value = ''; $('aSurahSearch').value = ''; $('aRaw').checked = false; $('aKeep').checked = true;
+  document.querySelector('input[name=aMode][value=whisper]').checked = true;
+  $('aMsg').textContent = ''; $('aBar').style.display = 'none'; $('aFill').style.width = '0'; $('aFill').textContent = '0%';
+  $('aStart').disabled = false; A.busy = false; aRenderSurahs(); aSync();
+}
+async function aOpen() {
+  $('asrModal').classList.add('open'); aSync();
+  if (A.loaded) return;
+  try {
+    const [m, s] = await Promise.all([api('/transcribe/models'), api('/filter/surahs')]);
+    $('aModel').innerHTML = '';
+    (m.models || []).forEach(x => { const o = document.createElement('option'); o.value = x.id; o.textContent = x.label; $('aModel').appendChild(o); });
+    if (m.default) $('aModel').value = m.default;
+    if (!m.available) { const r = document.querySelector('input[name=aMode][value=whisper]'); r.disabled = true; $('aMsg').textContent = 'التفريغ التلقائي غير متاح على الخادم (faster-whisper).'; }
+    A.surahs = s.surahs || []; A.loaded = true; aRenderSurahs();
+  } catch (e) { $('aMsg').textContent = 'تعذر تحميل الخيارات: ' + e.message; }
+}
+function aProgress(p, msg) { $('aBar').style.display = ''; $('aFill').style.width = p + '%'; $('aFill').textContent = p + '%'; if (msg) $('aMsg').textContent = msg; }
+async function aRun() {
+  if (A.busy) return;
+  const m = aMode(), audio = $('aAudio').files[0];
+  if (!audio) { $('aMsg').textContent = 'اختر ملف الصوت أولًا.'; return; }
+  const orders = Array.from($('aSurahs').selectedOptions).map(o => o.value);
+  const needFilter = m === 'file' || (m === 'whisper' && !$('aRaw').checked);
+  if (needFilter && !orders.length) { $('aMsg').textContent = 'اختر سورة واحدة على الأقل.'; return; }
+  if (m === 'file' && !$('aTranscript').files[0]) { $('aMsg').textContent = 'اختر ملف التفريغ (TXT/SRT).'; return; }
+  A.busy = true; $('aStart').disabled = true;
+  try {
+    aProgress(0, 'جاري رفع الصوت…');
+    let fd = new FormData(); fd.append('file', audio);
+    await api('/upload/audio', { method: 'POST', body: fd });
+    if (m === 'whisper') {
+      fd = new FormData(); fd.append('model', $('aModel').value); fd.append('vad', $('aVad').checked ? 'true' : 'false');
+      await api('/transcribe/start', { method: 'POST', body: fd });
+      for (;;) {
+        await new Promise(r => setTimeout(r, 1500));
+        const st = await api('/transcribe/status');
+        if (st.status === 'failed') throw new Error(st.message || 'فشل التفريغ');
+        aProgress(Math.min(st.progress || 0, 99), st.message);
+        if (st.status === 'completed') break;
+      }
+      fd = new FormData();
+      if ($('aRaw').checked) { await api('/transcribe/use-raw', { method: 'POST', body: fd }); }
+      else { fd.append('surah_orders', orders.join(',')); fd.append('keep_unmatched', $('aKeep').checked); fd.append('use_asr', 'true'); await api('/filter/transcript', { method: 'POST', body: fd }); }
+    } else if (m === 'file') {
+      aProgress(50, 'جاري تصحيح التفريغ بالمصحف…');
+      fd = new FormData(); fd.append('file', $('aTranscript').files[0]); fd.append('surah_orders', orders.join(','));
+      fd.append('keep_unmatched', $('aKeep').checked); fd.append('use_asr', 'false');
+      await api('/filter/transcript', { method: 'POST', body: fd });
+    }
+    aProgress(100, 'تم ✓ جاري تحميل المقاطع…');
+    await loadAll(false);
+    $('asrModal').classList.remove('open'); aReset();
+    chip('تمت إضافة الصوت والنصوص ✓', 'ok');
+  } catch (e) { $('aMsg').textContent = 'خطأ: ' + e.message; $('aStart').disabled = false; A.busy = false; }
+}
+document.querySelectorAll('input[name=aMode]').forEach(r => r.addEventListener('change', aSync));
+$('aRaw').addEventListener('change', aSync);
+$('aSurahSearch').addEventListener('input', aRenderSurahs);
+$('aStart').addEventListener('click', aRun);
+$('aCancel').addEventListener('click', () => { if (!A.busy) { $('asrModal').classList.remove('open'); aReset(); } });
 
 /* ====================== أحداث عامة ====================== */
 $('playBtn').addEventListener('click', () => S.playing ? pause() : play());
