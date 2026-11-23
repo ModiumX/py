@@ -218,7 +218,18 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:14px;padding:14p
       <label class="lbl">3) السورة أو السور (Ctrl/Shift لتحديد أكثر من واحدة)</label>
       <input type="text" id="aSurahSearch" placeholder="ابحث عن السورة...">
       <select id="aSurahs" multiple style="margin-top:6px"></select>
-      <label class="row hint" style="margin-top:6px;gap:6px"><input type="checkbox" id="aKeep" checked> الاحتفاظ بالكلمات غير المطابقة</label>
+      <div id="aDisp">
+        <label class="lbl" style="margin-top:8px">طريقة عرض النص</label>
+        <select id="aMode2">
+          <option value="smart" selected>ذكي — الجزء المقروء مع إكمال العبارة</option>
+          <option value="part">الجزء المقروء فقط كما نُطق</option>
+          <option value="ayah">الآية كاملة</option>
+        </select>
+        <label class="row hint" style="margin-top:6px;gap:6px"><input type="checkbox" id="aMerge" checked> جمع الأجزاء المتتالية من نفس الآية في مقطع واحد</label>
+        <label class="row hint" style="margin-top:2px;gap:6px"><input type="checkbox" id="aAbsorb"> دمج تكرار القارئ في المقطع الظاهر</label>
+        <label class="row hint" style="margin-top:2px;gap:6px"><input type="checkbox" id="aWaqf"> إظهار علامات الوقف (ۖ ۗ ۚ)</label>
+        <label class="row hint" style="margin-top:2px;gap:6px"><input type="checkbox" id="aKeep"> إبقاء الكلام خارج المصحف كمقاطع مستقلة</label>
+      </div>
       <label class="row hint" style="margin-top:2px;gap:6px" id="aRawRow"><input type="checkbox" id="aRaw"> بدون فلترة بالمصحف (اعتماد التفريغ كما هو)</label>
     </div>
     <div class="hint" id="aMsg" style="margin-top:8px"></div>
@@ -989,6 +1000,11 @@ function aSync() {
   $('aFilter').style.display = m === 'none' ? 'none' : '';
   $('aRawRow').style.display = m === 'whisper' ? '' : 'none';
   $('aSurahs').disabled = $('aSurahSearch').disabled = m === 'none' || (m === 'whisper' && $('aRaw').checked);
+  $('aDisp').style.display = (m === 'none' || (m === 'whisper' && $('aRaw').checked)) ? 'none' : '';
+}
+function aFilterFields(fd) {
+  fd.append('keep_unmatched', $('aKeep').checked); fd.append('display_mode', $('aMode2').value);
+  fd.append('merge_parts', $('aMerge').checked); fd.append('absorb_repeats', $('aAbsorb').checked); fd.append('keep_waqf', $('aWaqf').checked);
 }
 function aRenderSurahs() {
   const q = $('aSurahSearch').value.trim(), sel = $('aSurahs'), keep = new Set(Array.from(sel.selectedOptions).map(o => o.value));
@@ -998,7 +1014,7 @@ function aRenderSurahs() {
   });
 }
 function aReset() {
-  $('aAudio').value = ''; $('aTranscript').value = ''; $('aSurahSearch').value = ''; $('aRaw').checked = false; $('aKeep').checked = true;
+  $('aAudio').value = ''; $('aTranscript').value = ''; $('aSurahSearch').value = ''; $('aRaw').checked = false; $('aKeep').checked = false; $('aMode2').value = 'smart'; $('aMerge').checked = true; $('aAbsorb').checked = false; $('aWaqf').checked = false;
   document.querySelector('input[name=aMode][value=whisper]').checked = true;
   $('aMsg').textContent = ''; $('aBar').style.display = 'none'; $('aFill').style.width = '0'; $('aFill').textContent = '0%';
   $('aStart').disabled = false; A.busy = false; aRenderSurahs(); aSync();
@@ -1041,11 +1057,11 @@ async function aRun() {
       }
       fd = new FormData();
       if ($('aRaw').checked) { await api('/transcribe/use-raw', { method: 'POST', body: fd }); }
-      else { fd.append('surah_orders', orders.join(',')); fd.append('keep_unmatched', $('aKeep').checked); fd.append('use_asr', 'true'); await api('/filter/transcript', { method: 'POST', body: fd }); }
+      else { fd.append('surah_orders', orders.join(',')); aFilterFields(fd); fd.append('use_asr', 'true'); await api('/filter/transcript', { method: 'POST', body: fd }); }
     } else if (m === 'file') {
       aProgress(50, 'جاري تصحيح التفريغ بالمصحف…');
       fd = new FormData(); fd.append('file', $('aTranscript').files[0]); fd.append('surah_orders', orders.join(','));
-      fd.append('keep_unmatched', $('aKeep').checked); fd.append('use_asr', 'false');
+      aFilterFields(fd); fd.append('use_asr', 'false');
       await api('/filter/transcript', { method: 'POST', body: fd });
     }
     aProgress(100, 'تم ✓ جاري تحميل المقاطع…');

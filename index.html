@@ -512,12 +512,34 @@
                         </select>
                     </div>
                 </div>
+                <div class="filter-controls">
+                    <div class="form-group">
+                        <label for="display-mode">طريقة عرض النص</label>
+                        <select id="display-mode">
+                            <option value="smart" selected>ذكي — الجزء المقروء مع إكمال العبارة (مثل: عهدَ ← عهدَ ٱللَّهِ)</option>
+                            <option value="part">الجزء المقروء فقط كما نُطق</option>
+                            <option value="ayah">الآية كاملة</option>
+                        </select>
+                    </div>
+                </div>
+                <label class="filter-checkbox" for="merge-parts">
+                    <input type="checkbox" id="merge-parts" checked>
+                    جمع الأجزاء المتتالية من نفس الآية في مقطع واحد
+                </label>
+                <label class="filter-checkbox" for="absorb-repeats">
+                    <input type="checkbox" id="absorb-repeats">
+                    دمج تكرار القارئ في المقطع الظاهر (يبقى النص ظاهرًا أثناء التكرار بدل مقطع جديد لكل إعادة)
+                </label>
+                <label class="filter-checkbox" for="keep-waqf">
+                    <input type="checkbox" id="keep-waqf">
+                    إظهار علامات الوقف (ۖ ۗ ۚ) — فعّله فقط إن كان خطك يدعمها
+                </label>
                 <label class="filter-checkbox" for="keep-unmatched">
-                    <input type="checkbox" id="keep-unmatched" checked>
-                    الاحتفاظ بالكلمات غير المطابقة وإظهارها في تقرير المراجعة
+                    <input type="checkbox" id="keep-unmatched">
+                    إبقاء الكلام خارج المصحف (دعاء/تعليق) كمقاطع مستقلة — لا يدخل أبدًا داخل نص الآية
                 </label>
                 <button id="filter-transcript-btn" class="btn btn-success" type="button" disabled>تصحيح التفريغ وتحويله إلى JSON تلقائيًا</button>
-                <div id="filter-reference-note" class="filter-note">يتم تحميل قائمة السور من ملف ARQURAN.TXT الموجود بجوار ملف تشغيل Python.</div>
+                <div id="filter-reference-note" class="filter-note">يتم تحميل قائمة السور من ملف المصحف (quran-uthmani.sql) الموجود بجوار ملف تشغيل Python.</div>
                 <div id="filter-result" class="filter-result" style="display:none"></div>
             </div>
         </div>
@@ -680,6 +702,10 @@
             const filterSurahSearch = document.getElementById('filter-surah-search');
             const filterSurahsSelect = document.getElementById('filter-surahs');
             const keepUnmatchedCheckbox = document.getElementById('keep-unmatched');
+            const displayModeSelect = document.getElementById('display-mode');
+            const mergePartsCheckbox = document.getElementById('merge-parts');
+            const absorbRepeatsCheckbox = document.getElementById('absorb-repeats');
+            const keepWaqfCheckbox = document.getElementById('keep-waqf');
             const filterTranscriptBtn = document.getElementById('filter-transcript-btn');
             const filterReferenceNote = document.getElementById('filter-reference-note');
             const filterResult = document.getElementById('filter-result');
@@ -856,7 +882,7 @@
                     });
                     filterSurahsSelect.disabled = false;
                     filterTranscriptBtn.disabled = false;
-                    filterReferenceNote.textContent = `تم تحميل ${result.surahs.length} سورة من ملف ARQURAN.TXT. حدد السورة أو السور المناسبة للتفريغ.`;
+                    filterReferenceNote.textContent = `تم تحميل ${result.surahs.length} سورة من ملف ${result.reference || 'المصحف'}. حدد السورة أو السور المناسبة للتفريغ.`;
                 } catch (error) {
                     filterSurahsSelect.innerHTML = '<option>تعذر تحميل قائمة السور</option>';
                     filterReferenceNote.textContent = error.message;
@@ -888,6 +914,10 @@
                 if (useAsr) formData.append('use_asr', 'true'); else formData.append('file', transcriptFile);
                 formData.append('surah_orders', selectedSurahs.join(','));
                 formData.append('keep_unmatched', keepUnmatchedCheckbox.checked ? 'true' : 'false');
+                formData.append('display_mode', displayModeSelect.value);
+                formData.append('merge_parts', mergePartsCheckbox.checked ? 'true' : 'false');
+                formData.append('absorb_repeats', absorbRepeatsCheckbox.checked ? 'true' : 'false');
+                formData.append('keep_waqf', keepWaqfCheckbox.checked ? 'true' : 'false');
 
                 filterTranscriptBtn.disabled = true;
                 filterTranscriptBtn.textContent = 'جاري تصحيح التفريغ...';
@@ -900,7 +930,7 @@
 
                     filterResult.innerHTML = '';
                     const summary = document.createElement('p');
-                    summary.textContent = `تمت الفلترة بنجاح واعتماد JSON تلقائيًا. السورة/السور: ${result.surah} — نسبة التطابق: ${result.coverage}% — المقاطع الناتجة: ${result.segments_count}.${result.note ? ' ⚠️ ' + result.note : ''}`;
+                    summary.textContent = `تمت الفلترة بنجاح واعتماد JSON تلقائيًا. السورة/السور: ${result.surah} — نسبة التطابق: ${result.coverage}% — المقاطع الناتجة: ${result.segments_count}${result.repeats ? ' — مرات التكرار المكتشفة: ' + result.repeats : ''}.${result.note ? ' ⚠️ ' + result.note : ''}`;
                     filterResult.appendChild(summary);
                     const links = [
                         ['تنزيل JSON المصحح', result.json_download_url],

@@ -249,7 +249,7 @@ def get_state(request: Request) -> AppState:
     return st
 
 # ملف المرجع ثابت، ويوضع بجوار ملف تشغيل لوحة الفيديو.
-FILTER_REFERENCE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ARQURAN.TXT")
+FILTER_REFERENCE_PATH = transcript_filter.find_reference(os.path.dirname(os.path.abspath(__file__)))
 _filter_surahs_cache = None
 
 
@@ -259,14 +259,14 @@ def get_filter_surahs():
     if not os.path.isfile(FILTER_REFERENCE_PATH):
         raise HTTPException(
             status_code=503,
-            detail="ملف المرجع ARQURAN.TXT غير موجود. ضع الملف بجوار ملف المنتاج_مصحح.py ثم أعد تشغيل اللوحة."
+            detail="ملف المصحف (quran-uthmani.sql أو ARQURAN.TXT) غير موجود. ضعه بجوار ملف main.py ثم أعد تشغيل اللوحة."
         )
     try:
         if _filter_surahs_cache is None:
             _filter_surahs_cache = transcript_filter.load_surahs(FILTER_REFERENCE_PATH)
         return _filter_surahs_cache
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"تعذر قراءة ملف ARQURAN.TXT: {exc}")
+        raise HTTPException(status_code=500, detail=f"تعذر قراءة ملف المصحف: {exc}")
 
 
 @app.get("/", include_in_schema=False)
@@ -1028,15 +1028,20 @@ async def upload_json_file(*, state: AppState = Depends(get_state), file: Upload
 async def get_filter_surah_options():
     """إرجاع أسماء السور حتى يختار المستخدم المرجع المناسب للتفريغ."""
     surahs = get_filter_surahs()
-    return {"surahs": [{"order": item["order"], "display": item["display"], "name": item["name"]} for item in surahs]}
+    return {"reference": os.path.basename(FILTER_REFERENCE_PATH),
+            "surahs": [{"order": item["order"], "display": item["display"], "name": item["name"]} for item in surahs]}
 
 
 @app.post("/filter/transcript", tags=["1. Upload Files"])
 async def filter_transcript_to_json(*, state: AppState = Depends(get_state), 
     file: Optional[UploadFile] = File(None, description="ملف التفريغ النصي (TXT أو SRT) الذي يحتوي على توقيتات"),
     surah_orders: str = Form(..., description="أرقام السور المحددة مفصولة بفواصل"),
-    keep_unmatched: bool = Form(True, description="الاحتفاظ بالكلمات التي لم تجد تطابقًا"),
+    keep_unmatched: bool = Form(False, description="إبقاء الكلام خارج المصحف كمقاطع مستقلة (لا يُدخَل داخل نص آية)"),
     use_asr: bool = Form(False, description="استخدام نتيجة التفريغ التلقائي (Whisper) بدل رفع ملف"),
+    display_mode: str = Form("smart", description="طريقة عرض النص: smart (الجزء المقروء مع إكمال العبارة) | part (الجزء المقروء فقط) | ayah (الآية كاملة)"),
+    merge_parts: bool = Form(True, description="جمع الأجزاء المتتالية من نفس الآية في مقطع واحد"),
+    absorb_repeats: bool = Form(False, description="دمج تكرار القارئ في المقطع الظاهر بالفعل (يبقى النص ظاهرًا أثناء التكرار)"),
+    keep_waqf: bool = Form(False, description="إظهار علامات الوقف (ۖ ۗ ۚ) في النص"),
 ):
     """تصحيح التفريغ وتحويله إلى JSON واعتماده مباشرةً لعملية توليد الفيديو."""
     if use_asr:
@@ -1061,6 +1066,11 @@ async def filter_transcript_to_json(*, state: AppState = Depends(get_state),
                     selected_orders.append(order)
         if not selected_orders:
             raise ValueError("اختر سورة واحدة على الأقل قبل بدء الفلترة.")
+
+        if display_mode not in transcript_filter.DISPLAY_MODES:
+            raise ValueError("طريقة عرض النص غير معروفة.")
+        display_opts = {"mode": display_mode, "merge_parts": merge_parts,
+                        "absorb_repeats": absorb_repeats, "keep_waqf": keep_waqf}
 
         all_surahs = get_filter_surahs()
         surahs_by_order = {item["order"]: item for item in all_surahs}
@@ -1089,11 +1099,12 @@ async def filter_transcript_to_json(*, state: AppState = Depends(get_state),
 
         alignment = await asyncio.to_thread(transcript_filter.align_with_fallback, input_tokens, selected_surahs, all_surahs)
         corrected_text = transcript_filter.render_corrected_text(
-            input_tokens, alignment, keep_unmatched=keep_unmatched
+            input_tokens, alignment, keep_unmatched=keep_unmatched, **display_opts
         )
         json_segments = transcript_filter.build_json_segments(
-            input_tokens, alignment, keep_unmatched=keep_unmatched
+            input_tokens, alignment, keep_unmatched=keep_unmatched, **display_opts
         )
+        pass_info = transcript_filter.summarize_passes(input_tokens, alignment)
         if not json_segments:
             raise ValueError("لم ينتج عن الفلترة أي مقاطع JSON. راجع ملف التفريغ والسور المحددة.")
         report_text = transcript_filter.build_report(input_tokens, alignment, untimed_lines)
@@ -1130,6 +1141,9 @@ async def filter_transcript_to_json(*, state: AppState = Depends(get_state),
             "total_input": len(input_tokens),
             "segments_count": len(json_segments),
             "kept_unmatched": keep_unmatched,
+            "display_mode": display_mode,
+            "passes": len(pass_info),
+            "repeats": transcript_filter.count_repeats(pass_info),
             "note": alignment.get("note"),
         }
     except HTTPException:
