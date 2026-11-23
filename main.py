@@ -269,21 +269,30 @@ def get_filter_surahs():
         raise HTTPException(status_code=500, detail=f"تعذر قراءة ملف المصحف: {exc}")
 
 
+_HOME_NO_CACHE = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
+def _html_page(name: str) -> FileResponse:
+    html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    if not os.path.isfile(html_path):
+        raise HTTPException(status_code=404, detail=f"ملف {name} غير موجود بجوار ملف Python.")
+    return FileResponse(html_path, media_type="text/html", headers=_HOME_NO_CACHE)
+
+
 @app.get("/", include_in_schema=False)
 async def home():
-    """عرض واجهة التحكم من نفس خادم FastAPI."""
-    html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
-    if not os.path.isfile(html_path):
-        raise HTTPException(status_code=404, detail="ملف index.html غير موجود بجوار ملف Python.")
-    return FileResponse(
-        html_path,
-        media_type="text/html",
-        headers={
-            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-            "Pragma": "no-cache",
-            "Expires": "0",
-        },
-    )
+    """الصفحة الرئيسية = الاستوديو المدمج (كل الميزات داخل زر الإعدادات)."""
+    return _html_page("studio.html")
+
+
+@app.get("/classic", include_in_schema=False)
+async def classic_home():
+    """الواجهة القديمة بتبويباتها (للرجوع إليها عند الحاجة)."""
+    return _html_page("index.html")
 
 
 @app.get("/version", tags=["6. Status & Cleanup"])
@@ -456,12 +465,7 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
         measure = lambda line: font.getlength(line)
 
     # التفاف الأسطر الطويلة كما في المعاينة (أقصى عرض 94%) بدل أن يخرج النص من الفيديو.
-    # في المحرر العنصر مثبّت بـ left:X% و max-width:94% فيكون العرض المتاح للالتفاف min(94%, 100%-X)،
-    # لذلك نستخدم نفس العرض حتى تكون الأسطر متطابقة، ونحترم الأسطر الجديدة اليدوية (pre-wrap).
-    wrap_width = int(width * max(0.05, min(0.94, 1.0 - x_ratio)))
-    lines = []
-    for paragraph in str(text).split("\n"):
-        lines.extend(_wrap_words(paragraph, wrap_width, shape, measure) if paragraph.strip() else [""])
+    lines = _wrap_words(text, int(width * 0.94), shape, measure)
     line_height = int(font_size_value * 1.28)
     x = int(x_ratio * width)
     y = int(y_ratio * height)
@@ -470,29 +474,14 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
     img = Image.new('RGBA', (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # مطابقة شكل المحرر (المتصفح) تمامًا:
-    #  1) font-weight:700 على خط عادي => المتصفح يعمل "تغليظ اصطناعي" (Skia fake bold):
-    #     إجمالي التغليظ = حجم الخط × معامل (1/24 للأحجام ≤9 حتى 1/32 للأحجام ≥36)، نصفه لكل جهة.
-    #  2) -webkit-text-stroke:W مع paint-order:stroke fill => الظاهر من الحد خارج الحرف W/2 فقط.
-    bold_total = font_size_value * (1 / 24 + (1 / 32 - 1 / 24) * min(max((font_size_value - 9) / 27, 0), 1))
-    bold_out = bold_total / 2
-    outline_out = outline_size_value / 2
-
-    def _sw(value):
-        # Pillow الحديث يقبل سمكًا كسريًا؛ القديم يحتاج عددًا صحيحًا
-        try:
-            return float(value) if tuple(int(p) for p in __import__("PIL").__version__.split(".")[:2]) >= (11, 2) else int(round(value))
-        except Exception:
-            return int(round(value))
-
     for index, line in enumerate(lines):
         display_text = shape(line)
         line_y = first_y + index * line_height
-        if outline_size_value > 0:
-            draw.text((x, line_y), display_text, font=font, fill=outline_hex, anchor="mm",
-                      stroke_width=_sw(bold_out + outline_out), stroke_fill=outline_hex, **text_kwargs)
-        draw.text((x, line_y), display_text, font=font, fill=text_hex, anchor="mm",
-                  stroke_width=_sw(bold_out), stroke_fill=text_hex, **text_kwargs)
+        for dx in range(-outline_size_value, outline_size_value + 1):
+            for dy in range(-outline_size_value, outline_size_value + 1):
+                if dx != 0 or dy != 0:
+                    draw.text((x + dx, line_y + dy), display_text, font=font, fill=outline_hex, anchor="mm", **text_kwargs)
+        draw.text((x, line_y), display_text, font=font, fill=text_hex, anchor="mm", **text_kwargs)
     img.save(output_path)
 
 
