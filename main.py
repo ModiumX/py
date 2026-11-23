@@ -464,8 +464,9 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
         shape = lambda line: _shape_basic(line, font)
         measure = lambda line: font.getlength(line)
 
-    # التفاف الأسطر الطويلة كما في المعاينة (أقصى عرض 94%) بدل أن يخرج النص من الفيديو.
-    lines = _wrap_words(text, int(width * 0.94), shape, measure)
+    # التفاف الأسطر مثل المعاينة تمامًا: العرض المتاح = (1 - x) من الشاشة، بحد أقصى 94%.
+    max_w = int(width * min(0.94, max(0.05, 1 - x_ratio)))
+    lines = _wrap_words(text, max_w, shape, measure)
     line_height = int(font_size_value * 1.28)
     x = int(x_ratio * width)
     y = int(y_ratio * height)
@@ -474,14 +475,14 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
     img = Image.new('RGBA', (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
+    # المعاينة ترسم الحافة خلف الحرف (paint-order: stroke fill)، فيظهر نصف السمك فقط خارج الحرف.
+    stroke = (outline_size_value + 1) // 2 if outline_size_value > 0 else 0
+
     for index, line in enumerate(lines):
         display_text = shape(line)
         line_y = first_y + index * line_height
-        for dx in range(-outline_size_value, outline_size_value + 1):
-            for dy in range(-outline_size_value, outline_size_value + 1):
-                if dx != 0 or dy != 0:
-                    draw.text((x + dx, line_y + dy), display_text, font=font, fill=outline_hex, anchor="mm", **text_kwargs)
-        draw.text((x, line_y), display_text, font=font, fill=text_hex, anchor="mm", **text_kwargs)
+        draw.text((x, line_y), display_text, font=font, fill=text_hex, anchor="mm",
+                  stroke_width=stroke, stroke_fill=outline_hex, **text_kwargs)
     img.save(output_path)
 
 
