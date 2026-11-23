@@ -761,23 +761,50 @@
             let compositionFontFaceName = '';
 
             // --- دوال مساعدة ---
-            const showStatus = (message, isError = false) => {
+            let statusTimer = null;
+            const showStatus = (message, isError = false, sticky = false) => {
                 statusBar.textContent = message;
                 statusBar.className = isError ? 'error' : 'success';
                 statusBar.style.display = 'block';
-                setTimeout(() => {
+                clearTimeout(statusTimer);
+                if (!sticky) statusTimer = setTimeout(() => {
                     statusBar.style.display = 'none';
                 }, 5000);
             };
+function xhrUpload(url, fd, onProgress) {
+                return new Promise((resolve, reject) => {
+                  const x = new XMLHttpRequest(); x.open('POST', url);
+                  const t0 = Date.now();
+                  x.upload.onprogress = e => {
+                    if (!e.lengthComputable) return;
+                    const el = Math.max((Date.now() - t0) / 1000, 0.001), speed = e.loaded / el;
+                    onProgress({ pct: e.loaded / e.total * 100, speed, rem: (e.total - e.loaded) / Math.max(speed, 1), loaded: e.loaded, total: e.total });
+                  };
+                  x.upload.onload = () => onProgress({ pct: 100, done: true });
+                  x.onload = () => {
+                    let d = null; try { d = JSON.parse(x.responseText); } catch (_) {}
+                    if (x.status >= 200 && x.status < 300) resolve(d); else reject(new Error((d && d.detail) || ('خطأ ' + x.status)));
+                  };
+                  x.onerror = () => reject(new Error('انقطع الاتصال بالخادم'));
+                  x.send(fd);
+                });
+}
+function fmtUpload(p) {
+                if (p.done) return 'تم رفع الملف 100% — جاري المعالجة على الخادم…';
+                const mb = n => (n / 1048576).toFixed(1);
+                const s = Math.max(0, Math.round(p.rem)), t = s >= 60 ? Math.floor(s / 60) + ' د ' + (s % 60) + ' ث' : s + ' ث';
+                return 'جاري الرفع ' + Math.floor(p.pct) + '% — باقي ' + t + ' (' + mb(p.loaded) + '/' + mb(p.total) + ' MB، ' + mb(p.speed) + ' MB/s)';
+}
+
+            const uploadWithProgress = (endpoint, formData, label) =>
+                xhrUpload(`${API_URL}${endpoint}`, formData, p => showStatus(label + ' — ' + fmtUpload(p), false, true));
 
             const uploadFile = async (endpoint, file) => {
                 if (!file) return;
                 const formData = new FormData();
                 formData.append('file', file);
                 try {
-                    const response = await fetch(`${API_URL}${endpoint}`, { method: 'POST', body: formData });
-                    const result = await response.json();
-                    if (!response.ok) throw new Error(result.detail || 'Upload failed');
+                    await uploadWithProgress(endpoint, formData, file.name);
                     showStatus(`تم رفع: ${file.name}`);
                     if (endpoint === '/upload/json') await refreshCompositionPreview();
                     if (endpoint === '/upload/font') {
@@ -804,9 +831,7 @@
                     formData.append('files', file);
                 }
                 try {
-                    const response = await fetch(`${API_URL}${endpoint}`, { method: 'POST', body: formData });
-                    const result = await response.json();
-                    if (!response.ok) throw new Error(result.detail || 'Upload failed');
+                    await uploadWithProgress(endpoint, formData, `${files.length} ملف`);
                     showStatus(`تم رفع ${files.length} ملف وسائط.`);
                     await refreshCompositionPreview();
                 } catch (error) {
