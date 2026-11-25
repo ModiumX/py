@@ -15,6 +15,10 @@ import secrets
 import base64
 import uuid
 import glob
+import hmac
+import hashlib
+import heapq
+import threading
 from contextlib import asynccontextmanager
 from typing import List, Optional, Dict, Any, Literal
 
@@ -59,8 +63,258 @@ MODELS_DIR = os.path.abspath(os.getenv("MODELS_DIR", os.path.join(DATA_DIR, "mod
 SESSION_COOKIE = "vg_session"
 _SID_RE = re.compile(r"^[0-9a-f]{32}$")
 
-JOB_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
 SESSIONS: Dict[str, "AppState"] = {}
+
+
+# ===========================================================================
+# نظام VG: نقاط يومية + حسابات VIP + قيود الجودة + أولوية VIP في الطابور
+# كل الإعدادات من متغيرات البيئة:
+#   VIP_USERS="ahmed:pass1,sara:pass2"   حسابات VIP (اسم:كلمة_مرور مفصولة بفواصل)
+#   VG_DAILY_POINTS=10                   النقاط اليومية للمستخدم العادي
+#   VG_COST_SD / HD / FullHD / 2K / 4K / ASR   تكلفة كل عملية بالنقاط
+#   VG_FREE_MAX_MINUTES=5                أقصى طول صوت للمستخدم العادي
+#   VG_TZ_OFFSET_HOURS=2                 وقت تجديد النقاط (منتصف الليل بتوقيت UTC+هذا الرقم)
+#   VG_SECRET=...                        مفتاح توقيع كوكي VIP (يُولَّد ويُحفظ تلقائيًا لو لم يُضبط)
+# ===========================================================================
+VG_DAILY_POINTS = _env_int("VG_DAILY_POINTS", 10)
+VG_COSTS = {
+    "SD": _env_int("VG_COST_SD", 1),
+    "HD": _env_int("VG_COST_HD", 2),
+    "FullHD": _env_int("VG_COST_FULLHD", 3),
+    "2K": _env_int("VG_COST_2K", 5),
+    "4K": _env_int("VG_COST_4K", 8),
+    "ASR": _env_int("VG_COST_ASR", 2),
+}
+VG_ALL_QUALITIES = ["SD", "HD", "FullHD", "2K", "4K"]
+VG_FREE_QUALITIES = ["SD", "HD", "FullHD"]
+VG_FREE_MAX_SECONDS = max(1, _env_int("VG_FREE_MAX_MINUTES", 5)) * 60
+VG_FREE_MAX_FPS = 30
+VG_TZ_OFFSET = _env_int("VG_TZ_OFFSET_HOURS", 2) * 3600
+VG_VIP_DAYS = 30
+UID_COOKIE = "vg_uid"
+VIP_COOKIE = "vg_vip"
+
+
+def _load_vip_users() -> Dict[str, str]:
+    users: Dict[str, str] = {}
+    for item in os.getenv("VIP_USERS", "").split(","):
+        name, sep, pwd = item.strip().partition(":")
+        name = name.strip()
+        if sep and name and pwd:
+            users[name] = pwd
+    return users
+
+
+def _load_secret() -> str:
+    s = os.getenv("VG_SECRET", "").strip()
+    if s:
+        return s
+    path = os.path.join(DATA_DIR, "vg_secret")
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(path, "r", encoding="utf-8") as f:
+            s = f.read().strip()
+        if s:
+            return s
+    except OSError:
+        pass
+    s = secrets.token_hex(32)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(s)
+    except OSError:
+        pass
+    return s
+
+
+VIP_USERS = _load_vip_users()
+VG_SECRET = _load_secret()
+
+
+class CreditStore:
+    """عدّاد النقاط المستهلكة اليوم (يُحفظ في ملف ويتجدد تلقائيًا كل يوم).
+    يُتتبَّع كل زائر بمفتاحين (كوكي دائم + IP) فلا تُصفَّر النقاط بمسح الكوكيز."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.lock = threading.Lock()
+        self.data: Dict[str, Any] = {"day": self._day(), "used": {}}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict) and isinstance(loaded.get("used"), dict):
+                self.data = loaded
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
+    def _day() -> int:
+        return int((time.time() + VG_TZ_OFFSET) // 86400)
+
+    def _roll(self) -> None:
+        if self.data.get("day") != self._day():
+            self.data = {"day": self._day(), "used": {}}
+
+    def _save(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.data, f)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+    def _used(self, keys: List[str]) -> int:
+        return max([int(self.data["used"].get(k, 0)) for k in keys] or [0])
+
+    def remaining(self, keys: List[str], daily: int) -> int:
+        with self.lock:
+            self._roll()
+            return max(0, daily - self._used(keys))
+
+    def try_charge(self, keys: List[str], cost: int, daily: int) -> bool:
+        with self.lock:
+            self._roll()
+            if daily - self._used(keys) < cost:
+                return False
+            for k in keys:
+                self.data["used"][k] = int(self.data["used"].get(k, 0)) + cost
+            self._save()
+            return True
+
+    def refund(self, keys: List[str], cost: int) -> None:
+        with self.lock:
+            self._roll()
+            for k in keys:
+                self.data["used"][k] = max(0, int(self.data["used"].get(k, 0)) - cost)
+            self._save()
+
+    def reset_in(self) -> int:
+        return int(86400 - ((time.time() + VG_TZ_OFFSET) % 86400))
+
+
+CREDITS = CreditStore(os.path.join(DATA_DIR, "credits.json"))
+
+
+class JobGate:
+    """طابور مهام ثقيلة بأولوية: VIP يتقدم على المستخدمين العاديين (مع بقاء الترتيب العادل داخل كل فئة)."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.running = 0
+        self._heap: List[Any] = []
+        self._seq = 0
+
+    @property
+    def waiting(self) -> int:
+        return sum(1 for e in self._heap if not e[2].done())
+
+    def locked(self) -> bool:
+        return self.running >= self.limit
+
+    def _release(self) -> None:
+        self.running -= 1
+        while self._heap and self.running < self.limit:
+            _, _, fut = heapq.heappop(self._heap)
+            if not fut.done():
+                self.running += 1
+                fut.set_result(None)
+
+    @asynccontextmanager
+    async def slot(self, vip: bool = False):
+        if self.running < self.limit and not self._heap:
+            self.running += 1
+        else:
+            fut = asyncio.get_running_loop().create_future()
+            self._seq += 1
+            heapq.heappush(self._heap, (0 if vip else 1, self._seq, fut))
+            try:
+                await fut
+            except BaseException:
+                if fut.done() and not fut.cancelled():
+                    self._release()      # كان قد حصل على الدور ثم أُلغي
+                else:
+                    self._heap = [e for e in self._heap if e[2] is not fut]
+                    heapq.heapify(self._heap)
+                raise
+        try:
+            yield
+        finally:
+            self._release()
+
+
+JOB_GATE = JobGate(MAX_CONCURRENT_JOBS)
+_login_fails: Dict[str, List[float]] = {}
+
+
+def _is_https(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+
+
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def client_keys(request: Request) -> List[str]:
+    return [f"u:{getattr(request.state, 'uid', '')}", f"ip:{client_ip(request)}"]
+
+
+def _sign(payload: str) -> str:
+    return hmac.new(VG_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def make_vip_token(user: str) -> str:
+    payload = f"{user}|{int(time.time()) + VG_VIP_DAYS * 86400}"
+    return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii") + "." + _sign(payload)
+
+
+def read_vip(request: Request) -> Optional[str]:
+    """اسم مستخدم VIP من الكوكي الموقَّع، أو None. حذف المستخدم من VIP_USERS يلغي دخوله فورًا."""
+    token = request.cookies.get(VIP_COOKIE, "")
+    try:
+        b64, _, sig = token.partition(".")
+        payload = base64.urlsafe_b64decode(b64.encode("ascii")).decode("utf-8")
+        if not secrets.compare_digest(sig, _sign(payload)):
+            return None
+        user, _, exp = payload.rpartition("|")
+        if int(exp) < time.time() or user not in VIP_USERS:
+            return None
+        return user
+    except Exception:
+        return None
+
+
+def vg_info(request: Request) -> Dict[str, Any]:
+    user = read_vip(request)
+    vip = user is not None
+    return {
+        "vip": vip,
+        "user": user,
+        "daily": VG_DAILY_POINTS,
+        "remaining": VG_DAILY_POINTS if vip else CREDITS.remaining(client_keys(request), VG_DAILY_POINTS),
+        "costs": VG_COSTS,
+        "qualities": VG_ALL_QUALITIES if vip else VG_FREE_QUALITIES,
+        "max_seconds": None if vip else VG_FREE_MAX_SECONDS,
+        "reset_in": CREDITS.reset_in(),
+        "queue": {"running": JOB_GATE.running, "waiting": JOB_GATE.waiting},
+    }
+
+
+def vg_charge(request: Request, cost_key: str) -> Dict[str, Any]:
+    """يخصم نقاط العملية (VIP مجاني) ويرجع بيانات الخصم لاستردادها لو فشلت العملية."""
+    if read_vip(request) is not None:
+        return {"cost": 0, "keys": []}
+    keys, cost = client_keys(request), VG_COSTS[cost_key]
+    if not CREDITS.try_charge(keys, cost, VG_DAILY_POINTS):
+        left = CREDITS.remaining(keys, VG_DAILY_POINTS)
+        raise HTTPException(status_code=402, detail=f"نقاطك لا تكفي: العملية تحتاج {cost} نقطة والمتبقي {left}. تتجدد النقاط يوميًا، أو سجّل دخول VIP.")
+    return {"cost": cost, "keys": keys}
+
+
+def vg_refund(charge: Optional[Dict[str, Any]]) -> None:
+    if charge and charge.get("cost"):
+        CREDITS.refund(charge["keys"], charge["cost"])
 
 
 def clean_filename(name: Optional[str], default: str = "file") -> str:
@@ -165,12 +419,22 @@ async def auth_and_session(request: Request, call_next):
         sid = uuid.uuid4().hex
     request.state.sid = sid
 
+    # معرّف دائم للجهاز (لحساب النقاط اليومية) منفصل عن كوكي الجلسة المؤقت.
+    uid = request.cookies.get(UID_COOKIE, "")
+    uid_new = not _SID_RE.match(uid)
+    if uid_new:
+        uid = uuid.uuid4().hex
+    request.state.uid = uid
+
     response = await call_next(request)
 
+    secure = _is_https(request)
     if is_new:
-        secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
         response.set_cookie(SESSION_COOKIE, sid, httponly=True, samesite="lax", secure=secure,
                             max_age=SESSION_TTL_SECONDS)
+    if uid_new:
+        response.set_cookie(UID_COOKIE, uid, httponly=True, samesite="lax", secure=secure,
+                            max_age=365 * 86400)
     return response
 
 
@@ -320,6 +584,55 @@ async def app_version():
 async def health_check():
     """فحص سريع للتأكد من أن الخادم يعمل."""
     return {"status": "ok", "message": "Video Generator API is running."}
+
+# ---------------------------------------------------------------------------
+# نقاط نظام VG: عرض الرصيد + دخول/خروج VIP + تقديم vg.js
+# ---------------------------------------------------------------------------
+class VipLogin(BaseModel):
+    user: str = Field(..., max_length=64)
+    password: str = Field(..., max_length=256)
+
+
+@app.get("/vg.js", include_in_schema=False)
+async def vg_script():
+    path = os.path.join(APP_DIR, "vg.js")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="ملف vg.js غير موجود بجوار main.py.")
+    return FileResponse(path, media_type="application/javascript", headers=_HOME_NO_CACHE)
+
+
+@app.get("/credits", tags=["7. VG Credits"])
+async def vg_credits(request: Request):
+    """رصيد النقاط الحالي، الجودات المسموحة، التكاليف، وحالة الطابور."""
+    return JSONResponse(content=vg_info(request), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/auth/login", tags=["7. VG Credits"])
+async def vg_login(request: Request, body: VipLogin):
+    ip, now = client_ip(request), time.time()
+    fails = [t for t in _login_fails.get(ip, []) if now - t < 600]
+    _login_fails[ip] = fails
+    if len(fails) >= 8:
+        raise HTTPException(status_code=429, detail="محاولات دخول كثيرة. حاول بعد عدة دقائق.")
+    name = body.user.strip()
+    expected = VIP_USERS.get(name)
+    ok = expected is not None and secrets.compare_digest(body.password.encode("utf-8"), expected.encode("utf-8"))
+    if not ok:
+        fails.append(now)
+        raise HTTPException(status_code=401, detail="اسم المستخدم أو كلمة المرور غير صحيحة.")
+    _login_fails.pop(ip, None)
+    resp = JSONResponse({"ok": True, "user": name})
+    resp.set_cookie(VIP_COOKIE, make_vip_token(name), httponly=True, samesite="lax",
+                    secure=_is_https(request), max_age=VG_VIP_DAYS * 86400)
+    return resp
+
+
+@app.post("/auth/logout", tags=["7. VG Credits"])
+async def vg_logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(VIP_COOKIE)
+    return resp
+
 
 # --- نماذج Pydantic للتحقق من صحة المدخلات ---
 class TextSettingsUpdate(BaseModel):
@@ -1006,17 +1319,17 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
     finally:
         shutil.rmtree(run_temp_dir, ignore_errors=True)
 
-async def do_generate_video(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int, fx: Optional[Dict[str, Any]] = None):
+async def do_generate_video(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int, fx: Optional[Dict[str, Any]] = None, vip: bool = False, charge: Optional[Dict[str, Any]] = None):
     """غلاف آمن: طابور (حد أقصى للمهام المتزامنة) + تنظيف + منع بقاء الواجهة في processing."""
     try:
-        if JOB_SEMAPHORE.locked():
+        if JOB_GATE.locked():
             state.generation_status = {
                 "status": "processing",
                 "message": "في الطابور: يوجد فيديو آخر قيد التوليد، سيبدأ فيديوك تلقائياً بعده...",
                 "filename": output_filename,
                 "progress": 0,
             }
-        async with JOB_SEMAPHORE:
+        async with JOB_GATE.slot(vip):
             await _do_generate_video_impl(state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration, fx)
     except Exception as exc:
         import traceback
@@ -1027,6 +1340,9 @@ async def do_generate_video(state: "AppState", output_filename: str, design: str
             "filename": output_filename,
         }
     finally:
+        # استرداد النقاط لو لم يكتمل الفيديو (فشل أو خطأ).
+        if state.generation_status.get("status") != "completed":
+            vg_refund(charge)
         # حذف أي مجلدات عمل مؤقتة متبقية بعد الفشل المبكر.
         for leftover in glob.glob(os.path.join(state.temp_dir, "run_*")):
             shutil.rmtree(leftover, ignore_errors=True)
@@ -1206,14 +1522,14 @@ async def download_filtered_output(*, state: AppState = Depends(get_state), file
 # ---------------------------------------------------------------------------
 # التفريغ التلقائي للصوت (Whisper) — يغذّي أداة الفلترة مباشرة
 # ---------------------------------------------------------------------------
-async def run_asr_job(state: "AppState", model_name: str, vad: bool, duration: float):
+async def run_asr_job(state: "AppState", model_name: str, vad: bool, duration: float, vip: bool = False):
     """يعمل في الخلفية، ويشترك مع توليد الفيديو في نفس الطابور حتى لا تنفد الرام."""
     audio_path = state.audio_file_path
     try:
-        if JOB_SEMAPHORE.locked():
+        if JOB_GATE.locked():
             state.asr_status = {"status": "processing", "progress": 0,
                                 "message": "في الطابور: توجد عملية ثقيلة أخرى، سيبدأ التفريغ بعدها تلقائيًا..."}
-        async with JOB_SEMAPHORE:
+        async with JOB_GATE.slot(vip):
             state.asr_status = {"status": "processing", "progress": 1, "message": "بدء التفريغ..."}
 
             def progress(pct: int, msg: str):
@@ -1253,6 +1569,15 @@ async def run_asr_job(state: "AppState", model_name: str, vad: bool, duration: f
                             "message": f"فشل التفريغ: {type(exc).__name__}: {exc}"}
 
 
+async def run_asr_job_charged(state: "AppState", model_name: str, vad: bool, duration: float, vip: bool, charge: Dict[str, Any]):
+    """يشغّل التفريغ ويستردّ النقاط تلقائيًا لو لم يكتمل."""
+    try:
+        await run_asr_job(state, model_name, vad, duration, vip)
+    finally:
+        if state.asr_status.get("status") != "completed":
+            vg_refund(charge)
+
+
 @app.get("/transcribe/models", tags=["1. Upload Files"])
 async def transcribe_models():
     return {
@@ -1266,6 +1591,7 @@ async def transcribe_models():
 @app.post("/transcribe/start", tags=["1. Upload Files"])
 async def transcribe_start(
     background_tasks: BackgroundTasks,
+    request: Request,
     *, state: AppState = Depends(get_state),
     model: str = Form(asr.DEFAULT_MODEL),
     vad: bool = Form(True),
@@ -1288,9 +1614,14 @@ async def transcribe_start(
     if duration > MAX_ASR_MINUTES * 60:
         raise HTTPException(status_code=413, detail=f"الصوت أطول من الحد المسموح للتفريغ التلقائي ({MAX_ASR_MINUTES} دقيقة). قسّم الملف.")
 
+    vip = read_vip(request) is not None
+    if not vip and duration > VG_FREE_MAX_SECONDS:
+        raise HTTPException(status_code=413, detail=f"الحد الأقصى للتفريغ في الحساب العادي {VG_FREE_MAX_SECONDS // 60} دقائق. قسّم الملف أو سجّل دخول VIP.")
+    charge = vg_charge(request, "ASR")
+
     state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
     state.asr_status = {"status": "processing", "progress": 0, "message": "تم قبول الطلب..."}
-    background_tasks.add_task(run_asr_job, state, model, vad, duration)
+    background_tasks.add_task(run_asr_job_charged, state, model, vad, duration, vip, charge)
     return JSONResponse(status_code=202, content={"message": "بدأ التفريغ في الخلفية.", "check_status_url": "/transcribe/status"})
 
 
@@ -1819,7 +2150,7 @@ async def update_text_content(*, state: AppState = Depends(get_state), text_id: 
 
 
 @app.post("/generate", tags=["4. Generate Video"])
-async def generate_video_endpoint(*, state: AppState = Depends(get_state), 
+async def generate_video_endpoint(*, request: Request, state: AppState = Depends(get_state), 
     background_tasks: BackgroundTasks,
     output_filename: str = Form("final_video.mp4", description="اسم ملف الفيديو النهائي"),
     design: Literal["يوتيوب", "تيك توك"] = Form("يوتيوب"),
@@ -1841,13 +2172,28 @@ async def generate_video_endpoint(*, state: AppState = Depends(get_state),
         raise HTTPException(status_code=400, detail="ملفات ناقصة: " + "، ".join(_missing) + ". ارفعها أولًا (من الاستوديو: رفع ملفات).")
     if state.generation_status.get("status") == "processing":
         raise HTTPException(status_code=409, detail="لديك عملية توليد قيد التنفيذ بالفعل. انتظر حتى تنتهي.")
+
+    # --- نظام VG: قيود الجودة والطول + خصم النقاط ---
+    vip = read_vip(request) is not None
+    if not vip:
+        if quality not in VG_FREE_QUALITIES:
+            raise HTTPException(status_code=403, detail=f"جودة {quality} متاحة لحسابات VIP فقط. اختر FullHD أو أقل.")
+        fps = min(fps, VG_FREE_MAX_FPS)
+        try:
+            audio_len = await asyncio.to_thread(get_media_duration, state.audio_file_path)
+        except FileNotFoundError:
+            raise HTTPException(status_code=503, detail="ffprobe غير موجود على الخادم.")
+        if audio_len > VG_FREE_MAX_SECONDS:
+            raise HTTPException(status_code=413, detail=f"أقصى طول فيديو في الحساب العادي {VG_FREE_MAX_SECONDS // 60} دقائق. قصّ الصوت أو سجّل دخول VIP.")
+    charge = vg_charge(request, quality)
+
     output_filename = clean_filename(output_filename.strip(), "final_video.mp4")
     if not output_filename.lower().endswith(".mp4"):
         output_filename += ".mp4"
 
     state.generation_status = {"status": "processing", "message": "Task accepted, preparing to generate...", "filename": output_filename}
     background_tasks.add_task(do_generate_video, state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration,
-                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade})
+                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade}, vip, charge)
     
     return JSONResponse(
         status_code=202, 
