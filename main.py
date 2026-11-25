@@ -464,9 +464,8 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
         shape = lambda line: _shape_basic(line, font)
         measure = lambda line: font.getlength(line)
 
-    # التفاف الأسطر مثل المعاينة تمامًا: العرض المتاح = (1 - x) من الشاشة، بحد أقصى 94%.
-    max_w = int(width * min(0.94, max(0.05, 1 - x_ratio)))
-    lines = _wrap_words(text, max_w, shape, measure)
+    # التفاف الأسطر الطويلة كما في المعاينة (أقصى عرض 94%) بدل أن يخرج النص من الفيديو.
+    lines = _wrap_words(text, int(width * 0.94), shape, measure)
     line_height = int(font_size_value * 1.28)
     x = int(x_ratio * width)
     y = int(y_ratio * height)
@@ -475,14 +474,14 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
     img = Image.new('RGBA', (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # المعاينة ترسم الحافة خلف الحرف (paint-order: stroke fill)، فيظهر نصف السمك فقط خارج الحرف.
-    stroke = (outline_size_value + 1) // 2 if outline_size_value > 0 else 0
-
     for index, line in enumerate(lines):
         display_text = shape(line)
         line_y = first_y + index * line_height
-        draw.text((x, line_y), display_text, font=font, fill=text_hex, anchor="mm",
-                  stroke_width=stroke, stroke_fill=outline_hex, **text_kwargs)
+        for dx in range(-outline_size_value, outline_size_value + 1):
+            for dy in range(-outline_size_value, outline_size_value + 1):
+                if dx != 0 or dy != 0:
+                    draw.text((x + dx, line_y + dy), display_text, font=font, fill=outline_hex, anchor="mm", **text_kwargs)
+        draw.text((x, line_y), display_text, font=font, fill=text_hex, anchor="mm", **text_kwargs)
     img.save(output_path)
 
 
@@ -1045,7 +1044,8 @@ async def get_filter_surah_options():
 @app.post("/filter/transcript", tags=["1. Upload Files"])
 async def filter_transcript_to_json(*, state: AppState = Depends(get_state), 
     file: Optional[UploadFile] = File(None, description="ملف التفريغ النصي (TXT أو SRT) الذي يحتوي على توقيتات"),
-    surah_orders: str = Form(..., description="أرقام السور المحددة مفصولة بفواصل"),
+    surah_orders: str = Form("", description="أرقام السور المحددة مفصولة بفواصل (اتركها فارغة مع auto_surah=true للاكتشاف التلقائي)"),
+    auto_surah: bool = Form(False, description="اكتشاف السورة/السور تلقائيًا من التفريغ نفسه"),
     keep_unmatched: bool = Form(False, description="إبقاء الكلام خارج المصحف كمقاطع مستقلة (لا يُدخَل داخل نص آية)"),
     use_asr: bool = Form(False, description="استخدام نتيجة التفريغ التلقائي (Whisper) بدل رفع ملف"),
     display_mode: str = Form("smart", description="طريقة عرض النص: smart (الجزء المقروء مع إكمال العبارة) | part (الجزء المقروء فقط) | ayah (الآية كاملة)"),
@@ -1074,7 +1074,7 @@ async def filter_transcript_to_json(*, state: AppState = Depends(get_state),
                 order = int(value)
                 if order not in selected_orders:
                     selected_orders.append(order)
-        if not selected_orders:
+        if not selected_orders and not auto_surah:
             raise ValueError("اختر سورة واحدة على الأقل قبل بدء الفلترة.")
 
         if display_mode not in transcript_filter.DISPLAY_MODES:
@@ -1107,7 +1107,14 @@ async def filter_transcript_to_json(*, state: AppState = Depends(get_state),
         if not input_tokens:
             raise ValueError("ملف التفريغ لا يحتوي على توقيتات مفهومة مثل [00:00] أو 00:00:01,800 --> 00:00:04,720.")
 
+        if auto_surah and not selected_surahs:
+            detected = await asyncio.to_thread(transcript_filter.detect_surahs, input_tokens, all_surahs)
+            if not detected:
+                raise ValueError("تعذّر اكتشاف السورة تلقائيًا من التفريغ. اختر السورة يدويًا.")
+            selected_surahs = detected
         alignment = await asyncio.to_thread(transcript_filter.align_with_fallback, input_tokens, selected_surahs, all_surahs)
+        if auto_surah and not alignment.get("note"):
+            alignment["note"] = "تم اكتشاف السورة تلقائيًا: " + alignment["surah"]["display"]
         corrected_text = transcript_filter.render_corrected_text(
             input_tokens, alignment, keep_unmatched=keep_unmatched, **display_opts
         )
@@ -1301,19 +1308,58 @@ async def transcribe_use_raw(
     }
 
 
+VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv", ".3gp")
+
+
+def extract_audio_from_video(video_path: str, out_path: str):
+    """استخراج مسار الصوت من فيديو إلى ملف m4a (AAC)."""
+    cmd = ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-i", video_path,
+           "-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "192k", out_path]
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if res.returncode != 0 or not os.path.isfile(out_path):
+        raise RuntimeError((res.stderr or "").strip()[-300:] or "ffmpeg فشل في استخراج الصوت.")
+
+
 @app.post("/upload/audio", tags=["1. Upload Files"])
-async def upload_audio_file(*, state: AppState = Depends(get_state), file: UploadFile = File(..., description="ملف الصوت للفيديو")):
+async def upload_audio_file(
+    *, state: AppState = Depends(get_state),
+    file: UploadFile = File(..., description="ملف الصوت أو الفيديو (يُستخرج صوته)"),
+    use_video_as_background: bool = Form(False, description="عند رفع فيديو: إضافته أيضًا كخلفية للفيديو"),
+):
     """
-    تحميل ملف الصوت. سيتم حفظه مؤقتاً على الخادم.
+    تحميل ملف الصوت. لو الملف فيديو يتم استخراج الصوت منه تلقائيًا (ويُستخدم للتفريغ والفلترة)،
+    ويمكن اختياريًا إضافة الفيديو نفسه كخلفية.
     """
-    temp_path = os.path.join(state.temp_dir, clean_filename(file.filename))
+    safe_name = clean_filename(file.filename)
+    temp_path = os.path.join(state.temp_dir, safe_name)
     await save_upload(file, temp_path)
-    
-    state.audio_file_path = temp_path
+
+    is_video = safe_name.lower().endswith(VIDEO_EXTS)
+    video_added = False
+    if is_video:
+        if not shutil.which("ffmpeg"):
+            raise HTTPException(status_code=503, detail="ffmpeg غير موجود على الخادم.")
+        stem = os.path.splitext(safe_name)[0] or "audio"
+        audio_path = os.path.join(state.temp_dir, clean_filename(stem + "_صوت.m4a"))
+        try:
+            await asyncio.to_thread(extract_audio_from_video, temp_path, audio_path)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"تعذر استخراج الصوت من الفيديو (قد لا يحتوي على صوت): {exc}")
+        if use_video_as_background:
+            state.media_files = [temp_path]
+            video_added = True
+        final_audio = audio_path
+    else:
+        final_audio = temp_path
+
+    state.audio_file_path = final_audio
     # صوت جديد = تفريغ قديم لم يعد صالحًا
     state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
     state.asr_status = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
-    return JSONResponse(content={"message": "Audio file uploaded successfully", "path": temp_path})
+    return JSONResponse(content={
+        "message": "Audio file uploaded successfully" if not is_video else "تم رفع الفيديو واستخراج الصوت منه",
+        "path": final_audio, "from_video": is_video, "video_added_as_background": video_added,
+    })
 
 @app.post("/upload/font", tags=["1. Upload Files"])
 async def upload_font_file(*, state: AppState = Depends(get_state), file: UploadFile = File(..., description="ملف الخط الافتراضي (TTF/OTF)")):

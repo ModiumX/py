@@ -593,8 +593,9 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
   <div class="sheet" role="dialog" aria-label="معالج الصوت">
     <div class="sheet-head"><h2>⚡ إضافة صوت وتفريغ النص</h2><button class="btn x" id="aCancelX" aria-label="إغلاق">✕</button></div>
     <div class="sheet-body">
-      <label class="lbl" style="margin-top:0">1) ملف الصوت</label>
-      <input type="file" id="aAudio" accept="audio/*">
+      <label class="lbl" style="margin-top:0">1) ملف الصوت أو الفيديو</label>
+      <input type="file" id="aAudio" accept="audio/*,video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v">
+      <label class="chk" id="aVidBgRow" style="display:none"><input type="checkbox" id="aVidBg" checked> إضافة هذا الفيديو كخلفية أيضًا (الصوت يُستخرج منه للتفريغ والفلترة)</label>
       <label class="lbl">2) طريقة الحصول على النص</label>
       <label class="opt on" data-mode="whisper"><input type="radio" name="aMode" value="whisper" checked>
         <span><b>🎙️ تفريغ تلقائي (Whisper)</b><br><span class="hint">بدون ملف تفريغ جاهز، ثم فلترة بالمصحف.</span></span></label>
@@ -614,6 +615,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
       </div>
       <div id="aFilter">
         <label class="lbl">3) السورة أو السور</label>
+        <label class="chk" style="margin:4px 0"><input type="checkbox" id="aAutoSurah"> 🪄 اختيار السورة تلقائيًا (يُكتشف من التفريغ)</label>
         <input type="text" id="aSurahSearch" placeholder="ابحث عن السورة...">
         <select id="aSurahs" multiple style="margin-top:6px"></select>
         <div id="aDisp">
@@ -1351,6 +1353,7 @@ $('pexPhotos').addEventListener('click', () => fetchFromPexels('photos'));
 
 /* ====================== المعالج السريع: صوت + تفريغ + فلترة ====================== */
 const A = { surahs: [], busy: false, loaded: false };
+const isVideoFile = f => !!f && (f.type.startsWith('video/') || /\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(f.name));
 const aMode = () => document.querySelector('input[name=aMode]:checked').value;
 function aSync() {
   const m = aMode();
@@ -1358,7 +1361,8 @@ function aSync() {
   $('aWhisper').style.display = m === 'whisper' ? '' : 'none'; $('aFile').style.display = m === 'file' ? '' : 'none';
   $('aFilter').style.display = m === 'none' ? 'none' : ''; $('aRawRow').style.display = m === 'whisper' ? '' : 'none';
   const off = m === 'none' || (m === 'whisper' && $('aRaw').checked);
-  $('aSurahs').disabled = $('aSurahSearch').disabled = off; $('aDisp').style.display = off ? 'none' : '';
+  const auto = $('aAutoSurah').checked;
+  $('aSurahs').disabled = $('aSurahSearch').disabled = off || auto; $('aDisp').style.display = off ? 'none' : '';
 }
 function aFilterFields(fd) {
   fd.append('keep_unmatched', $('aKeep').checked); fd.append('display_mode', $('aMode2').value);
@@ -1370,7 +1374,7 @@ function aRenderSurahs() {
   A.surahs.filter(x => !q || x.display.includes(q) || x.name.includes(q)).forEach(x => { const o = document.createElement('option'); o.value = x.order; o.textContent = x.display; o.selected = keep.has(String(x.order)); sel.appendChild(o); });
 }
 function aReset() {
-  $('aAudio').value = ''; $('aTranscript').value = ''; $('aSurahSearch').value = ''; $('aRaw').checked = false; $('aKeep').checked = false; $('aMode2').value = 'smart'; $('aMerge').checked = true; $('aAbsorb').checked = false; $('aWaqf').checked = false;
+  $('aAudio').value = ''; $('aTranscript').value = ''; $('aSurahSearch').value = ''; $('aRaw').checked = false; $('aAutoSurah').checked = false; $('aVidBgRow').style.display = 'none'; $('aVidBg').checked = true; $('aKeep').checked = false; $('aMode2').value = 'smart'; $('aMerge').checked = true; $('aAbsorb').checked = false; $('aWaqf').checked = false;
   document.querySelector('input[name=aMode][value=whisper]').checked = true;
   $('aMsg').textContent = ''; $('aBar').style.display = 'none'; $('aFill').style.width = '0'; $('aFill').textContent = '0%';
   $('aStart').disabled = false; A.busy = false; aRenderSurahs(); aSync();
@@ -1393,12 +1397,16 @@ async function aRun() {
   if (!audio) { $('aMsg').textContent = 'اختر ملف الصوت أولًا.'; return; }
   const orders = Array.from($('aSurahs').selectedOptions).map(o => o.value);
   const needFilter = m === 'file' || (m === 'whisper' && !$('aRaw').checked);
-  if (needFilter && !orders.length) { $('aMsg').textContent = 'اختر سورة واحدة على الأقل.'; return; }
+  const auto = $('aAutoSurah').checked;
+  if (needFilter && !auto && !orders.length) { $('aMsg').textContent = 'اختر سورة واحدة على الأقل أو فعّل الاختيار التلقائي.'; return; }
   if (m === 'file' && !$('aTranscript').files[0]) { $('aMsg').textContent = 'اختر ملف التفريغ (TXT/SRT).'; return; }
   A.busy = true; $('aStart').disabled = true;
   try {
     aProgress(0, 'جاري رفع الصوت…');
     let fd = new FormData(); fd.append('file', audio);
+    const isVid = isVideoFile(audio);
+    if (isVid) fd.append('use_video_as_background', $('aVidBg').checked ? 'true' : 'false');
+    if (isVid) aProgress(0, 'جاري رفع الفيديو واستخراج الصوت…');
     await api('/upload/audio', { method: 'POST', body: fd });
     if (m === 'whisper') {
       fd = new FormData(); fd.append('model', $('aModel').value); fd.append('vad', $('aVad').checked ? 'true' : 'false');
@@ -1412,10 +1420,10 @@ async function aRun() {
       }
       fd = new FormData();
       if ($('aRaw').checked) { await api('/transcribe/use-raw', { method: 'POST', body: fd }); }
-      else { fd.append('surah_orders', orders.join(',')); aFilterFields(fd); fd.append('use_asr', 'true'); await api('/filter/transcript', { method: 'POST', body: fd }); }
+      else { fd.append('surah_orders', auto ? '' : orders.join(',')); fd.append('auto_surah', auto ? 'true' : 'false'); aFilterFields(fd); fd.append('use_asr', 'true'); await api('/filter/transcript', { method: 'POST', body: fd }); }
     } else if (m === 'file') {
       aProgress(50, 'جاري تصحيح التفريغ بالمصحف…');
-      fd = new FormData(); fd.append('file', $('aTranscript').files[0]); fd.append('surah_orders', orders.join(','));
+      fd = new FormData(); fd.append('file', $('aTranscript').files[0]); fd.append('surah_orders', auto ? '' : orders.join(',')); fd.append('auto_surah', auto ? 'true' : 'false');
       aFilterFields(fd); fd.append('use_asr', 'false');
       await api('/filter/transcript', { method: 'POST', body: fd });
     }
@@ -1424,7 +1432,8 @@ async function aRun() {
   } catch (e) { $('aMsg').textContent = 'خطأ: ' + e.message; $('aStart').disabled = false; A.busy = false; }
 }
 document.querySelectorAll('input[name=aMode]').forEach(r => r.addEventListener('change', aSync));
-$('aRaw').addEventListener('change', aSync); $('aSurahSearch').addEventListener('input', aRenderSurahs); $('aStart').addEventListener('click', aRun);
+$('aRaw').addEventListener('change', aSync); $('aAutoSurah').addEventListener('change', aSync);
+$('aAudio').addEventListener('change', () => { $('aVidBgRow').style.display = isVideoFile($('aAudio').files[0]) ? '' : 'none'; }); $('aSurahSearch').addEventListener('input', aRenderSurahs); $('aStart').addEventListener('click', aRun);
 const aClose = () => { if (!A.busy) { closeSheet('wizSheet'); aReset(); } };
 $('aCancel').addEventListener('click', aClose); $('aCancelX').addEventListener('click', aClose);
 $('openWizard').addEventListener('click', aOpen);
