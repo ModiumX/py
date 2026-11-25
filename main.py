@@ -283,10 +283,26 @@ def _html_page(name: str) -> FileResponse:
     return FileResponse(html_path, media_type="text/html", headers=_HOME_NO_CACHE)
 
 
+_MOBILE_UA = re.compile(r"Android.*Mobile|iPhone|iPod|Windows Phone|webOS|BlackBerry|Opera Mini|IEMobile", re.I)
+
+
 @app.get("/", include_in_schema=False)
-async def home():
-    """الصفحة الرئيسية = الاستوديو المدمج (كل الميزات داخل زر الإعدادات)."""
-    return _html_page("studio.html")
+async def home(request: Request):
+    """الصفحة الرئيسية: الهاتف يفتح mobile.html والكمبيوتر يفتح الاستوديو. يمكن فرض أحدهما بـ ?view=mobile أو ?view=desktop."""
+    view = request.query_params.get("view") or request.cookies.get("view_pref") or ""
+    if view not in ("mobile", "desktop"):
+        view = "mobile" if _MOBILE_UA.search(request.headers.get("user-agent", "")) else "desktop"
+    page = "mobile.html" if view == "mobile" else "studio.html"
+    resp = _html_page(page)
+    if request.query_params.get("view") in ("mobile", "desktop"):
+        resp.set_cookie("view_pref", request.query_params["view"], max_age=60 * 60 * 24 * 30, samesite="lax")
+    return resp
+
+
+@app.get("/m", include_in_schema=False)
+async def mobile_home():
+    """صفحة الهاتف مباشرةً."""
+    return _html_page("mobile.html")
 
 
 @app.get("/classic", include_in_schema=False)
