@@ -547,19 +547,22 @@ def _html_page(name: str) -> FileResponse:
     return FileResponse(html_path, media_type="text/html", headers=_HOME_NO_CACHE)
 
 
-_MOBILE_UA = re.compile(r"Android.*Mobile|iPhone|iPod|Windows Phone|webOS|BlackBerry|Opera Mini|IEMobile", re.I)
+_MOBILE_UA = re.compile(r"Android|iPhone|iPad|iPod|Windows Phone|webOS|BlackBerry|Opera Mini|IEMobile|Mobile", re.I)
 
 
 @app.get("/", include_in_schema=False)
 async def home(request: Request):
-    """الصفحة الرئيسية: الهاتف يفتح mobile.html والكمبيوتر يفتح الاستوديو. يمكن فرض أحدهما بـ ?view=mobile أو ?view=desktop."""
-    view = request.query_params.get("view") or request.cookies.get("view_pref") or ""
+    """الصفحة الرئيسية: الهاتف/التابلت يفتح mobile.html والكمبيوتر يفتح الاستوديو.
+    ?view=mobile أو ?view=desktop يفرض أحدهما لهذا الطلب فقط (بدون كوكي دائم حتى لا يعلق الهاتف على صفحة الويب)."""
+    view = request.query_params.get("view") or ""
     if view not in ("mobile", "desktop"):
-        view = "mobile" if _MOBILE_UA.search(request.headers.get("user-agent", "")) else "desktop"
-    page = "mobile.html" if view == "mobile" else "studio.html"
-    resp = _html_page(page)
-    if request.query_params.get("view") in ("mobile", "desktop"):
-        resp.set_cookie("view_pref", request.query_params["view"], max_age=60 * 60 * 24 * 30, samesite="lax")
+        ch_mobile = request.headers.get("sec-ch-ua-mobile", "").strip() == "?1"
+        is_mobile = ch_mobile or bool(_MOBILE_UA.search(request.headers.get("user-agent", "")))
+        view = "mobile" if is_mobile else "desktop"
+    resp = _html_page("mobile.html" if view == "mobile" else "studio.html")
+    resp.headers["Vary"] = "User-Agent, Sec-CH-UA-Mobile"
+    resp.headers["Accept-CH"] = "Sec-CH-UA-Mobile"
+    resp.delete_cookie("view_pref")   # تنظيف الكوكي القديم الذي كان يثبّت صفحة الويب على الهاتف
     return resp
 
 

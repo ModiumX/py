@@ -1,6 +1,11 @@
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
+<script>/* الهاتف دائمًا يفتح نسخة الموبايل حتى لو المتصفح في وضع "موقع سطح المكتب" */
+(function(){try{var q=new URLSearchParams(location.search);if(q.get('view')==='desktop')return;
+var touch=(navigator.maxTouchPoints||0)>0&&matchMedia('(pointer:coarse)').matches,small=Math.min(screen.width,screen.height)<=820;
+var ua=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+if((touch&&small)||(ua&&touch))location.replace('/m');}catch(e){}})();</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#171a23">
@@ -270,7 +275,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
     <div class="menu" id="uploadMenu">
       <button class="btn" id="uploadMenuBtn" aria-haspopup="true">⬆ <span class="t">رفع</span></button>
       <div class="menu-pop">
-        <button class="btn" data-up="wizard">⚡ صوت + تفريغ النص (معالج سريع)</button>
+        <button class="btn" data-up="wizard">🤖 AI — تفريغ وفلترة تلقائية</button>
         <button class="btn" data-up="audio">🔊 ملف الصوت فقط</button>
         <button class="btn" data-up="json">📄 ملف JSON (النصوص والتوقيت)</button>
         <button class="btn" data-up="media">🖼 خلفيات (صور أو فيديوهات)</button>
@@ -433,7 +438,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
   <div class="sheet" role="dialog" aria-label="الإعدادات">
     <div class="sheet-head"><h2>⚙ الإعدادات</h2><button class="btn x" data-close="settingsSheet" aria-label="إغلاق">✕</button></div>
     <nav class="stabs" id="stabs">
-      <button class="on" data-stab="files">📁 الملفات والتفريغ</button>
+      <button class="on" data-stab="files">🤖 AI</button>
       <button data-stab="bg">🖼 الخلفيات</button>
       <button data-stab="video">🎞 الفيديو والتأثيرات</button>
       <button data-stab="sys">🧰 النظام</button>
@@ -442,12 +447,18 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
 
       <!-- ===== الملفات والتفريغ ===== -->
       <div class="stab on" id="stab-files">
+        <div class="box" style="margin-top:0">
+          <h4>🤖 AI</h4>
+          <p class="hint">يفرّغ الصوت ويصحّحه بالمصحف ويجهّز النصوص والتوقيت تلقائيًا في خطوة واحدة.</p>
+          <div class="hint" id="aiCostLine"></div>
+          <button class="btn good block" id="openWizard" style="margin-top:8px">🤖 تشغيل AI</button>
+        </div>
+        <div hidden id="legacyFiles">
         <div class="upgrid">
           <button class="btn upbtn" data-up="json">📄 JSON<small id="stJson">—</small></button>
           <button class="btn upbtn" data-up="audio">🔊 الصوت<small id="stAudio">—</small></button>
           <button class="btn upbtn" data-up="font">🔤 الخط<small id="stFont">—</small></button>
         </div>
-        <button class="btn block" id="openWizard" style="margin-top:10px">⚡ معالج سريع: صوت ← تفريغ ← فلترة بخطوة واحدة</button>
 
         <div class="box asr">
           <h4>🎙️ تفريغ الصوت تلقائيًا (Whisper)</h4>
@@ -488,6 +499,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
           <div class="hint" id="filterNote" style="margin-top:8px">يتم تحميل قائمة السور من ملف المصحف (quran-uthmani.sql) الموجود بجوار ملف Python.</div>
           <div class="result" id="filterResult" style="display:none"></div>
         </div>
+      </div>
       </div>
 
       <!-- ===== الخلفيات ===== -->
@@ -592,16 +604,15 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
 <!-- ======================================================================= -->
 <div class="sheet-bg top" id="wizSheet">
   <div class="sheet" role="dialog" aria-label="معالج الصوت">
-    <div class="sheet-head"><h2>⚡ إضافة صوت وتفريغ النص</h2><button class="btn x" id="aCancelX" aria-label="إغلاق">✕</button></div>
+    <div class="sheet-head"><h2>🤖 AI — تفريغ وفلترة تلقائية</h2><button class="btn x" id="aCancelX" aria-label="إغلاق">✕</button></div>
     <div class="sheet-body">
       <label class="lbl" style="margin-top:0">1) ملف الصوت أو الفيديو</label>
+      <div class="hint" id="aHave" style="display:none;color:var(--accent2)">✓ الصوت مرفوع بالفعل — تقدر تضغط «ابدأ» مباشرة أو تختار ملفًا آخر.</div>
       <input type="file" id="aAudio" accept="audio/*,video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v">
       <label class="chk" id="aVidBgRow" style="display:none"><input type="checkbox" id="aVidBg" checked> إضافة هذا الفيديو كخلفية أيضًا (الصوت يُستخرج منه للتفريغ والفلترة)</label>
       <label class="lbl">2) طريقة الحصول على النص</label>
       <label class="opt on" data-mode="whisper"><input type="radio" name="aMode" value="whisper" checked>
-        <span><b>🎙️ تفريغ تلقائي (Whisper)</b><br><span class="hint">بدون ملف تفريغ جاهز، ثم فلترة بالمصحف.</span></span></label>
-      <label class="opt" data-mode="file"><input type="radio" name="aMode" value="file">
-        <span><b>📄 ارفع ملف التفريغ (TXT أو SRT) لفلترته تلقائيًا</b></span></label>
+        <span><b>🤖 AI</b> <span class="hint" id="aCost"></span><br><span class="hint">تفريغ الصوت ثم تصحيحه بالمصحف تلقائيًا.</span></span></label>
       <label class="opt" data-mode="none"><input type="radio" name="aMode" value="none">
         <span><b>🔊 رفع الصوت فقط</b> <span class="hint">(النص من ملف JSON أو يدويًا)</span></span></label>
 
@@ -610,13 +621,9 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
         <select id="aModel"><option>جاري التحميل...</option></select>
         <label class="chk"><input type="checkbox" id="aVad"> تجاهل الصمت والموسيقى (VAD)</label>
       </div>
-      <div id="aFile" style="display:none">
-        <label class="lbl">ملف التفريغ (TXT / SRT)</label>
-        <input type="file" id="aTranscript" accept=".txt,.srt,text/plain,application/x-subrip">
-      </div>
       <div id="aFilter">
         <label class="lbl">3) السورة أو السور</label>
-        <label class="chk" style="margin:4px 0"><input type="checkbox" id="aAutoSurah"> 🪄 اختيار السورة تلقائيًا (يُكتشف من التفريغ)</label>
+        <label class="chk" style="margin:4px 0"><input type="checkbox" id="aAutoSurah" checked> 🪄 اختيار السورة تلقائيًا (يُكتشف من التفريغ)</label>
         <input type="text" id="aSurahSearch" placeholder="ابحث عن السورة...">
         <select id="aSurahs" multiple style="margin-top:6px"></select>
         <div id="aDisp">
@@ -752,7 +759,7 @@ async function loadAll(keepSel = true) {
   refreshAll();
   updateFileStatus(data);
   const msgs = [];
-  if (!S.segments.length) msgs.push('لا توجد مقاطع نصية بعد: ارفع JSON أو نفّذ التفريغ من «رفع» ← «معالج سريع»، أو أضف مقطعًا يدويًا.');
+  if (!S.segments.length) msgs.push('لا توجد مقاطع نصية بعد: شغّل زر AI، أو أضف مقطعًا يدويًا.');
   if (!S.audio.available) msgs.push('لم يتم رفع ملف صوت؛ المعاينة ستعمل بمؤقّت صامت.');
   const nb = $('banner'); nb.style.display = msgs.length ? 'block' : 'none'; nb.textContent = msgs.join(' ');
   chip(S.segments.length ? 'جاهز' : 'لا مقاطع', '');
@@ -1226,19 +1233,21 @@ $('fFont').addEventListener('change', () => upload('/upload/font', 'fFont'));
 /* ====================== حالة الملفات المطلوبة للتوليد ====================== */
 const FILE_DEFS = [
   ['audio', '🔊 صوت', 'ملف الصوت', 'stAudio', d => d.audio && d.audio.available],
-  ['json', '📄 JSON', 'ملف JSON (النصوص والتوقيت)', 'stJson', d => (d.segments || []).length > 0],
+  ['json', '🤖 AI', 'AI (النصوص والتوقيت)', 'stJson', d => (d.segments || []).length > 0],
   ['media', '🖼 خلفيات', 'خلفيات (صور أو فيديوهات)', null, d => (d.media || []).length > 0],
   ['font', '🔤 خط', 'الخط الافتراضي (TTF/OTF)', 'stFont', d => !!d.has_font],
 ];
 let lastData = null;
 const missingFiles = () => lastData ? FILE_DEFS.filter(f => !f[4](lastData)).map(f => f[2]) : [];
-function requestUpload(k) { if (k === 'audio') { openSheet('settingsSheet', 'files'); } else if (k === 'media') { openSheet('settingsSheet', 'bg'); } else { $(UP_INPUT[k]).click(); } }
+function aiCostText() { const c = window.VG && VG.c; if (!c) return ''; return c.vip ? 'VIP — بدون خصم' : '⭐ يخصم ' + c.costs.ASR + ' نقطة' + (typeof c.remaining === 'number' ? ' (متبقي ' + c.remaining + ')' : ''); }
+function aiCostRefresh() { const t = aiCostText(); ['aCost', 'aiCostLine'].forEach(id => { const e = $(id); if (e) e.textContent = t; }); const st = $('aStart'); if (st && !A.busy) st.textContent = t && !(VG.c && VG.c.vip) ? 'ابدأ — ' + VG.c.costs.ASR + ' نقطة' : 'ابدأ'; if (lastData) updateFileStatus(lastData); }
+function requestUpload(k) { if (k === 'json') { aOpen(); } else if (k === 'audio') { openSheet('settingsSheet', 'files'); } else if (k === 'media') { openSheet('settingsSheet', 'bg'); } else { $(UP_INPUT[k]).click(); } }
 function updateFileStatus(data) {
   lastData = data; const box = $('fileStatus'); box.innerHTML = '';
   FILE_DEFS.forEach(([k, label, , stId, ok]) => {
     const good = ok(data), c = document.createElement('span');
-    c.className = 'chip ' + (good ? 'yes' : 'no'); c.textContent = (good ? '✓ ' : '✗ ') + label; c.title = good ? 'تم رفعه' : 'ناقص: المس للرفع';
-    c.addEventListener('click', () => { if (!good) requestUpload(k); else openSheet('settingsSheet', k === 'media' ? 'bg' : 'files'); });
+    c.className = 'chip ' + (good ? 'yes' : 'no'); const ct = (k === 'json' && !good) ? aiCostText() : ''; c.textContent = (good ? '✓ ' : '✗ ') + label + (ct ? ' · ' + ct : ''); c.title = k === 'json' ? (good ? 'AI جاهز — المس لإعادة التشغيل' : 'المس لتشغيل AI') : (good ? 'تم رفعه' : 'ناقص: المس للرفع');
+    c.addEventListener('click', () => { if (k === 'json') { aOpen(); return; } if (!good) requestUpload(k); else openSheet('settingsSheet', k === 'media' ? 'bg' : 'files'); });
     box.appendChild(c);
     if (stId) { const s = $(stId), b = s.parentElement; s.textContent = good ? '✓ جاهز' : 'ناقص'; b.classList.toggle('ok', good); b.classList.toggle('miss', !good); }
   });
@@ -1359,7 +1368,7 @@ const aMode = () => document.querySelector('input[name=aMode]:checked').value;
 function aSync() {
   const m = aMode();
   document.querySelectorAll('#wizSheet .opt').forEach(o => o.classList.toggle('on', o.dataset.mode === m));
-  $('aWhisper').style.display = m === 'whisper' ? '' : 'none'; $('aFile').style.display = m === 'file' ? '' : 'none';
+  $('aWhisper').style.display = m === 'whisper' ? '' : 'none';
   $('aFilter').style.display = m === 'none' ? 'none' : ''; $('aRawRow').style.display = m === 'whisper' ? '' : 'none';
   const off = m === 'none' || (m === 'whisper' && $('aRaw').checked);
   const auto = $('aAutoSurah').checked;
@@ -1375,12 +1384,13 @@ function aRenderSurahs() {
   A.surahs.filter(x => !q || x.display.includes(q) || x.name.includes(q)).forEach(x => { const o = document.createElement('option'); o.value = x.order; o.textContent = x.display; o.selected = keep.has(String(x.order)); sel.appendChild(o); });
 }
 function aReset() {
-  $('aAudio').value = ''; $('aTranscript').value = ''; $('aSurahSearch').value = ''; $('aRaw').checked = false; $('aAutoSurah').checked = false; $('aVidBgRow').style.display = 'none'; $('aVidBg').checked = true; $('aKeep').checked = false; $('aMode2').value = 'smart'; $('aMerge').checked = true; $('aAbsorb').checked = false; $('aWaqf').checked = false;
+  $('aAudio').value = ''; $('aSurahSearch').value = ''; $('aRaw').checked = false; $('aAutoSurah').checked = true; $('aVidBgRow').style.display = 'none'; $('aVidBg').checked = true; $('aKeep').checked = false; $('aMode2').value = 'smart'; $('aMerge').checked = true; $('aAbsorb').checked = false; $('aWaqf').checked = false;
   document.querySelector('input[name=aMode][value=whisper]').checked = true;
   $('aMsg').textContent = ''; $('aBar').style.display = 'none'; $('aFill').style.width = '0'; $('aFill').textContent = '0%';
   $('aStart').disabled = false; A.busy = false; aRenderSurahs(); aSync();
 }
 async function aOpen() {
+  $('aHave').style.display = (lastData && lastData.audio && lastData.audio.available) ? '' : 'none'; aiCostRefresh();
   openSheet('wizSheet'); aSync(); if (A.loaded) return;
   try {
     const [m, s] = await Promise.all([api('/transcribe/models'), api('/filter/surahs')]);
@@ -1395,20 +1405,23 @@ function aProgress(p, msg) { $('aBar').style.display = ''; $('aFill').style.widt
 async function aRun() {
   if (A.busy) return;
   const m = aMode(), audio = $('aAudio').files[0];
-  if (!audio) { $('aMsg').textContent = 'اختر ملف الصوت أولًا.'; return; }
+  const have = !!(lastData && lastData.audio && lastData.audio.available);
+  if (!audio && !have) { $('aMsg').textContent = 'اختر ملف الصوت أولًا.'; return; }
   const orders = Array.from($('aSurahs').selectedOptions).map(o => o.value);
-  const needFilter = m === 'file' || (m === 'whisper' && !$('aRaw').checked);
+  const needFilter = m === 'whisper' && !$('aRaw').checked;
   const auto = $('aAutoSurah').checked;
   if (needFilter && !auto && !orders.length) { $('aMsg').textContent = 'اختر سورة واحدة على الأقل أو فعّل الاختيار التلقائي.'; return; }
-  if (m === 'file' && !$('aTranscript').files[0]) { $('aMsg').textContent = 'اختر ملف التفريغ (TXT/SRT).'; return; }
   A.busy = true; $('aStart').disabled = true;
   try {
-    aProgress(0, 'جاري رفع الصوت…');
-    let fd = new FormData(); fd.append('file', audio);
-    const isVid = isVideoFile(audio);
-    if (isVid) fd.append('use_video_as_background', $('aVidBg').checked ? 'true' : 'false');
-    if (isVid) aProgress(0, 'جاري رفع الفيديو واستخراج الصوت…');
-    await api('/upload/audio', { method: 'POST', body: fd });
+    let fd = new FormData();
+    if (audio) {
+      aProgress(0, 'جاري رفع الصوت…');
+        fd.append('file', audio);
+      const isVid = isVideoFile(audio);
+      if (isVid) fd.append('use_video_as_background', $('aVidBg').checked ? 'true' : 'false');
+      if (isVid) aProgress(0, 'جاري رفع الفيديو واستخراج الصوت…');
+      await api('/upload/audio', { method: 'POST', body: fd });
+    }
     if (m === 'whisper') {
       fd = new FormData(); fd.append('model', $('aModel').value); fd.append('vad', $('aVad').checked ? 'true' : 'false');
       await api('/transcribe/start', { method: 'POST', body: fd });
@@ -1422,11 +1435,6 @@ async function aRun() {
       fd = new FormData();
       if ($('aRaw').checked) { await api('/transcribe/use-raw', { method: 'POST', body: fd }); }
       else { fd.append('surah_orders', auto ? '' : orders.join(',')); fd.append('auto_surah', auto ? 'true' : 'false'); aFilterFields(fd); fd.append('use_asr', 'true'); await api('/filter/transcript', { method: 'POST', body: fd }); }
-    } else if (m === 'file') {
-      aProgress(50, 'جاري تصحيح التفريغ بالمصحف…');
-      fd = new FormData(); fd.append('file', $('aTranscript').files[0]); fd.append('surah_orders', auto ? '' : orders.join(',')); fd.append('auto_surah', auto ? 'true' : 'false');
-      aFilterFields(fd); fd.append('use_asr', 'false');
-      await api('/filter/transcript', { method: 'POST', body: fd });
     }
     aProgress(100, 'تم ✓ جاري تحميل المقاطع…');
     await loadAll(false); closeSheet('wizSheet'); aReset(); chip('تمت إضافة الصوت والنصوص ✓', 'ok'); toast('تمت إضافة الصوت والنصوص ✓');
@@ -1438,6 +1446,7 @@ $('aAudio').addEventListener('change', () => { $('aVidBgRow').style.display = is
 const aClose = () => { if (!A.busy) { closeSheet('wizSheet'); aReset(); } };
 $('aCancel').addEventListener('click', aClose); $('aCancelX').addEventListener('click', aClose);
 $('openWizard').addEventListener('click', aOpen);
+window.__aiCost = aiCostRefresh;
 
 /* ====================== توليد الفيديو ====================== */
 let genPollActive = false;
@@ -1548,5 +1557,6 @@ loadAsrModels().then(pollAsr);
 })();
 </script>
 <script src="/vg.js"></script>
+<script>window.VG && VG.cbs.push(function(){ try { window.__aiCost && window.__aiCost(); } catch (e) {} });</script>
 </body>
 </html>

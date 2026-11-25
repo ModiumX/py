@@ -67,15 +67,14 @@ a{color:var(--a)}video.out{width:100%;border-radius:12px;margin-top:10px;max-hei
 <button class="ic" id="split">✂️<small>تقسيم</small></button><button class="ic" id="zo">－<small>تصغير</small></button><button class="ic" id="zi">＋<small>تكبير</small></button></div>
 <div id="tlw"><div id="tw"><div id="ti"><div id="rl"></div><div id="trk"></div><div id="mtk"></div></div></div><div id="ph"></div></div>
 <div id="selbar"></div>
-<nav><button data-s="au"><i>🎙️</i>صوت</button><button data-s="tx"><i>✏️</i>نص</button><button data-s="bk"><i>🖼️</i>خلفية</button><button data-s="st"><i>🎨</i>تنسيق</button><button data-s="ex"><i>🚀</i>تصدير</button></nav></div>
+<nav><button data-s="au" id="aiNav"><i>🤖</i><span id="aiNavT">AI</span></button><button data-s="tx"><i>✏️</i>نص</button><button data-s="bk"><i>🖼️</i>خلفية</button><button data-s="st"><i>🎨</i>تنسيق</button><button data-s="ex"><i>🚀</i>تصدير</button></nav></div>
 <div id="toast"></div><audio id="aud" preload="auto"></audio>
 
-<div class="sh" id="au"><div class="sc"><h3>🎙️ صوت وتفريغ <button class="btn sm" data-x>✕</button></h3><div class="sb">
-<label class="l">ملف صوت أو فيديو</label><input type="file" id="af" accept="audio/*,video/*">
+<div class="sh" id="au"><div class="sc"><h3>🤖 AI — صوت وتفريغ <button class="btn sm" data-x>✕</button></h3><div class="sb">
+<div id="aiCost" style="color:var(--a);font-size:13px;margin-bottom:6px"></div><label class="l">ملف صوت أو فيديو</label><input type="file" id="af" accept="audio/*,video/*"><div id="aiHave" style="display:none;color:var(--a);font-size:13px;margin-top:6px">✓ الصوت مرفوع بالفعل — اضغط «ابدأ» مباشرة أو اختر ملفًا آخر.</div>
 <label class="chk" id="vbRow" style="display:none"><input type="checkbox" id="vb" checked> استخدام الفيديو كخلفية أيضًا</label>
-<label class="l">طريقة النص</label><select id="am"><option value="w">تفريغ تلقائي (Whisper)</option><option value="f">أرفع ملف تفريغ SRT/TXT</option><option value="n">الصوت فقط</option></select>
+<label class="l">طريقة النص</label><select id="am"><option value="w">🤖 AI (تفريغ + فلترة تلقائية)</option><option value="n">رفع الصوت فقط</option></select>
 <div id="wB"><label class="l">الجودة</label><select id="mod"></select><label class="chk"><input type="checkbox" id="vad"> تجاهل الصمت (VAD)</label></div>
-<div id="fB" style="display:none"><label class="l">ملف التفريغ</label><input type="file" id="tf" accept=".txt,.srt"></div>
 <div id="sB"><label class="chk"><input type="checkbox" id="auto" checked> 🪄 اختيار السورة تلقائيًا</label>
 <div id="sL" style="display:none"><input type="text" id="sq" placeholder="ابحث عن السورة..."><select id="ss" multiple size="5" style="margin-top:6px"></select></div></div>
 <div id="msg"></div><div class="bar" id="ab" style="display:none"><div id="af2">0%</div></div>
@@ -231,24 +230,29 @@ $('pv').onclick=()=>px('videos');$('pp').onclick=()=>px('photos');
 /* audio wizard */
 let surahs=[];const isV=f=>f&&(f.type.startsWith('video/')||/\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(f.name));
 $('af').onchange=()=>$('vbRow').style.display=isV($('af').files[0])?'flex':'none';
-$('am').onchange=()=>{const m=$('am').value;$('wB').style.display=m==='w'?'':'none';$('fB').style.display=m==='f'?'':'none';$('sB').style.display=m==='n'?'none':''};
+$('am').onchange=()=>{const m=$('am').value;$('wB').style.display=m==='w'?'':'none';$('sB').style.display=m==='n'?'none':''};
 $('auto').onchange=()=>$('sL').style.display=$('auto').checked?'none':'';
 function surL(){const q=$('sq').value.trim(),k=new Set([...$('ss').selectedOptions].map(o=>o.value));$('ss').innerHTML='';surahs.filter(x=>!q||x.display.includes(q)).forEach(x=>{const o=document.createElement('option');o.value=x.order;o.textContent=x.display;o.selected=k.has(String(x.order));$('ss').appendChild(o)})}
 $('sq').oninput=surL;
 (async()=>{try{const[m,s]=await Promise.all([api('/transcribe/models'),api('/filter/surahs')]);(m.models||[]).forEach(x=>{const o=document.createElement('option');o.value=x.id;o.textContent=x.label;$('mod').appendChild(o)});if(m.default)$('mod').value=m.default;surahs=s.surahs||[];surL()}catch(e){$('msg').textContent='تعذر تحميل الخيارات: '+e.message}})();
 const wprog=(p,t)=>{$('ab').style.display='';$('af2').style.width=p+'%';$('af2').textContent=p+'%';if(t)$('msg').textContent=t};
 $('go').onclick=async()=>{if(busy)return;const f=$('af').files[0],m=$('am').value,auto=$('auto').checked,ord=[...$('ss').selectedOptions].map(o=>o.value);
- if(!f)return $('msg').textContent='اختر ملف الصوت أو الفيديو أولًا.';if(m==='f'&&!$('tf').files[0])return $('msg').textContent='اختر ملف التفريغ.';
+ if(!f&&!S.au.available)return $('msg').textContent='اختر ملف الصوت أو الفيديو أولًا.';
  if(m!=='n'&&!auto&&!ord.length)return $('msg').textContent='اختر سورة أو فعّل الاختيار التلقائي.';
  busy=true;$('go').disabled=true;
- try{wprog(0,isV(f)?'جاري رفع الفيديو واستخراج الصوت…':'جاري رفع الصوت…');let fd=new FormData();fd.append('file',f);if(isV(f))fd.append('use_video_as_background',$('vb').checked);await api('/upload/audio',{method:'POST',body:fd});
+ try{let fd=new FormData();if(f){wprog(0,isV(f)?'جاري رفع الفيديو واستخراج الصوت…':'جاري رفع الصوت…');fd.append('file',f);if(isV(f))fd.append('use_video_as_background',$('vb').checked);await api('/upload/audio',{method:'POST',body:fd})}
  const flt=fd=>{fd.append('surah_orders',auto?'':ord.join(','));fd.append('auto_surah',auto);fd.append('display_mode','smart');fd.append('merge_parts','true')};
  if(m==='w'){fd=new FormData();fd.append('model',$('mod').value);fd.append('vad',$('vad').checked);await api('/transcribe/start',{method:'POST',body:fd});
   for(;;){await sleep(1500);const s=await api('/transcribe/status');if(s.status==='failed')throw new Error(s.message);wprog(Math.min(s.progress||0,99),s.message);if(s.status==='completed')break}
   fd=new FormData();flt(fd);fd.append('use_asr','true');const r=await api('/filter/transcript',{method:'POST',body:fd});if(r.note)toast(r.note)}
- else if(m==='f'){wprog(60,'جاري تصحيح التفريغ بالمصحف…');fd=new FormData();fd.append('file',$('tf').files[0]);flt(fd);fd.append('use_asr','false');await api('/filter/transcript',{method:'POST',body:fd})}
  wprog(100,'تم ✓');await load();close();toast('تمت إضافة الصوت والنصوص ✓');$('af').value='';$('vbRow').style.display='none';$('ab').style.display='none';$('msg').textContent=''}
  catch(e){$('msg').textContent='خطأ: '+e.message}busy=false;$('go').disabled=false};
+/* AI badge: ✓ لو النصوص جاهزة، وإلا يعرض التكلفة */
+function aiUI(){const c=window.VG&&VG.c,ok=S.segs.length>0,cost=c?(c.vip?'VIP':'⭐'+c.costs.ASR):'';const t=$('aiNavT');if(t)t.textContent=ok?'AI ✓':(cost?'AI '+cost:'AI');
+const e=$('aiCost');if(e&&c)e.textContent=c.vip?'VIP — بدون خصم نقاط':'⭐ التشغيل يخصم '+c.costs.ASR+' نقطة (متبقي '+c.remaining+')';
+const g=$('go');if(g&&!busy)g.textContent=c&&!c.vip&&$('am').value==='w'?'ابدأ — '+c.costs.ASR+' نقطة':'ابدأ';const h=$('aiHave');if(h)h.style.display=S.au.available?'':'none'}
+const _ld=load;load=async function(){const r=await _ld.apply(this,arguments);aiUI();return r};
+window.VG&&VG.cbs.push(aiUI);$('am').addEventListener('change',aiUI);
 /* export */
 $('ds').querySelectorAll('button').forEach(b=>b.onclick=()=>{S.design=b.dataset.v;$('ds').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));stage()});$('q').onchange=stage;
 const need=()=>[['🎙️ الصوت',S.au.available,'au'],['✏️ النصوص والتوقيت',S.segs.length>0,'au'],['🖼️ الخلفية',S.media.length>0,'bk'],['🔤 الخط (مطلوب للتصدير)',S.hasFont,'st']];
