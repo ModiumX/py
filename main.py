@@ -33,7 +33,7 @@ if APP_DIR not in sys.path:
 import transcript_filter
 import asr
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import arabic_reshaper
 from bidi.algorithm import get_display
 
@@ -489,6 +489,8 @@ class AppState:
                 "outline_size": 3,
                 "text_hex": "#FFFFFF",
                 "outline_hex": "#000000",
+                "glow_size": 0,
+                "glow_hex": "#FFFFFF",
                 "font_path_specific": ""
             }
             self.extra_texts.insert(0, main_text_config)
@@ -643,6 +645,9 @@ class TextSettingsUpdate(BaseModel):
     outline_size: int = Field(..., ge=0, description="سمك الحواف (0 أو أكبر)")
     text_hex: str = Field(..., pattern=r'^#[0-9a-fA-F]{6}$', description="لون النص بصيغة HEX (e.g., #FFFFFF)")
     outline_hex: str = Field(..., pattern=r'^#[0-9a-fA-F]{6}$', description="لون الحواف بصيغة HEX (e.g., #000000)")
+    # التوهج (Glow): اختياري حتى تظل الواجهات القديمة تعمل بدون تعديل
+    glow_size: Optional[int] = Field(None, ge=0, le=100, description="قوة/انتشار التوهج (0 = بدون توهج)")
+    glow_hex: Optional[str] = Field(None, pattern=r'^#[0-9a-fA-F]{6}$', description="لون التوهج بصيغة HEX")
 
 class TextPositionUpdate(BaseModel):
     x_ratio: float = Field(..., ge=0, le=1, description="الموقع الأفقي النسبي (بين 0.0 و 1.0)")
@@ -768,7 +773,7 @@ def _wrap_words(text, max_width, shape, measure):
     return lines or [text]
 
 
-def create_text_image(text, output_path, width, height, font_size_value, outline_size_value, text_hex, outline_hex, x_ratio, y_ratio, font_path_to_use):
+def create_text_image(text, output_path, width, height, font_size_value, outline_size_value, text_hex, outline_hex, x_ratio, y_ratio, font_path_to_use, glow_size_value=0, glow_hex="#FFFFFF"):
     global _engine_reported
     if not font_path_to_use or not os.path.exists(font_path_to_use):
         raise FileNotFoundError(f"Font file not selected or does not exist: {font_path_to_use}")
@@ -804,6 +809,29 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
     first_y = y - (line_height * (len(lines) - 1)) / 2
 
     img = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+
+    # --- التوهج (Glow): قناع للنص ثم تغبيش غاوسي ثم تلوين، ويوضع خلف الحواف والنص ---
+    glow_size_value = int(glow_size_value or 0)
+    if glow_size_value > 0:
+        mask = Image.new('L', (width, height), 0)
+        mdraw = ImageDraw.Draw(mask)
+        for index, line in enumerate(lines):
+            mdraw.text((x, first_y + index * line_height), shape(line), font=font, fill=255,
+                       anchor="mm", stroke_width=max(0, int(outline_size_value)), **text_kwargs)
+        box = mask.getbbox()
+        if box:
+            sigma = max(0.5, glow_size_value / 2.0)  # يطابق text-shadow blur في المتصفح
+            pad = int(sigma * 3) + 2
+            l, t = max(0, box[0] - pad), max(0, box[1] - pad)
+            r, b = min(width, box[2] + pad), min(height, box[3] + pad)
+            blurred = mask.crop((l, t, r, b)).filter(ImageFilter.GaussianBlur(sigma))
+            # طبقتان من الظل (مثل المعاينة) لتقوية الإضاءة: a2 = 1-(1-a)^2
+            blurred = blurred.point(lambda v: int(255 * (1 - (1 - v / 255.0) ** 2)))
+            rgb = tuple(int(glow_hex[i:i + 2], 16) for i in (1, 3, 5))
+            glow_tile = Image.new('RGBA', blurred.size, rgb + (0,))
+            glow_tile.putalpha(blurred)
+            img.paste(glow_tile, (l, t))
+
     draw = ImageDraw.Draw(img)
 
     for index, line in enumerate(lines):
@@ -1173,7 +1201,7 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         for i, segment in enumerate(data):
             png = os.path.join(run_temp_dir, f"main_text_{i}.png")
             main_font_to_use = main_text_settings['font_path_specific'] or run_font_path
-            await asyncio.to_thread(create_text_image, segment["text"], png, width, height, main_text_settings['font_size'], main_text_settings['outline_size'], main_text_settings['text_hex'], main_text_settings['outline_hex'], main_text_settings['x_ratio'], main_text_settings['y_ratio'], main_font_to_use)
+            await asyncio.to_thread(create_text_image, segment["text"], png, width, height, main_text_settings['font_size'], main_text_settings['outline_size'], main_text_settings['text_hex'], main_text_settings['outline_hex'], main_text_settings['x_ratio'], main_text_settings['y_ratio'], main_font_to_use, main_text_settings.get('glow_size', 0), main_text_settings.get('glow_hex', '#FFFFFF'))
             pos = await asyncio.to_thread(crop_text_png, png)
             if pos:
                 seg_items.append({"start": min(segment['start'], audio_duration), "end": min(segment['end'], audio_duration),
@@ -1186,7 +1214,7 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
             if not item['is_main']:
                 png = os.path.join(run_temp_dir, f"extra_text_{item['id']}.png")
                 font_to_use = item['font_path_specific'] or run_font_path
-                await asyncio.to_thread(create_text_image, item['text'], png, width, height, item['font_size'], item['outline_size'], item['text_hex'], item['outline_hex'], item['x_ratio'], item['y_ratio'], font_to_use)
+                await asyncio.to_thread(create_text_image, item['text'], png, width, height, item['font_size'], item['outline_size'], item['text_hex'], item['outline_hex'], item['x_ratio'], item['y_ratio'], font_to_use, item.get('glow_size', 0), item.get('glow_hex', '#FFFFFF'))
                 pos = await asyncio.to_thread(crop_text_png, png)
                 if pos:
                     extra_items.append({"png": png, "x": pos[0], "y": pos[1]})
@@ -1880,7 +1908,8 @@ async def add_extra_text(*, state: AppState = Depends(get_state), new_text: NewT
         "text": new_text.text,
         "is_main": False,
         "x_ratio": 0.5, "y_ratio": 0.5, "font_size": 30, "outline_size": 2,
-        "text_hex": "#FFFFFF", "outline_hex": "#000000", "font_path_specific": ""
+        "text_hex": "#FFFFFF", "outline_hex": "#000000",
+        "glow_size": 0, "glow_hex": "#FFFFFF", "font_path_specific": ""
     }
     state.extra_texts.append(text_config)
     return text_config
@@ -1909,7 +1938,7 @@ async def update_text_settings(*, state: AppState = Depends(get_state), text_id:
     if not text_to_update:
         raise HTTPException(status_code=404, detail=f"Text with id {text_id} not found.")
     
-    text_to_update.update(settings.dict())
+    text_to_update.update(settings.dict(exclude_none=True))
     return text_to_update
 
 @app.put("/texts/{text_id}/position", tags=["3. Manage Texts"])

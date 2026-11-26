@@ -412,6 +412,11 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
       </div>
       <div class="fmt-head"><label class="lbl">سمك الحواف</label><strong id="osV">3</strong></div>
       <input type="range" id="os" min="0" max="30" value="3">
+      <div class="fmt-head"><label class="lbl">قوة التوهج (Glow)</label><strong id="gsV">0</strong></div>
+      <input type="range" id="gs" min="0" max="60" value="0">
+      <div class="grid2 keep-m">
+        <div><label class="lbl">لون التوهج</label><input type="color" id="gc" value="#ffffff"></div>
+      </div>
       <div class="fmt-head"><label class="lbl">أفقي (يمين ⟷ يسار)</label><strong id="xV">50%</strong></div>
       <input type="range" id="px" min="0" max="100" value="50">
       <div class="fmt-head"><label class="lbl">رأسي (أعلى ⟷ أسفل)</label><strong id="yV">90%</strong></div>
@@ -880,6 +885,8 @@ function renderStage() {
     node.style.color = item.text_hex || '#fff';
     node.style.fontSize = Math.max(6, (item.font_size || 40) * scale) + 'px';
     node.style.webkitTextStroke = Math.max(0, (item.outline_size || 0) * scale) + 'px ' + (item.outline_hex || '#000');
+    const gpx = Math.max(0, (item.glow_size || 0) * scale), gcol = item.glow_hex || '#FFFFFF';
+    node.style.textShadow = gpx > 0 ? `0 0 ${gpx}px ${gcol}, 0 0 ${gpx}px ${gcol}` : 'none';
     node.style.fontFamily = fontFamily(id);
     if (id !== 0) node.textContent = item.text || 'نص';
   });
@@ -1135,6 +1142,7 @@ function syncStyleControls() {
   $('fs').value = t.font_size; $('fsV').textContent = t.font_size;
   $('tc').value = (t.text_hex || '#ffffff').toLowerCase(); $('oc').value = (t.outline_hex || '#000000').toLowerCase();
   $('os').value = t.outline_size; $('osV').textContent = t.outline_size;
+  $('gs').value = t.glow_size ?? 0; $('gsV').textContent = t.glow_size ?? 0; $('gc').value = (t.glow_hex || '#FFFFFF').toLowerCase();
   $('px').value = Math.round((t.x_ratio ?? .5) * 100); $('xV').textContent = $('px').value + '%';
   $('py').value = Math.round((t.y_ratio ?? .5) * 100); $('yV').textContent = $('py').value + '%';
   const extra = Number(t.id) !== 0; $('extraBox').style.display = extra ? 'block' : 'none';
@@ -1145,7 +1153,7 @@ const styleTimers = {};
 function debounced(key, fn, ms = 350) { clearTimeout(styleTimers[key]); styleTimers[key] = setTimeout(fn, ms); }
 async function saveTextSettings(id) {
   const t = textById(id); if (!t) return;
-  try { await api(`/texts/${id}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ font_size: Math.max(1, Math.round(t.font_size)), outline_size: Math.round(t.outline_size), text_hex: t.text_hex, outline_hex: t.outline_hex }) }); chip('تم حفظ التنسيق ✓', 'ok'); }
+  try { await api(`/texts/${id}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ font_size: Math.max(1, Math.round(t.font_size)), outline_size: Math.round(t.outline_size), text_hex: t.text_hex, outline_hex: t.outline_hex, glow_size: Math.round(t.glow_size || 0), glow_hex: (t.glow_hex || '#FFFFFF') }) }); chip('تم حفظ التنسيق ✓', 'ok'); }
   catch (e) { chip('فشل حفظ التنسيق: ' + e.message, 'err'); }
 }
 async function saveTextPos(id) {
@@ -1156,7 +1164,7 @@ async function saveTextPos(id) {
 function styleInput(el, field, parse) {
   el.addEventListener('input', () => { const t = textById(S.selText); if (!t) return; t[field] = parse(el.value); syncStyleControls(); renderStage(); debounced('set' + t.id, () => saveTextSettings(t.id)); });
 }
-styleInput($('fs'), 'font_size', Number); styleInput($('tc'), 'text_hex', v => v.toUpperCase()); styleInput($('oc'), 'outline_hex', v => v.toUpperCase()); styleInput($('os'), 'outline_size', Number);
+styleInput($('fs'), 'font_size', Number); styleInput($('tc'), 'text_hex', v => v.toUpperCase()); styleInput($('oc'), 'outline_hex', v => v.toUpperCase()); styleInput($('os'), 'outline_size', Number); styleInput($('gs'), 'glow_size', Number); styleInput($('gc'), 'glow_hex', v => v.toUpperCase());
 ['px', 'py'].forEach(id => $(id).addEventListener('input', () => {
   const t = textById(S.selText); if (!t) return;
   t.x_ratio = Number($('px').value) / 100; t.y_ratio = Number($('py').value) / 100;

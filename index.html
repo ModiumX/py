@@ -427,6 +427,16 @@
                             <label for="comp-outline-size">سمك الحواف <strong id="comp-outline-size-value">3</strong></label>
                             <input type="range" id="comp-outline-size" min="0" max="20" value="3">
                         </div>
+                        <div class="control-pair">
+                            <div class="form-group">
+                                <label for="comp-glow-size">قوة التوهج (Glow) <strong id="comp-glow-size-value">0</strong></label>
+                                <input type="range" id="comp-glow-size" min="0" max="60" value="0">
+                            </div>
+                            <div class="form-group">
+                                <label for="comp-glow-color">لون التوهج</label>
+                                <input type="color" id="comp-glow-color" value="#ffffff" class="color-input">
+                            </div>
+                        </div>
                         <div class="position-title">مكان النص داخل الفيديو</div>
                         <div class="form-group">
                             <label for="comp-x">أفقي (يمين / يسار) <strong id="comp-x-value">50%</strong></label>
@@ -749,6 +759,8 @@
             const compTextColor = document.getElementById('comp-text-color');
             const compOutlineColor = document.getElementById('comp-outline-color');
             const compOutlineSize = document.getElementById('comp-outline-size');
+            const compGlowSize = document.getElementById('comp-glow-size');
+            const compGlowColor = document.getElementById('comp-glow-color');
             const compX = document.getElementById('comp-x');
             const compY = document.getElementById('comp-y');
             const compHideBackground = document.getElementById('comp-hide-background');
@@ -1249,6 +1261,8 @@ function fmtUpload(p) {
                 compTextColor.value = item.text_hex || '#FFFFFF';
                 compOutlineColor.value = item.outline_hex || '#000000';
                 compOutlineSize.value = item.outline_size ?? 0;
+                compGlowSize.value = item.glow_size ?? 0;
+                compGlowColor.value = (item.glow_hex || '#FFFFFF').toLowerCase();
                 compX.value = Math.round((item.x_ratio ?? 0.5) * 100);
                 compY.value = Math.round((item.y_ratio ?? 0.5) * 100);
                 updateCompositionControlLabels();
@@ -1257,6 +1271,7 @@ function fmtUpload(p) {
             function updateCompositionControlLabels() {
                 document.getElementById('comp-font-size-value').textContent = compFontSize.value;
                 document.getElementById('comp-outline-size-value').textContent = compOutlineSize.value;
+                document.getElementById('comp-glow-size-value').textContent = compGlowSize.value;
                 document.getElementById('comp-x-value').textContent = `${compX.value}%`;
                 document.getElementById('comp-y-value').textContent = `${compY.value}%`;
             }
@@ -1382,6 +1397,8 @@ function fmtUpload(p) {
                     layer.style.color = item.text_hex || '#FFFFFF';
                     layer.style.fontSize = `${Math.max(8, (item.font_size || 40) * scale)}px`;
                     layer.style.webkitTextStroke = `${Math.max(0, (item.outline_size || 0) * scale)}px ${item.outline_hex || '#000000'}`;
+                    const glowPx = Math.max(0, (item.glow_size || 0) * scale);
+                    layer.style.textShadow = glowPx > 0 ? `0 0 ${glowPx}px ${item.glow_hex || '#FFFFFF'}, 0 0 ${glowPx}px ${item.glow_hex || '#FFFFFF'}` : 'none';
                     layer.style.fontFamily = compositionFontFaceName && isSelected ? `"${compositionFontFaceName}", Cairo, sans-serif` : 'Cairo, sans-serif';
                     layer.title = 'اسحب النص لتغيير مكانه';
                     attachLayerDrag(layer, item);
@@ -1464,7 +1481,7 @@ function fmtUpload(p) {
 
             function setupCompositionControls() {
                 compositionTextSelect.addEventListener('change', () => chooseCompositionText(compositionTextSelect.value));
-                const styleControls = [compFontSize, compTextColor, compOutlineColor, compOutlineSize];
+                const styleControls = [compFontSize, compTextColor, compOutlineColor, compOutlineSize, compGlowSize, compGlowColor];
                 styleControls.forEach(control => {
                     control.addEventListener('input', () => {
                         const item = getSelectedText();
@@ -1473,6 +1490,8 @@ function fmtUpload(p) {
                         item.text_hex = compTextColor.value.toUpperCase();
                         item.outline_hex = compOutlineColor.value.toUpperCase();
                         item.outline_size = Number(compOutlineSize.value);
+                        item.glow_size = Number(compGlowSize.value);
+                        item.glow_hex = compGlowColor.value.toUpperCase();
                         updateCompositionControlLabels();
                         renderComposition();
                     });
@@ -1483,7 +1502,9 @@ function fmtUpload(p) {
                             font_size: Number(compFontSize.value),
                             text_hex: compTextColor.value.toUpperCase(),
                             outline_hex: compOutlineColor.value.toUpperCase(),
-                            outline_size: Number(compOutlineSize.value)
+                            outline_size: Number(compOutlineSize.value),
+                            glow_size: Number(compGlowSize.value),
+                            glow_hex: compGlowColor.value.toUpperCase()
                         });
                     });
                 });
