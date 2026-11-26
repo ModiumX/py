@@ -1060,6 +1060,18 @@ def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[
         idx = add_input(ex["png"])
         overlay(f"[{idx}:v]", f"x={ex['x']}:y={ex['y']}")
 
+    # ---- توهج (Bloom) على الفيديو كله: خلفية + نصوص معًا ----
+    bloom = int(c.get("bloom", 0) or 0)
+    if bloom > 0:
+        strength = max(1, min(100, bloom)) / 100.0
+        sigma = max(2.0, w * (0.004 + 0.018 * strength))   # انتشار الضوء يتناسب مع عرض الفيديو
+        opacity = 0.25 + 0.75 * strength                    # شدة الدمج
+        # نحوّل إلى RGB حتى لا تتأثر الألوان، نبرز المناطق الفاتحة فقط، نغبّشها ثم ندمجها screen فوق الأصل
+        parts.append(f"{cur}format=gbrp,split=2[bl_a][bl_b]")
+        parts.append(f"[bl_b]curves=all='0/0 0.45/0.12 0.75/0.65 1/1',gblur=sigma={sigma:.2f}:steps=2[bl_c]")
+        parts.append(f"[bl_a][bl_c]blend=all_mode=screen:all_opacity={opacity:.3f},format=yuv420p[bloomed]")
+        cur = "[bloomed]"
+
     nf = f1 - f0
     return ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "1", "-nostats",
             *inputs, "-filter_complex", ";".join(parts), "-map", cur, "-frames:v", str(nf),
@@ -1081,6 +1093,10 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         tfx_dur = 0.4
     image_effect = fx.get("image_effect", "none") if fx.get("image_effect") in IMAGE_EFFECTS else "none"
     image_fade = bool(fx.get("image_fade", False))
+    try:
+        bloom = max(0, min(100, int(fx.get("bloom", 0))))
+    except (TypeError, ValueError):
+        bloom = 0
 
     state.generation_status = {"status": "processing", "message": "Reading input files...", "filename": output_filename}
     try:
@@ -1235,7 +1251,7 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         "fps": fps, "w": width, "h": height, "scale_filter": scale_filter, "media": run_media_files,
         "segs": seg_items, "extras": extra_items, "x264": x264_params(width, height),
         "text_effect": text_effect, "text_dur": tfx_dur, "image_effect": image_effect,
-        "image_fade": image_fade, "bg_kind": media_mode,
+        "image_fade": image_fade, "bg_kind": media_mode, "bloom": bloom,
     }
     if media_mode == 'images':
         if num_media == 1:
@@ -2195,6 +2211,7 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
     text_effect_dur: float = Form(0.4, ge=0.1, le=2.0, description="مدة تأثير النص بالثواني"),
     image_effect: Literal["none", "zoom_in", "zoom_out", "pan_left", "pan_right"] = Form("none", description="حركة الصور (Ken Burns)"),
     image_fade: bool = Form(False, description="ظهور/اختفاء تدريجي للصور"),
+    bloom: int = Form(0, ge=0, le=100, description="شدة التوهج (Bloom) على الفيديو كله (0 = بدون)"),
 ):
     """
     بدء عملية توليد الفيديو في الخلفية.
@@ -2225,7 +2242,7 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
 
     state.generation_status = {"status": "processing", "message": "Task accepted, preparing to generate...", "filename": output_filename}
     background_tasks.add_task(do_generate_video, state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration,
-                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade}, vip, charge)
+                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade, "bloom": bloom}, vip, charge)
     
     return JSONResponse(
         status_code=202, 

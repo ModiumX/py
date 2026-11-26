@@ -111,6 +111,7 @@ a{color:var(--a)}video.out{width:100%;border-radius:12px;margin-top:10px;max-hei
 <label class="l">الجودة</label><select id="q"><option>SD</option><option>HD</option><option selected>FullHD</option><option>2K</option><option>4K</option></select>
 <label class="l">ظهور النص</label><select id="te"><option value="none">بدون</option><option value="fade">تدريجي</option><option value="slide_up">من أسفل</option><option value="slide_down">من أعلى</option></select>
 <label class="l">حركة الصور</label><select id="ie"><option value="none">بدون</option><option value="zoom_in">تقريب</option><option value="zoom_out">تبعيد</option><option value="pan_left">يسار</option><option value="pan_right">يمين</option></select>
+<label class="l">✨ توهج الفيديو كله (Bloom) <b id="blv">0</b></label><input type="range" id="bl" min="0" max="100" value="0" oninput="document.getElementById('blv').textContent=this.value">
 <div id="ck"></div><div class="bar" id="gb" style="display:none"><div id="gf">0%</div></div><div id="gm" style="color:var(--m);font-size:13px"></div><div id="gr"></div>
 <button class="btn g" id="gen" style="width:100%;margin-top:10px">🚀 ابدأ التصدير</button></div></div></div>
 
@@ -259,7 +260,7 @@ window.VG&&VG.cbs.push(aiUI);$('am').addEventListener('change',aiUI);
 $('ds').querySelectorAll('button').forEach(b=>b.onclick=()=>{S.design=b.dataset.v;$('ds').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));stage()});$('q').onchange=stage;
 const need=()=>[['🎙️ الصوت',S.au.available,'au'],['✏️ النصوص والتوقيت',S.segs.length>0,'au'],['🖼️ الخلفية',S.media.length>0,'bk'],['🔤 الخط (مطلوب للتصدير)',S.hasFont,'st']];
 function ckUI(){const c=$('ck');c.innerHTML='';need().forEach(([n,ok,s])=>{const r=document.createElement('div');r.className='card row';r.innerHTML='<span style="flex:none">'+(ok?'✅':'❌')+'</span><b style="font-weight:600">'+n+'</b>'+(ok?'':'<span style="flex:none;color:var(--a);font-size:13px">إضافة ›</span>');if(!ok)r.onclick=()=>{close();open(s)};c.appendChild(r)});$('gen').disabled=busy||need().some(x=>!x[1])}
-$('gen').onclick=async()=>{if(busy)return;sv2=1;await flush();const fd=new FormData();fd.append('output_filename',$('on').value||'video.mp4');fd.append('design',S.design);fd.append('quality',$('q').value);fd.append('text_effect',$('te').value);fd.append('image_effect',$('ie').value);
+$('gen').onclick=async()=>{if(busy)return;sv2=1;await flush();const fd=new FormData();fd.append('output_filename',$('on').value||'video.mp4');fd.append('design',S.design);fd.append('quality',$('q').value);fd.append('text_effect',$('te').value);fd.append('image_effect',$('ie').value);fd.append('bloom',$('bl').value||'0');
  $('gr').innerHTML='';try{await api('/generate',{method:'POST',body:fd});busy=true;$('gen').disabled=true;$('gb').style.display='';pollG()}catch(e){toast(e.message,1)}};
 async function pollG(){try{const s=await api('/generation-status?_='+Date.now()),p=Math.round(s.progress||0);$('gf').style.width=p+'%';$('gf').textContent=p+'%';$('gm').textContent=s.message||'';
  if(s.status==='processing')return setTimeout(pollG,2000);busy=false;$('gen').disabled=false;

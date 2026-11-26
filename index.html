@@ -670,6 +670,10 @@
                         مزج تدريجي بين الصور (يعمل مع الصور فقط)
                     </label>
                 </div>
+                <div class="form-group">
+                    <label for="video-bloom">✨ توهج الفيديو كله (Bloom) <strong id="video-bloom-value">0</strong></label>
+                    <input type="range" id="video-bloom" min="0" max="100" value="0" oninput="document.getElementById('video-bloom-value').textContent=this.value">
+                </div>
             </div>
         </div>
         </section>
@@ -1551,6 +1555,7 @@ function fmtUpload(p) {
                 formData.append('text_effect_dur', document.getElementById('text-effect-dur').value || '0.4');
                 formData.append('image_effect', document.getElementById('image-effect').value);
                 formData.append('image_fade', document.getElementById('image-fade').checked ? 'true' : 'false');
+                formData.append('bloom', document.getElementById('video-bloom').value || '0');
 
                 try {
                     const response = await fetch(`${API_URL}/generate`, { method: 'POST', body: formData });

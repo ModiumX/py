@@ -559,6 +559,8 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
             <option value="zoom_out">تبعيد تدريجي</option><option value="pan_left">تحريك لليسار</option><option value="pan_right">تحريك لليمين</option>
           </select>
           <label class="chk"><input type="checkbox" id="imgFade"> مزج تدريجي بين الصور (يعمل مع الصور فقط)</label>
+          <div class="fmt-head"><label class="lbl">✨ توهج الفيديو كله (Bloom)</label><strong id="bloomV">0</strong></div>
+          <input type="range" id="bloom" min="0" max="100" value="0" oninput="document.getElementById('bloomV').textContent=this.value">
           <p class="hint" style="margin-bottom:0">تظهر في المعاينة وتُطبَّق عند التوليد. تخص الصور فقط.</p>
         </div>
       </div>
@@ -1489,7 +1491,7 @@ async function startGenerate() {
   const fd = new FormData();
   fd.append('output_filename', $('outName').value || 'final_video.mp4'); fd.append('design', $('design').value); fd.append('quality', $('quality').value);
   fd.append('fps', $('fps').value || '30'); fd.append('scale_mode', $('scaleMode').value); fd.append('video_mode', $('videoMode').value); fd.append('video_clip_duration', $('clipDur').value || '20');
-  fd.append('text_effect', $('textFx').value); fd.append('text_effect_dur', $('textFxDur').value || '0.4'); fd.append('image_effect', $('imgFx').value); fd.append('image_fade', $('imgFade').checked ? 'true' : 'false');
+  fd.append('text_effect', $('textFx').value); fd.append('text_effect_dur', $('textFxDur').value || '0.4'); fd.append('image_effect', $('imgFx').value); fd.append('image_fade', $('imgFade').checked ? 'true' : 'false'); fd.append('bloom', $('bloom').value || '0');
   if (S.dirty) { clearTimeout(S.saveTimer); await saveSegments(); }   // تأكد أن آخر تعديلات المقاطع محفوظة قبل التوليد
   setGenBusy(true); $('genFill').style.width = '0%'; $('genFill').textContent = '0%'; $('genLabel').textContent = 'جاري بدء التوليد...';
   try {
