@@ -1108,7 +1108,7 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         bloom = max(0, min(100, int(fx.get("bloom", 0))))
     except (TypeError, ValueError):
         bloom = 0
-    print(f"[Bloom v3] قوة توهج الفيديو كله = {bloom}")
+    print(f"[Bloom v4 - عتبة قبل التصغير] قوة توهج الفيديو كله = {bloom}")
 
     state.generation_status = {"status": "processing", "message": "Reading input files...", "filename": output_filename}
     try:
