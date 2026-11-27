@@ -410,6 +410,10 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
         <div><label class="lbl">لون النص</label><input type="color" id="tc" value="#ffffff"></div>
         <div><label class="lbl">لون الحواف</label><input type="color" id="oc" value="#000000"></div>
       </div>
+      <div class="grid2 keep-m">
+        <div><label class="lbl">لون التشكيل (الحركات)</label><input type="color" id="thc" value="#ffffff"></div>
+        <div><label class="lbl">&nbsp;</label><button class="btn small" id="thReset" type="button">↺ مثل لون النص</button></div>
+      </div>
       <div class="fmt-head"><label class="lbl">سمك الحواف</label><strong id="osV">3</strong></div>
       <input type="range" id="os" min="0" max="30" value="3">
       <div class="fmt-head"><label class="lbl">قوة التوهج (Glow)</label><strong id="gsV">0</strong></div>
@@ -860,6 +864,18 @@ function frame() {
   }
   if (S.playing) { const sc = $('tlScroll'), x = t * S.pps; if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = Math.max(0, x - 60); }
 }
+/* نص بتشكيل ملوّن: الحركات داخل span بلونها، والحروف بلون النص (يُترك كما هو إن لم يُحدَّد لون تشكيل) */
+const MARKS_SPLIT = /([\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+)/;
+function setMarkedText(node, txt, item) {
+  const th = item && item.tashkeel_hex;
+  if (!th || String(th).toLowerCase() === String(item.text_hex || '').toLowerCase()) { node.textContent = txt; return; }
+  node.textContent = '';
+  String(txt).split(MARKS_SPLIT).forEach((part, i) => {
+    if (!part) return;
+    if (i % 2) { const sp = document.createElement('span'); sp.style.color = th; sp.textContent = part; node.appendChild(sp); }
+    else node.appendChild(document.createTextNode(part));
+  });
+}
 function updateMainText(ai) {
   const node = layerNodes[0]; if (!node) return;
   let txt, ghost = false;
@@ -867,7 +883,7 @@ function updateMainText(ai) {
   else if (ai >= 0) txt = S.segments[ai].text;
   else if (!S.playing && S.selSeg >= 0 && S.segments[S.selSeg]) { txt = S.segments[S.selSeg].text; ghost = true; }
   else txt = '';
-  node.textContent = txt; node.classList.toggle('ghost', ghost);
+  setMarkedText(node, txt, textById(0)); node.classList.toggle('ghost', ghost);
   node.style.display = txt ? '' : 'none';
   if (txt && !ghost && ai >= 0) playTextFx(node);
 }
@@ -890,7 +906,7 @@ function renderStage() {
     const gpx = Math.max(0, (item.glow_size || 0) * scale), gcol = item.glow_hex || '#FFFFFF';
     node.style.textShadow = gpx > 0 ? `0 0 ${gpx}px ${gcol}, 0 0 ${gpx}px ${gcol}` : 'none';
     node.style.fontFamily = fontFamily(id);
-    if (id !== 0) node.textContent = item.text || 'نص';
+    if (id !== 0) setMarkedText(node, item.text || 'نص', item);
   });
   S.activeKey = null; frame();
 }
@@ -1143,6 +1159,7 @@ function syncStyleControls() {
   const t = textById(S.selText); if (!t) return;
   $('fs').value = t.font_size; $('fsV').textContent = t.font_size;
   $('tc').value = (t.text_hex || '#ffffff').toLowerCase(); $('oc').value = (t.outline_hex || '#000000').toLowerCase();
+  $('thc').value = (t.tashkeel_hex || t.text_hex || '#ffffff').toLowerCase();
   $('os').value = t.outline_size; $('osV').textContent = t.outline_size;
   $('gs').value = t.glow_size ?? 0; $('gsV').textContent = t.glow_size ?? 0; $('gc').value = (t.glow_hex || '#FFFFFF').toLowerCase();
   $('px').value = Math.round((t.x_ratio ?? .5) * 100); $('xV').textContent = $('px').value + '%';
@@ -1155,7 +1172,7 @@ const styleTimers = {};
 function debounced(key, fn, ms = 350) { clearTimeout(styleTimers[key]); styleTimers[key] = setTimeout(fn, ms); }
 async function saveTextSettings(id) {
   const t = textById(id); if (!t) return;
-  try { await api(`/texts/${id}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ font_size: Math.max(1, Math.round(t.font_size)), outline_size: Math.round(t.outline_size), text_hex: t.text_hex, outline_hex: t.outline_hex, glow_size: Math.round(t.glow_size || 0), glow_hex: (t.glow_hex || '#FFFFFF') }) }); chip('تم حفظ التنسيق ✓', 'ok'); }
+  try { await api(`/texts/${id}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ font_size: Math.max(1, Math.round(t.font_size)), outline_size: Math.round(t.outline_size), text_hex: t.text_hex, outline_hex: t.outline_hex, glow_size: Math.round(t.glow_size || 0), glow_hex: (t.glow_hex || '#FFFFFF'), tashkeel_hex: (t.tashkeel_hex || '') }) }); chip('تم حفظ التنسيق ✓', 'ok'); }
   catch (e) { chip('فشل حفظ التنسيق: ' + e.message, 'err'); }
 }
 async function saveTextPos(id) {
@@ -1167,6 +1184,8 @@ function styleInput(el, field, parse) {
   el.addEventListener('input', () => { const t = textById(S.selText); if (!t) return; t[field] = parse(el.value); syncStyleControls(); renderStage(); debounced('set' + t.id, () => saveTextSettings(t.id)); });
 }
 styleInput($('fs'), 'font_size', Number); styleInput($('tc'), 'text_hex', v => v.toUpperCase()); styleInput($('oc'), 'outline_hex', v => v.toUpperCase()); styleInput($('os'), 'outline_size', Number);
+styleInput($('thc'), 'tashkeel_hex', v => v.toUpperCase());
+$('thReset').addEventListener('click', () => { const t = textById(S.selText); if (!t) return; t.tashkeel_hex = ''; syncStyleControls(); renderStage(); debounced('set' + t.id, () => saveTextSettings(t.id)); });
 /* معاينة حيّة لتوهج الفيديو كله (Bloom): نفس منطق فلتر ffmpeg عبر فلتر SVG */
 function applyBloomPreview(el, value) {
   if (!el) return;

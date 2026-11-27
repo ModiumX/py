@@ -423,6 +423,16 @@
                                 <input type="color" id="comp-outline-color" value="#000000" class="color-input">
                             </div>
                         </div>
+                        <div class="control-pair">
+                            <div class="form-group">
+                                <label for="comp-tashkeel-color">لون التشكيل (الحركات)</label>
+                                <input type="color" id="comp-tashkeel-color" value="#ffffff" class="color-input">
+                            </div>
+                            <div class="form-group">
+                                <label>&nbsp;</label>
+                                <button type="button" id="comp-tashkeel-reset" class="btn btn-secondary">↺ مثل لون النص</button>
+                            </div>
+                        </div>
                         <div class="form-group">
                             <label for="comp-outline-size">سمك الحواف <strong id="comp-outline-size-value">3</strong></label>
                             <input type="range" id="comp-outline-size" min="0" max="20" value="3">
@@ -791,6 +801,20 @@
             const compOutlineSize = document.getElementById('comp-outline-size');
             const compGlowSize = document.getElementById('comp-glow-size');
             const compGlowColor = document.getElementById('comp-glow-color');
+            const compTashkeelColor = document.getElementById('comp-tashkeel-color');
+            const compTashkeelReset = document.getElementById('comp-tashkeel-reset');
+            const MARKS_SPLIT = /([\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+)/;
+            // التشكيل الملوّن: الحركات داخل span بلونها والحروف بلون النص
+            function setMarkedText(node, txt, item) {
+                const th = item && item.tashkeel_hex;
+                if (!th || String(th).toLowerCase() === String(item.text_hex || '').toLowerCase()) { node.textContent = txt; return; }
+                node.textContent = '';
+                String(txt).split(MARKS_SPLIT).forEach((part, i) => {
+                    if (!part) return;
+                    if (i % 2) { const sp = document.createElement('span'); sp.style.color = th; sp.textContent = part; node.appendChild(sp); }
+                    else node.appendChild(document.createTextNode(part));
+                });
+            }
             const compX = document.getElementById('comp-x');
             const compY = document.getElementById('comp-y');
             const compHideBackground = document.getElementById('comp-hide-background');
@@ -1293,6 +1317,7 @@ function fmtUpload(p) {
                 compOutlineSize.value = item.outline_size ?? 0;
                 compGlowSize.value = item.glow_size ?? 0;
                 compGlowColor.value = (item.glow_hex || '#FFFFFF').toLowerCase();
+                compTashkeelColor.value = (item.tashkeel_hex || item.text_hex || '#FFFFFF').toLowerCase();
                 compX.value = Math.round((item.x_ratio ?? 0.5) * 100);
                 compY.value = Math.round((item.y_ratio ?? 0.5) * 100);
                 updateCompositionControlLabels();
@@ -1421,7 +1446,7 @@ function fmtUpload(p) {
                     const isSelected = Number(item.id) === Number(selectedTextId);
                     layer.className = `composition-text-layer${isSelected ? ' selected' : ''}`;
                     const value = item.is_main ? compositionSampleText : (item.text || 'نص تجريبي');
-                    layer.textContent = value;
+                    setMarkedText(layer, value, item);
                     layer.style.left = `${(item.x_ratio ?? 0.5) * 100}%`;
                     layer.style.top = `${(item.y_ratio ?? 0.5) * 100}%`;
                     layer.style.color = item.text_hex || '#FFFFFF';
@@ -1511,11 +1536,13 @@ function fmtUpload(p) {
 
             function setupCompositionControls() {
                 compositionTextSelect.addEventListener('change', () => chooseCompositionText(compositionTextSelect.value));
-                const styleControls = [compFontSize, compTextColor, compOutlineColor, compOutlineSize, compGlowSize, compGlowColor];
+                const styleControls = [compFontSize, compTextColor, compOutlineColor, compOutlineSize, compGlowSize, compGlowColor, compTashkeelColor];
                 styleControls.forEach(control => {
                     control.addEventListener('input', () => {
                         const item = getSelectedText();
                         if (!item) return;
+                        if (control === compTashkeelColor) item.tashkeel_hex = compTashkeelColor.value.toUpperCase();
+                        else if (!item.tashkeel_hex && control === compTextColor) compTashkeelColor.value = compTextColor.value;
                         item.font_size = Number(compFontSize.value);
                         item.text_hex = compTextColor.value.toUpperCase();
                         item.outline_hex = compOutlineColor.value.toUpperCase();
@@ -1534,8 +1561,25 @@ function fmtUpload(p) {
                             outline_hex: compOutlineColor.value.toUpperCase(),
                             outline_size: Number(compOutlineSize.value),
                             glow_size: Number(compGlowSize.value),
-                            glow_hex: compGlowColor.value.toUpperCase()
+                            glow_hex: compGlowColor.value.toUpperCase(),
+                            tashkeel_hex: item.tashkeel_hex || ''
                         });
+                    });
+                });
+                compTashkeelReset.addEventListener('click', async () => {
+                    const item = getSelectedText();
+                    if (!item) return;
+                    item.tashkeel_hex = '';
+                    compTashkeelColor.value = compTextColor.value;
+                    renderComposition();
+                    await updateTextSettings(item.id, {
+                        font_size: Number(compFontSize.value),
+                        text_hex: compTextColor.value.toUpperCase(),
+                        outline_hex: compOutlineColor.value.toUpperCase(),
+                        outline_size: Number(compOutlineSize.value),
+                        glow_size: Number(compGlowSize.value),
+                        glow_hex: compGlowColor.value.toUpperCase(),
+                        tashkeel_hex: ''
                     });
                 });
                 [compX, compY].forEach(control => {

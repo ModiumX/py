@@ -33,7 +33,7 @@ if APP_DIR not in sys.path:
 import transcript_filter
 import asr
 
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
 import arabic_reshaper
 from bidi.algorithm import get_display
 
@@ -491,6 +491,7 @@ class AppState:
                 "outline_hex": "#000000",
                 "glow_size": 0,
                 "glow_hex": "#FFFFFF",
+                "tashkeel_hex": "",
                 "font_path_specific": ""
             }
             self.extra_texts.insert(0, main_text_config)
@@ -648,6 +649,8 @@ class TextSettingsUpdate(BaseModel):
     # التوهج (Glow): اختياري حتى تظل الواجهات القديمة تعمل بدون تعديل
     glow_size: Optional[int] = Field(None, ge=0, le=100, description="قوة/انتشار التوهج (0 = بدون توهج)")
     glow_hex: Optional[str] = Field(None, pattern=r'^#[0-9a-fA-F]{6}$', description="لون التوهج بصيغة HEX")
+    # لون التشكيل (الحركات): اختياري؛ إن لم يُحدد أو كان فارغًا يأخذ لون النص نفسه
+    tashkeel_hex: Optional[str] = Field(None, pattern=r'^(#[0-9a-fA-F]{6})?$', description="لون التشكيل بصيغة HEX (فارغ = نفس لون النص)")
 
 class TextPositionUpdate(BaseModel):
     x_ratio: float = Field(..., ge=0, le=1, description="الموقع الأفقي النسبي (بين 0.0 و 1.0)")
@@ -685,6 +688,7 @@ import re as _re
 import unicodedata as _unicodedata
 
 _MARKS_RE = _re.compile(r"([\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+)(\S)")
+_MARKS_ONLY_RE = _re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+")
 _PRESENTATION_RANGES = ((0xFB50, 0xFDFF), (0xFE70, 0xFEFF))
 _glyph_cache = {}
 _reshaper_cache = {}
@@ -773,7 +777,7 @@ def _wrap_words(text, max_width, shape, measure):
     return lines or [text]
 
 
-def create_text_image(text, output_path, width, height, font_size_value, outline_size_value, text_hex, outline_hex, x_ratio, y_ratio, font_path_to_use, glow_size_value=0, glow_hex="#FFFFFF"):
+def create_text_image(text, output_path, width, height, font_size_value, outline_size_value, text_hex, outline_hex, x_ratio, y_ratio, font_path_to_use, glow_size_value=0, glow_hex="#FFFFFF", tashkeel_hex=""):
     global _engine_reported
     if not font_path_to_use or not os.path.exists(font_path_to_use):
         raise FileNotFoundError(f"Font file not selected or does not exist: {font_path_to_use}")
@@ -834,6 +838,10 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
 
     draw = ImageDraw.Draw(img)
 
+    # لون التشكيل: إن اختلف عن لون النص نرسم الحروف بلون النص والحركات بلونها.
+    tashkeel_hex = (tashkeel_hex or "").strip()
+    split_marks = bool(tashkeel_hex) and tashkeel_hex.lower() != str(text_hex).lower()
+
     for index, line in enumerate(lines):
         display_text = shape(line)
         line_y = first_y + index * line_height
@@ -841,7 +849,18 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
             for dy in range(-outline_size_value, outline_size_value + 1):
                 if dx != 0 or dy != 0:
                     draw.text((x + dx, line_y + dy), display_text, font=font, fill=outline_hex, anchor="mm", **text_kwargs)
-        draw.text((x, line_y), display_text, font=font, fill=text_hex, anchor="mm", **text_kwargs)
+        if not split_marks:
+            draw.text((x, line_y), display_text, font=font, fill=text_hex, anchor="mm", **text_kwargs)
+            continue
+        # قناع النص الكامل (حروف + حركات) وقناع الحروف وحدها بنفس الموضع؛ الفرق = الحركات.
+        base_text = _MARKS_ONLY_RE.sub("", display_text)
+        full_mask = Image.new('L', (width, height), 0)
+        base_mask = Image.new('L', (width, height), 0)
+        ImageDraw.Draw(full_mask).text((x, line_y), display_text, font=font, fill=255, anchor="mm", **text_kwargs)
+        ImageDraw.Draw(base_mask).text((x, line_y), base_text, font=font, fill=255, anchor="mm", **text_kwargs)
+        marks_mask = ImageChops.subtract(full_mask, base_mask)
+        img.paste(Image.new('RGBA', (width, height), tashkeel_hex), (0, 0), marks_mask)
+        img.paste(Image.new('RGBA', (width, height), text_hex), (0, 0), base_mask)
     img.save(output_path)
 
 
@@ -1232,7 +1251,7 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         for i, segment in enumerate(data):
             png = os.path.join(run_temp_dir, f"main_text_{i}.png")
             main_font_to_use = main_text_settings['font_path_specific'] or run_font_path
-            await asyncio.to_thread(create_text_image, segment["text"], png, width, height, main_text_settings['font_size'], main_text_settings['outline_size'], main_text_settings['text_hex'], main_text_settings['outline_hex'], main_text_settings['x_ratio'], main_text_settings['y_ratio'], main_font_to_use, main_text_settings.get('glow_size', 0), main_text_settings.get('glow_hex', '#FFFFFF'))
+            await asyncio.to_thread(create_text_image, segment["text"], png, width, height, main_text_settings['font_size'], main_text_settings['outline_size'], main_text_settings['text_hex'], main_text_settings['outline_hex'], main_text_settings['x_ratio'], main_text_settings['y_ratio'], main_font_to_use, main_text_settings.get('glow_size', 0), main_text_settings.get('glow_hex', '#FFFFFF'), main_text_settings.get('tashkeel_hex', ''))
             pos = await asyncio.to_thread(crop_text_png, png)
             if pos:
                 seg_items.append({"start": min(segment['start'], audio_duration), "end": min(segment['end'], audio_duration),
@@ -1245,7 +1264,7 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
             if not item['is_main']:
                 png = os.path.join(run_temp_dir, f"extra_text_{item['id']}.png")
                 font_to_use = item['font_path_specific'] or run_font_path
-                await asyncio.to_thread(create_text_image, item['text'], png, width, height, item['font_size'], item['outline_size'], item['text_hex'], item['outline_hex'], item['x_ratio'], item['y_ratio'], font_to_use, item.get('glow_size', 0), item.get('glow_hex', '#FFFFFF'))
+                await asyncio.to_thread(create_text_image, item['text'], png, width, height, item['font_size'], item['outline_size'], item['text_hex'], item['outline_hex'], item['x_ratio'], item['y_ratio'], font_to_use, item.get('glow_size', 0), item.get('glow_hex', '#FFFFFF'), item.get('tashkeel_hex', ''))
                 pos = await asyncio.to_thread(crop_text_png, png)
                 if pos:
                     extra_items.append({"png": png, "x": pos[0], "y": pos[1]})
@@ -1940,7 +1959,7 @@ async def add_extra_text(*, state: AppState = Depends(get_state), new_text: NewT
         "is_main": False,
         "x_ratio": 0.5, "y_ratio": 0.5, "font_size": 30, "outline_size": 2,
         "text_hex": "#FFFFFF", "outline_hex": "#000000",
-        "glow_size": 0, "glow_hex": "#FFFFFF", "font_path_specific": ""
+        "glow_size": 0, "glow_hex": "#FFFFFF", "tashkeel_hex": "", "font_path_specific": ""
     }
     state.extra_texts.append(text_config)
     return text_config

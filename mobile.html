@@ -102,6 +102,7 @@ a{color:var(--a)}video.out{width:100%;border-radius:12px;margin-top:10px;max-hei
 <div class="row"><div><label class="l">لون التوهج</label><input type="color" id="gc"></div></div>
 <label class="l">✨ توهج الفيديو كله (Bloom) <b id="blv">0</b></label><input type="range" id="bl" min="0" max="100" value="0">
 <div class="row"><div><label class="l">لون النص</label><input type="color" id="tc"></div><div><label class="l">لون الحواف</label><input type="color" id="oc"></div></div>
+<div class="row"><div><label class="l">لون التشكيل</label><input type="color" id="thc"></div><div><label class="l">&nbsp;</label><button class="btn sm" id="thr" type="button">↺ مثل النص</button></div></div>
 <label class="l">الخط</label><div class="row"><button class="btn" id="fa">🔤 خط لكل النصوص</button><button class="btn" id="fo">🔡 خط لهذا النص</button></div><input type="file" id="ff" accept=".ttf,.otf" hidden>
 <div class="hint" style="color:var(--m);font-size:12px;margin-top:6px">💡 تقدر تسحب النص بإصبعك داخل المعاينة لتغيير مكانه.</div>
 <label class="l">الموضع الرأسي</label><input type="range" id="py" min="0" max="100"><label class="l">الموضع الأفقي</label><input type="range" id="px" min="0" max="100"></div></div></div>
@@ -137,10 +138,12 @@ async function load(){const d=await api('/studio/data');S.segs=(d.segments||[]).
 function bgUI(){const b=$('bg');b.innerHTML='';const m=S.media[0];if(!m)return;const e=document.createElement(m.kind==='video'?'video':'img');e.src='/preview/media/'+m.index+'?v='+Date.now();
  if(m.kind==='video'){e.muted=true;e.loop=true;e.autoplay=true;e.playsInline=true;e.play&&e.play().catch(()=>{})}b.appendChild(e)}
 async function loadFonts(){for(const t of S.texts){try{const f=new FontFace('F'+t.id,'url(/preview/font/'+t.id+'?v='+Date.now()+')');await f.load();document.fonts.add(f);S.fonts[t.id]='"F'+t.id+'", '}catch(_){delete S.fonts[t.id]}}stage()}
+const MK=/([\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+)/;
+function mk(n,txt,t){const th=t&&t.tashkeel_hex;if(!th||th.toLowerCase()===String(t.text_hex||'').toLowerCase()){n.textContent=txt;return}n.textContent='';String(txt).split(MK).forEach((p,i)=>{if(!p)return;if(i%2){const s=document.createElement('span');s.style.color=th;s.textContent=p;n.appendChild(s)}else n.appendChild(document.createTextNode(p))})}
 const ffam=id=>(S.fonts[id]||'')+'Cairo,"Noto Naskh Arabic","Traditional Arabic",Tahoma,sans-serif',W={SD:480,HD:720,FullHD:1080,'2K':1440,'4K':2160};
 function stage(){const s=$('stage');s.className=S.design==='يوتيوب'?'h':'v';const sh=W[$('q').value]||1080,ow=S.design==='يوتيوب'?sh*16/9:sh,k=(s.clientWidth||300)/ow,L=$('lay');
  S.texts.forEach(t=>{let n=L.querySelector('[data-id="'+t.id+'"]');if(!n){n=document.createElement('div');n.className='tl';n.dataset.id=t.id;L.appendChild(n)}
- n.classList.toggle('sel',t.id==S.sel);n.style.left=(t.x_ratio??.5)*100+'%';n.style.top=(t.y_ratio??.5)*100+'%';n.style.color=t.text_hex;n.style.fontSize=Math.max(8,t.font_size*k)+'px';n.style.webkitTextStroke=(t.outline_size||0)*k+'px '+t.outline_hex;{const g=(t.glow_size||0)*k,c=t.glow_hex||'#FFFFFF';n.style.textShadow=g>0?`0 0 ${g}px ${c}, 0 0 ${g}px ${c}`:'none'}n.style.fontFamily=ffam(t.id);if(+t.id)n.textContent=t.text||''});
+ n.classList.toggle('sel',t.id==S.sel);n.style.left=(t.x_ratio??.5)*100+'%';n.style.top=(t.y_ratio??.5)*100+'%';n.style.color=t.text_hex;n.style.fontSize=Math.max(8,t.font_size*k)+'px';n.style.webkitTextStroke=(t.outline_size||0)*k+'px '+t.outline_hex;{const g=(t.glow_size||0)*k,c=t.glow_hex||'#FFFFFF';n.style.textShadow=g>0?`0 0 ${g}px ${c}, 0 0 ${g}px ${c}`:'none'}n.style.fontFamily=ffam(t.id);if(+t.id)mk(n,t.text||'',t)});
  [...L.children].forEach(n=>{if(!S.texts.find(t=>t.id==n.dataset.id))n.remove()});frame()}
 new ResizeObserver(()=>{stage();tlUI()}).observe($('stageWrap'));
 /* drag text on stage */
@@ -152,7 +155,7 @@ $('lay').onpointerdown=e=>{const n=e.target.closest('.tl');if(!n)return;e.preven
 const aud=$('aud');let raf=0,prog=0,PPS=60;
 const getT=()=>S.au.available?aud.currentTime:S.t,setT=t=>{S.t=t;if(S.au.available)aud.currentTime=t};
 function frame(follow){const t=getT(),s=S.segs.find(x=>t>=x.start&&t<x.end),n=document.querySelector('#lay [data-id="0"]');
- if(n){const f=s||S.segs[0];n.textContent=f?f.text:'نص المقطع';n.style.opacity=s||!S.segs.length?1:.5}
+ if(n){const f=s||S.segs[0];mk(n,f?f.text:'نص المقطع',S.texts.find(x=>+x.id===0));n.style.opacity=s||!S.segs.length?1:.5}
  $('tm').textContent=fm(t)+' / '+fm(DUR());
  document.querySelectorAll('.blk').forEach(b=>b.classList.toggle('act',S.segs[+b.dataset.i]===s));
  if(follow){prog=performance.now();$('tw').scrollLeft=t*PPS}}
@@ -219,11 +222,13 @@ $('svS').onclick=async()=>{S.segs=S.segs.filter(s=>s.text&&s.end>s.start).sort((
 $('addT').onclick=async()=>{const t=prompt('اكتب النص الإضافي:');if(!t)return;try{const r=await api('/texts',J('POST',{text:t}));S.texts.push(r);S.sel=r.id;segUI();stage()}catch(e){toast(e.message,1)}};
 /* style */
 function styUI(){const s=$('tsel');s.innerHTML='';S.texts.forEach(t=>{const o=document.createElement('option');o.value=t.id;o.textContent=+t.id?'نص: '+(t.text||'').slice(0,18):'النص الرئيسي (القرآن)';s.appendChild(o)});s.value=S.sel;pick()}
-function pick(){S.sel=$('tsel').value||0;const t=cur();$('fs').value=t.font_size;$('fsv').textContent=t.font_size;$('os').value=t.outline_size;$('gs').value=t.glow_size??0;$('gc').value=(t.glow_hex||'#FFFFFF').toLowerCase();$('tc').value=t.text_hex;$('oc').value=t.outline_hex;$('px').value=(t.x_ratio??.5)*100;$('py').value=(t.y_ratio??.5)*100;stage()}
+function pick(){S.sel=$('tsel').value||0;const t=cur();$('fs').value=t.font_size;$('fsv').textContent=t.font_size;$('os').value=t.outline_size;$('gs').value=t.glow_size??0;$('gc').value=(t.glow_hex||'#FFFFFF').toLowerCase();$('tc').value=t.text_hex;$('oc').value=t.outline_hex;$('thc').value=(t.tashkeel_hex||t.text_hex||'#FFFFFF').toLowerCase();$('px').value=(t.x_ratio??.5)*100;$('py').value=(t.y_ratio??.5)*100;stage()}
 $('tsel').onchange=pick;let sv=0;
-function chg(){const t=cur();t.font_size=+$('fs').value;t.outline_size=+$('os').value;t.glow_size=+$('gs').value;t.glow_hex=$('gc').value.toUpperCase();t.text_hex=$('tc').value.toUpperCase();t.outline_hex=$('oc').value.toUpperCase();t.x_ratio=$('px').value/100;t.y_ratio=$('py').value/100;$('fsv').textContent=t.font_size;stage();
- clearTimeout(sv);sv=setTimeout(async()=>{try{await api('/texts/'+t.id+'/settings',J('PUT',{font_size:t.font_size,outline_size:t.outline_size,text_hex:t.text_hex,outline_hex:t.outline_hex,glow_size:t.glow_size||0,glow_hex:t.glow_hex||'#FFFFFF'}));await api('/texts/'+t.id+'/position',J('PUT',{x_ratio:t.x_ratio,y_ratio:t.y_ratio}))}catch(e){toast(e.message,1)}},500)}
+function chg(){const t=cur();t.font_size=+$('fs').value;t.outline_size=+$('os').value;t.glow_size=+$('gs').value;t.glow_hex=$('gc').value.toUpperCase();t.text_hex=$('tc').value.toUpperCase();t.outline_hex=$('oc').value.toUpperCase();if(!t.tashkeel_hex)$('thc').value=$('tc').value;t.x_ratio=$('px').value/100;t.y_ratio=$('py').value/100;$('fsv').textContent=t.font_size;stage();
+ clearTimeout(sv);sv=setTimeout(async()=>{try{await api('/texts/'+t.id+'/settings',J('PUT',{font_size:t.font_size,outline_size:t.outline_size,text_hex:t.text_hex,outline_hex:t.outline_hex,glow_size:t.glow_size||0,glow_hex:t.glow_hex||'#FFFFFF',tashkeel_hex:t.tashkeel_hex||''}));await api('/texts/'+t.id+'/position',J('PUT',{x_ratio:t.x_ratio,y_ratio:t.y_ratio}))}catch(e){toast(e.message,1)}},500)}
 ['fs','os','gs','gc','tc','oc','px','py'].forEach(i=>$(i).oninput=chg);
+$('thc').oninput=()=>{cur().tashkeel_hex=$('thc').value.toUpperCase();chg()};
+$('thr').onclick=()=>{cur().tashkeel_hex='';$('thc').value=$('tc').value;chg()};
 /* معاينة حيّة لتوهج الفيديو كله (Bloom): نفس منطق فلتر ffmpeg عبر فلتر SVG */
 function applyBloomPreview(el, value) {
   if (!el) return;
