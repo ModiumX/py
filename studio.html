@@ -867,24 +867,35 @@ function frame() {
 /* نص بتشكيل ملوّن: الحركات داخل span بلونها، والحروف بلون النص (يُترك كما هو إن لم يُحدَّد لون تشكيل) */
 const MARKS_RE = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+/g;
 /* رسم النص في المعاينة يتم عبر نفس دالة رسم الفيديو النهائي (renderTextBitmap) فتتطابق النتيجتان تمامًا */
-const textTok = {};
+const textJob = {};
 function paintText(node, txt, item) {
   const id = Number(item && item.id);
   node.textContent = txt;                       // يبقى لتحديد حجم صندوق التحديد والسحب فقط
   node.style.color = 'transparent'; node.style.webkitTextStroke = '0'; node.style.textShadow = 'none';
-  const tok = textTok[id] = (textTok[id] || 0) + 1;
-  const old = node.querySelector('canvas.tcv'); if (old) old.remove();
-  if (!txt || !String(txt).trim() || !item) return;
+  const job = textJob[id] || (textJob[id] = { busy: false, args: null });
+  if (!txt || !String(txt).trim() || !item) { job.args = null; const o = node.querySelector('canvas.tcv'); if (o) o.remove(); return; }
+  job.args = { node, txt: String(txt), item: { ...item } };   // نسخة ثابتة من الإعدادات وقت الطلب
+  if (job.busy) return;                          // رسم جارٍ: سيُعاد بآخر إعدادات فقط (دمج الطلبات أثناء سحب منتقي اللون)
+  job.busy = true;
+  const run = async () => {
+    const a = job.args; job.args = null;
+    if (a) { try { await drawTextLayer(a); } catch (e) { console.warn(e); } }
+    if (job.args) requestAnimationFrame(run); else job.busy = false;
+  };
+  requestAnimationFrame(run);
+}
+async function drawTextLayer({ node, txt, item }) {
   const [W, H] = outDims(), sw = stage.clientWidth || 800, sh = stage.clientHeight || 450;
   const dpr = Math.min(2, window.devicePixelRatio || 1), k = sw * dpr / W;
-  renderTextBitmap(String(txt), item, W, H, k).then(r => {
-    if (!r || tok !== textTok[id] || !node.isConnected) return;
-    const cv = r.canvas; cv.className = 'tcv';
-    const nw = node.offsetWidth, nh = node.offsetHeight;
-    const cxS = (item.x_ratio ?? 0.5) * sw, cyS = (item.y_ratio ?? 0.5) * sh;
-    cv.style.cssText = `position:absolute;pointer-events:none;left:${r.x / dpr - (cxS - nw / 2) - 1}px;top:${r.y / dpr - (cyS - nh / 2) - 1}px;width:${cv.width / dpr}px;height:${cv.height / dpr}px`;
-    node.appendChild(cv);
-  });
+  const r = await renderTextBitmap(txt, item, W, H, k);
+  const old = node.querySelector('canvas.tcv');
+  if (!node.isConnected) return;
+  if (!r) { if (old) old.remove(); return; }
+  const cv = r.canvas; cv.className = 'tcv';
+  const nw = node.offsetWidth, nh = node.offsetHeight;
+  const cxS = (item.x_ratio ?? 0.5) * sw, cyS = (item.y_ratio ?? 0.5) * sh;
+  cv.style.cssText = `position:absolute;pointer-events:none;left:${r.x / dpr - (cxS - nw / 2) - 1}px;top:${r.y / dpr - (cyS - nh / 2) - 1}px;width:${cv.width / dpr}px;height:${cv.height / dpr}px`;
+  node.appendChild(cv); if (old) old.remove();   // نستبدل بعد جاهزية الجديد فلا يحدث وميض
 }
 function updateMainText(ai) {
   const node = layerNodes[0]; if (!node) return;
@@ -895,7 +906,7 @@ function updateMainText(ai) {
   else txt = '';
   paintText(node, txt, textById(0)); node.classList.toggle('ghost', ghost);
   node.style.display = txt ? '' : 'none';
-  if (txt && !ghost && ai >= 0) playTextFx(node);
+  if (txt && !ghost && ai >= 0 && !S.noFx) playTextFx(node);
 }
 
 /* ====================== رسم المسرح ====================== */
@@ -918,7 +929,7 @@ function renderStage() {
     node.style.fontFamily = fontFamily(id);
     if (id !== 0) paintText(node, item.text || 'نص', item);
   });
-  S.activeKey = null; frame();
+  S.activeKey = null; S.noFx = true; frame(); S.noFx = false;   // تغيير التنسيق لا يعيد تشغيل تأثير الظهور
 }
 new ResizeObserver(() => renderStage()).observe(stage);
 
@@ -1555,7 +1566,7 @@ async function renderTextBitmap(text, item, W, H, k) {
   const textHex = item.text_hex || '#FFFFFF', outHex = item.outline_hex || '#000000', glowHex = item.glow_hex || '#FFFFFF';
   const th = item.tashkeel_hex && item.tashkeel_hex.toLowerCase() !== textHex.toLowerCase() ? item.tashkeel_hex : '';
   const fontStr = `700 ${size}px ${fontFamily(Number(item.id))}`;
-  try { await document.fonts.load(fontStr, text); } catch (_) {}
+  try { if (!document.fonts.check(fontStr, text)) await document.fonts.load(fontStr, text); } catch (_) {}
   const Wk = W * k, Hk = H * k;
   const mctx = document.createElement('canvas').getContext('2d');
   mctx.font = fontStr; mctx.direction = 'rtl'; mctx.textAlign = 'center';
