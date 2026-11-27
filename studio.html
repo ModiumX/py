@@ -1597,40 +1597,58 @@ async function renderTextBitmap(text, item, W, H, k) {
   }
   if (o > 0) { ctx.lineWidth = o * 2; ctx.strokeStyle = outHex; each((ln, x, y) => ctx.strokeText(ln, x, y)); }
   if (th) {
-    /* الحركات = النص الكامل ناقص الحروف وحدها. الحروف تُرسم بنفس تشكيل الخط وتُطابَق مع النص الكامل بالبكسل:
-       نجرّب (حذف كل الحركات ← إبقاء بعضها) مع (محاذاة يمين/وسط/يسار) ونختار أفضل تطابق، فلا ينزاح شيء ولا تتلوّن الحروف. */
+    /* الحركات = النص الكامل ناقص الحروف وحدها. المطابقة تتم لكل كلمة على حدة (لا لكل السطر)،
+       فأي فرق صغير في تشكيل الخط لا يتراكم على باقي الكلمات ولا يتأثر بحجم النص. */
     const KEEPS = ['', '\u0651\u0670', '\u0651\u0670\u064E\u064F\u0650'];
-    const mkBase = (ln, keep) => ln.replace(MARKS_RE, m => keep ? [...m].filter(c => keep.includes(c)).join('') : '');
-    const drawAt = (c, str, mode, w, y) => {
-      c.textAlign = mode;
-      const x = mode === 'right' ? cx - ox + w / 2 : mode === 'left' ? cx - ox - w / 2 : cx - ox;
-      c.fillText(str, x, y);
+    const mkBase = (s, keep) => s.replace(MARKS_RE, m => keep ? [...m].filter(c => keep.includes(c)).join('') : '');
+    const tw = size * 2.6;
+    const wordAlpha = (str, mode, w, pad) => {   // قناع كلمة واحدة في لوحة صغيرة
+      const c = document.createElement('canvas'); c.width = Math.ceil(w + pad * 2); c.height = Math.ceil(tw);
+      const x = c.getContext('2d'); x.font = fontStr; x.direction = 'rtl'; x.fillStyle = '#fff'; x.textAlign = mode; x.textBaseline = 'alphabetic';
+      x.fillText(str, mode === 'right' ? pad + w : mode === 'left' ? pad : pad + w / 2, tw * 0.62);
+      return x.getImageData(0, 0, c.width, c.height).data;
     };
-    const alphaOf = (str, mode, w, y) => { const [c2, x2] = mk(); x2.fillStyle = '#fff'; drawAt(x2, str, mode, w, y); return x2.getImageData(0, 0, cw, ch).data; };
-    const pick = (ln, y) => {
-      const w = mctx.measureText(ln).width, F = alphaOf(ln, 'center', w, y);
-      let best = { s: -1, bs: ln, mode: 'center' };
-      for (const keep of KEEPS) {
-        const bs = mkBase(ln, keep);
+    const pickWord = (wd, w) => {
+      const pad = Math.ceil(size * 0.6), F = wordAlpha(wd, 'center', w, pad);
+      let nF = 0; for (let p = 3; p < F.length; p += 4) if (F[p] > 128) nF++;
+      let best = { s: -1, bs: wd, mode: 'center' };
+      for (const keep of KEEPS) {   // نجرّب حذف كل الحركات أولًا؛ ولا ننتقل لنسخة بحركات أكثر إلا إن لم تتطابق
+        const bs = mkBase(wd, keep); let cand = { s: -1, bs, mode: 'center', ok: false };
         for (const mode of ['right', 'left', 'center']) {
-          const B = alphaOf(bs, mode, w, y); let inter = 0, tot = 0;
-          for (let p = 3; p < B.length; p += 4) if (B[p] > 128) { tot++; if (F[p] > 128) inter++; }
-          const s = tot ? inter / tot : 1;
-          if (s >= 0.95) return { bs, mode, w };
-          if (s > best.s) best = { s, bs, mode };
+          const B = wordAlpha(bs, mode, w, pad); let inter = 0, nB = 0;
+          for (let p = 3; p < B.length; p += 4) if (B[p] > 128) { nB++; if (F[p] > 128) inter++; }
+          const prec = nB ? inter / nB : 1, rec = nF ? inter / nF : 1;
+          const s = (nF + nB) ? 2 * inter / (nF + nB) : 1;
+          if (s > cand.s) cand = { s, bs, mode, ok: prec >= 0.93 && rec >= 0.6 };   // الحروف داخل النص الكامل وتغطي معظمه
         }
+        if (cand.ok) return cand;
+        if (cand.s > best.s) best = cand;
       }
-      return { bs: best.s >= 0.7 ? best.bs : ln, mode: best.s >= 0.7 ? best.mode : 'center', w };
+      return best.s >= 0.6 ? best : { bs: wd, mode: 'center' };
     };
-    const picks = lines.map((ln, i) => ln ? pick(ln, base[i] - oy) : null);
+    // لكل كلمة: موضعها في السطر الكامل + أفضل نص حروف ومحاذاة
+    const items = [];
+    lines.forEach((ln, i) => {
+      if (!ln) return;
+      const lineW = mctx.measureText(ln).width, rightEdge = cx - ox + lineW / 2, ws = ln.split(' '), y = base[i] - oy;
+      ws.forEach((wd, k) => {
+        if (!wd) return;
+        const off = k ? mctx.measureText(ws.slice(0, k).join(' ') + ' ').width : 0;
+        const w = mctx.measureText(wd).width, right = rightEdge - off, pk = pickWord(wd, w);
+        items.push({ bs: pk.bs, mode: pk.mode, left: right - w, right, y });
+      });
+    });
+    const drawWords = c => items.forEach(it => {
+      c.textAlign = it.mode;
+      c.fillText(it.bs, it.mode === 'right' ? it.right : it.mode === 'left' ? it.left : (it.left + it.right) / 2, it.y);
+    });
     const [mc, mx] = mk(); mx.fillStyle = '#fff';
     each((ln, x, y) => mx.fillText(ln, x, y));
     mx.globalCompositeOperation = 'destination-out';
-    for (let n = 0; n < 3; n++) lines.forEach((ln, i) => { const p = picks[i]; if (p) drawAt(mx, p.bs, p.mode, p.w, base[i] - oy); });   // 3 مرات: يمنع هالة التلوين على حواف الحروف
+    for (let n = 0; n < 3; n++) drawWords(mx);   // 3 مرات: يمنع هالة التلوين على حواف الحروف
     mx.globalCompositeOperation = 'source-in'; mx.fillStyle = th; mx.fillRect(0, 0, cw, ch);
     ctx.drawImage(mc, 0, 0);
-    ctx.fillStyle = textHex; lines.forEach((ln, i) => { const p = picks[i]; if (p) drawAt(ctx, p.bs, p.mode, p.w, base[i] - oy); });
-    ctx.textAlign = 'center';
+    ctx.fillStyle = textHex; drawWords(ctx); ctx.textAlign = 'center';
   } else { ctx.fillStyle = textHex; each((ln, x, y) => ctx.fillText(ln, x, y)); }
   return { canvas: cv, x: ox, y: oy };
 }
