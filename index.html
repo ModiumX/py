@@ -803,17 +803,17 @@
             const compGlowColor = document.getElementById('comp-glow-color');
             const compTashkeelColor = document.getElementById('comp-tashkeel-color');
             const compTashkeelReset = document.getElementById('comp-tashkeel-reset');
-            const MARKS_SPLIT = /([\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+)/;
-            // التشكيل الملوّن: الحركات داخل span بلونها والحروف بلون النص
+            const MARKS_RE = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+/g;
+            // التشكيل الملوّن: النص كاملًا بلون التشكيل، وفوقه طبقة بالحروف فقط بلون النص
             function setMarkedText(node, txt, item) {
-                const th = item && item.tashkeel_hex;
-                if (!th || String(th).toLowerCase() === String(item.text_hex || '').toLowerCase()) { node.textContent = txt; return; }
-                node.textContent = '';
-                String(txt).split(MARKS_SPLIT).forEach((part, i) => {
-                    if (!part) return;
-                    if (i % 2) { const sp = document.createElement('span'); sp.style.color = th; sp.textContent = part; node.appendChild(sp); }
-                    else node.appendChild(document.createTextNode(part));
-                });
+                const th = item && item.tashkeel_hex, tc = (item && item.text_hex) || '#FFFFFF';
+                node.textContent = txt;
+                if (!th || String(th).toLowerCase() === String(tc).toLowerCase()) { node.style.color = tc; return; }
+                node.style.color = th;
+                const base = document.createElement('span');
+                base.style.cssText = "position:absolute;left:0;top:0;right:0;bottom:0;padding:inherit;pointer-events:none;text-shadow:none;color:" + tc;
+                base.textContent = String(txt).replace(MARKS_RE, '');
+                node.appendChild(base);
             }
             const compX = document.getElementById('comp-x');
             const compY = document.getElementById('comp-y');
@@ -1449,7 +1449,6 @@ function fmtUpload(p) {
                     setMarkedText(layer, value, item);
                     layer.style.left = `${(item.x_ratio ?? 0.5) * 100}%`;
                     layer.style.top = `${(item.y_ratio ?? 0.5) * 100}%`;
-                    layer.style.color = item.text_hex || '#FFFFFF';
                     layer.style.fontSize = `${Math.max(8, (item.font_size || 40) * scale)}px`;
                     layer.style.webkitTextStroke = `${Math.max(0, (item.outline_size || 0) * scale)}px ${item.outline_hex || '#000000'}`;
                     const glowPx = Math.max(0, (item.glow_size || 0) * scale);

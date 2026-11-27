@@ -138,8 +138,8 @@ async function load(){const d=await api('/studio/data');S.segs=(d.segments||[]).
 function bgUI(){const b=$('bg');b.innerHTML='';const m=S.media[0];if(!m)return;const e=document.createElement(m.kind==='video'?'video':'img');e.src='/preview/media/'+m.index+'?v='+Date.now();
  if(m.kind==='video'){e.muted=true;e.loop=true;e.autoplay=true;e.playsInline=true;e.play&&e.play().catch(()=>{})}b.appendChild(e)}
 async function loadFonts(){for(const t of S.texts){try{const f=new FontFace('F'+t.id,'url(/preview/font/'+t.id+'?v='+Date.now()+')');await f.load();document.fonts.add(f);S.fonts[t.id]='"F'+t.id+'", '}catch(_){delete S.fonts[t.id]}}stage()}
-const MK=/([\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+)/;
-function mk(n,txt,t){const th=t&&t.tashkeel_hex;if(!th||th.toLowerCase()===String(t.text_hex||'').toLowerCase()){n.textContent=txt;return}n.textContent='';String(txt).split(MK).forEach((p,i)=>{if(!p)return;if(i%2){const s=document.createElement('span');s.style.color=th;s.textContent=p;n.appendChild(s)}else n.appendChild(document.createTextNode(p))})}
+const MK=/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+/g;
+function mk(n,txt,t){const th=t&&t.tashkeel_hex,tc=(t&&t.text_hex)||'#FFFFFF';n.textContent=txt;if(!th||th.toLowerCase()===String(tc).toLowerCase()){n.style.color=tc;return}n.style.color=th;const b=document.createElement('span');b.style.cssText="position:absolute;left:0;top:0;right:0;bottom:0;padding:inherit;pointer-events:none;text-shadow:none;color:"+tc;b.textContent=String(txt).replace(MK,'');n.appendChild(b)}
 const ffam=id=>(S.fonts[id]||'')+'Cairo,"Noto Naskh Arabic","Traditional Arabic",Tahoma,sans-serif',W={SD:480,HD:720,FullHD:1080,'2K':1440,'4K':2160};
 function stage(){const s=$('stage');s.className=S.design==='يوتيوب'?'h':'v';const sh=W[$('q').value]||1080,ow=S.design==='يوتيوب'?sh*16/9:sh,k=(s.clientWidth||300)/ow,L=$('lay');
  S.texts.forEach(t=>{let n=L.querySelector('[data-id="'+t.id+'"]');if(!n){n=document.createElement('div');n.className='tl';n.dataset.id=t.id;L.appendChild(n)}

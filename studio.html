@@ -865,16 +865,17 @@ function frame() {
   if (S.playing) { const sc = $('tlScroll'), x = t * S.pps; if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = Math.max(0, x - 60); }
 }
 /* نص بتشكيل ملوّن: الحركات داخل span بلونها، والحروف بلون النص (يُترك كما هو إن لم يُحدَّد لون تشكيل) */
-const MARKS_SPLIT = /([\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+)/;
+const MARKS_RE = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+/g;
 function setMarkedText(node, txt, item) {
-  const th = item && item.tashkeel_hex;
-  if (!th || String(th).toLowerCase() === String(item.text_hex || '').toLowerCase()) { node.textContent = txt; return; }
-  node.textContent = '';
-  String(txt).split(MARKS_SPLIT).forEach((part, i) => {
-    if (!part) return;
-    if (i % 2) { const sp = document.createElement('span'); sp.style.color = th; sp.textContent = part; node.appendChild(sp); }
-    else node.appendChild(document.createTextNode(part));
-  });
+  /* المتصفح يدمج الحركة مع حرفها فلا يمكن تلوينها بـ span؛ لذا: النص كاملًا بلون التشكيل، وفوقه طبقة بالحروف فقط بلون النص (مثل الرسم النهائي) */
+  const th = item && item.tashkeel_hex, tc = (item && item.text_hex) || '#fff';
+  node.textContent = txt;
+  if (!th || String(th).toLowerCase() === String(tc).toLowerCase()) { node.style.color = tc; return; }
+  node.style.color = th;
+  const base = document.createElement('span');
+  base.style.cssText = 'position:absolute;left:0;top:0;right:0;bottom:0;padding:inherit;pointer-events:none;text-shadow:none;color:' + tc;
+  base.textContent = String(txt).replace(MARKS_RE, '');
+  node.appendChild(base);
 }
 function updateMainText(ai) {
   const node = layerNodes[0]; if (!node) return;
