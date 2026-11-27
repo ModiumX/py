@@ -1013,7 +1013,10 @@ def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[
         nonlocal cur
         count["lab"] += 1
         nxt = f"[o{count['lab']}]"
-        parts.append(f"{cur}{stream}overlay={opts}{nxt}")
+        # عند تفعيل Bloom نركّب الطبقات بصيغة RGB (gbrp) بدل yuv420p: التركيب بـ 4:2:0 يُضعف ألوان
+        # النص الرفيع المشبع (كالأحمر) قبل العتبة فيقل توهجه عن المعاينة.
+        _fmt = ":format=gbrp" if int(c.get("bloom", 0) or 0) > 0 else ""
+        parts.append(f"{cur}{stream}overlay={opts}{_fmt}{nxt}")
         cur = nxt
 
     # ---- الخلفية ----
