@@ -417,6 +417,8 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
       <div class="grid2 keep-m">
         <div><label class="lbl">لون التوهج</label><input type="color" id="gc" value="#ffffff"></div>
       </div>
+      <div class="fmt-head"><label class="lbl">✨ توهج الفيديو كله (Bloom) — الخلفية والنصوص</label><strong id="bloomV">0</strong></div>
+      <input type="range" id="bloom" min="0" max="100" value="0">
       <div class="fmt-head"><label class="lbl">أفقي (يمين ⟷ يسار)</label><strong id="xV">50%</strong></div>
       <input type="range" id="px" min="0" max="100" value="50">
       <div class="fmt-head"><label class="lbl">رأسي (أعلى ⟷ أسفل)</label><strong id="yV">90%</strong></div>
@@ -559,8 +561,6 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
             <option value="zoom_out">تبعيد تدريجي</option><option value="pan_left">تحريك لليسار</option><option value="pan_right">تحريك لليمين</option>
           </select>
           <label class="chk"><input type="checkbox" id="imgFade"> مزج تدريجي بين الصور (يعمل مع الصور فقط)</label>
-          <div class="fmt-head"><label class="lbl">✨ توهج الفيديو كله (Bloom)</label><strong id="bloomV">0</strong></div>
-          <input type="range" id="bloom" min="0" max="100" value="0" oninput="document.getElementById('bloomV').textContent=this.value">
           <p class="hint" style="margin-bottom:0">تظهر في المعاينة وتُطبَّق عند التوليد. تخص الصور فقط.</p>
         </div>
       </div>
@@ -1166,7 +1166,29 @@ async function saveTextPos(id) {
 function styleInput(el, field, parse) {
   el.addEventListener('input', () => { const t = textById(S.selText); if (!t) return; t[field] = parse(el.value); syncStyleControls(); renderStage(); debounced('set' + t.id, () => saveTextSettings(t.id)); });
 }
-styleInput($('fs'), 'font_size', Number); styleInput($('tc'), 'text_hex', v => v.toUpperCase()); styleInput($('oc'), 'outline_hex', v => v.toUpperCase()); styleInput($('os'), 'outline_size', Number); styleInput($('gs'), 'glow_size', Number); styleInput($('gc'), 'glow_hex', v => v.toUpperCase());
+styleInput($('fs'), 'font_size', Number); styleInput($('tc'), 'text_hex', v => v.toUpperCase()); styleInput($('oc'), 'outline_hex', v => v.toUpperCase()); styleInput($('os'), 'outline_size', Number);
+/* معاينة حيّة لتوهج الفيديو كله (Bloom): نفس منطق فلتر ffmpeg عبر فلتر SVG */
+function applyBloomPreview(el, value) {
+  if (!el) return;
+  const v = Math.max(0, Math.min(100, Number(value) || 0));
+  if (!document.getElementById('bloomFx')) {
+    document.body.insertAdjacentHTML('beforeend', '<svg id="bloomSvg" width="0" height="0" style="position:absolute;width:0;height:0;pointer-events:none" aria-hidden="true"><defs><filter id="bloomFx" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceGraphic" result="th"><feFuncR type="linear" slope="3.03" intercept="-1.515"/><feFuncG type="linear" slope="3.03" intercept="-1.515"/><feFuncB type="linear" slope="3.03" intercept="-1.515"/></feComponentTransfer><feGaussianBlur in="th" stdDeviation="3" result="bt"/><feGaussianBlur in="th" stdDeviation="10" result="bw"/><feComposite in="bt" in2="bw" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="sum"/><feBlend in="SourceGraphic" in2="sum" mode="screen"/></filter></defs></svg>');
+  }
+  el.dataset.bloom = v;
+  if (!applyBloomPreview._ro && window.ResizeObserver) {
+    applyBloomPreview._ro = new ResizeObserver(es => es.forEach(e => applyBloomPreview(e.target, e.target.dataset.bloom)));
+  }
+  if (applyBloomPreview._ro) applyBloomPreview._ro.observe(el);
+  if (v <= 0) { el.style.filter = ''; return; }
+  const s = v / 100, W = el.clientWidth || 640, f = document.getElementById('bloomFx').children;
+  const gain = (1 + 3.2 * s) * Math.min(1, 0.35 + 0.65 * s);
+  f[1].setAttribute('stdDeviation', W * (0.003 + 0.008 * s));
+  f[2].setAttribute('stdDeviation', W * (0.010 + 0.040 * s));
+  f[3].setAttribute('k2', gain); f[3].setAttribute('k3', gain);
+  el.style.filter = 'url(#bloomFx)';
+}
+
+$('bloom').addEventListener('input', () => { $('bloomV').textContent = $('bloom').value; applyBloomPreview(stage, $('bloom').value); }); styleInput($('gs'), 'glow_size', Number); styleInput($('gc'), 'glow_hex', v => v.toUpperCase());
 ['px', 'py'].forEach(id => $(id).addEventListener('input', () => {
   const t = textById(S.selText); if (!t) return;
   t.x_ratio = Number($('px').value) / 100; t.y_ratio = Number($('py').value) / 100;

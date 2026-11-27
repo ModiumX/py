@@ -100,6 +100,7 @@ a{color:var(--a)}video.out{width:100%;border-radius:12px;margin-top:10px;max-hei
 <label class="l">سمك الحواف</label><input type="range" id="os" min="0" max="20">
 <label class="l">قوة التوهج (Glow)</label><input type="range" id="gs" min="0" max="60">
 <div class="row"><div><label class="l">لون التوهج</label><input type="color" id="gc"></div></div>
+<label class="l">✨ توهج الفيديو كله (Bloom) <b id="blv">0</b></label><input type="range" id="bl" min="0" max="100" value="0">
 <div class="row"><div><label class="l">لون النص</label><input type="color" id="tc"></div><div><label class="l">لون الحواف</label><input type="color" id="oc"></div></div>
 <label class="l">الخط</label><div class="row"><button class="btn" id="fa">🔤 خط لكل النصوص</button><button class="btn" id="fo">🔡 خط لهذا النص</button></div><input type="file" id="ff" accept=".ttf,.otf" hidden>
 <div class="hint" style="color:var(--m);font-size:12px;margin-top:6px">💡 تقدر تسحب النص بإصبعك داخل المعاينة لتغيير مكانه.</div>
@@ -111,7 +112,6 @@ a{color:var(--a)}video.out{width:100%;border-radius:12px;margin-top:10px;max-hei
 <label class="l">الجودة</label><select id="q"><option>SD</option><option>HD</option><option selected>FullHD</option><option>2K</option><option>4K</option></select>
 <label class="l">ظهور النص</label><select id="te"><option value="none">بدون</option><option value="fade">تدريجي</option><option value="slide_up">من أسفل</option><option value="slide_down">من أعلى</option></select>
 <label class="l">حركة الصور</label><select id="ie"><option value="none">بدون</option><option value="zoom_in">تقريب</option><option value="zoom_out">تبعيد</option><option value="pan_left">يسار</option><option value="pan_right">يمين</option></select>
-<label class="l">✨ توهج الفيديو كله (Bloom) <b id="blv">0</b></label><input type="range" id="bl" min="0" max="100" value="0" oninput="document.getElementById('blv').textContent=this.value">
 <div id="ck"></div><div class="bar" id="gb" style="display:none"><div id="gf">0%</div></div><div id="gm" style="color:var(--m);font-size:13px"></div><div id="gr"></div>
 <button class="btn g" id="gen" style="width:100%;margin-top:10px">🚀 ابدأ التصدير</button></div></div></div>
 
@@ -224,6 +224,28 @@ $('tsel').onchange=pick;let sv=0;
 function chg(){const t=cur();t.font_size=+$('fs').value;t.outline_size=+$('os').value;t.glow_size=+$('gs').value;t.glow_hex=$('gc').value.toUpperCase();t.text_hex=$('tc').value.toUpperCase();t.outline_hex=$('oc').value.toUpperCase();t.x_ratio=$('px').value/100;t.y_ratio=$('py').value/100;$('fsv').textContent=t.font_size;stage();
  clearTimeout(sv);sv=setTimeout(async()=>{try{await api('/texts/'+t.id+'/settings',J('PUT',{font_size:t.font_size,outline_size:t.outline_size,text_hex:t.text_hex,outline_hex:t.outline_hex,glow_size:t.glow_size||0,glow_hex:t.glow_hex||'#FFFFFF'}));await api('/texts/'+t.id+'/position',J('PUT',{x_ratio:t.x_ratio,y_ratio:t.y_ratio}))}catch(e){toast(e.message,1)}},500)}
 ['fs','os','gs','gc','tc','oc','px','py'].forEach(i=>$(i).oninput=chg);
+/* معاينة حيّة لتوهج الفيديو كله (Bloom): نفس منطق فلتر ffmpeg عبر فلتر SVG */
+function applyBloomPreview(el, value) {
+  if (!el) return;
+  const v = Math.max(0, Math.min(100, Number(value) || 0));
+  if (!document.getElementById('bloomFx')) {
+    document.body.insertAdjacentHTML('beforeend', '<svg id="bloomSvg" width="0" height="0" style="position:absolute;width:0;height:0;pointer-events:none" aria-hidden="true"><defs><filter id="bloomFx" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB"><feComponentTransfer in="SourceGraphic" result="th"><feFuncR type="linear" slope="3.03" intercept="-1.515"/><feFuncG type="linear" slope="3.03" intercept="-1.515"/><feFuncB type="linear" slope="3.03" intercept="-1.515"/></feComponentTransfer><feGaussianBlur in="th" stdDeviation="3" result="bt"/><feGaussianBlur in="th" stdDeviation="10" result="bw"/><feComposite in="bt" in2="bw" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="sum"/><feBlend in="SourceGraphic" in2="sum" mode="screen"/></filter></defs></svg>');
+  }
+  el.dataset.bloom = v;
+  if (!applyBloomPreview._ro && window.ResizeObserver) {
+    applyBloomPreview._ro = new ResizeObserver(es => es.forEach(e => applyBloomPreview(e.target, e.target.dataset.bloom)));
+  }
+  if (applyBloomPreview._ro) applyBloomPreview._ro.observe(el);
+  if (v <= 0) { el.style.filter = ''; return; }
+  const s = v / 100, W = el.clientWidth || 640, f = document.getElementById('bloomFx').children;
+  const gain = (1 + 3.2 * s) * Math.min(1, 0.35 + 0.65 * s);
+  f[1].setAttribute('stdDeviation', W * (0.003 + 0.008 * s));
+  f[2].setAttribute('stdDeviation', W * (0.010 + 0.040 * s));
+  f[3].setAttribute('k2', gain); f[3].setAttribute('k3', gain);
+  el.style.filter = 'url(#bloomFx)';
+}
+
+$('bl').oninput=()=>{$('blv').textContent=$('bl').value;applyBloomPreview($('stage'),$('bl').value)};
 const pf=m=>{$('ff').dataset.m=m;$('ff').click()};$('fa').onclick=()=>pf('a');$('fo').onclick=()=>pf('o');
 $('ff').onchange=async()=>{const f=$('ff').files[0];if(!f)return;const fd=new FormData();fd.append('file',f);try{toast('جاري رفع الخط...');await api($('ff').dataset.m==='a'?'/upload/font':'/texts/'+S.sel+'/font',{method:'POST',body:fd});$('ff').value='';await load();toast('تم رفع الخط ✓')}catch(e){toast(e.message,1)}};
 /* background */

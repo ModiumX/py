@@ -1063,12 +1063,18 @@ def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[
     # ---- توهج (Bloom) على الفيديو كله: خلفية + نصوص معًا ----
     bloom = int(c.get("bloom", 0) or 0)
     if bloom > 0:
-        strength = max(1, min(100, bloom)) / 100.0
-        sigma = max(2.0, w * (0.004 + 0.018 * strength))   # انتشار الضوء يتناسب مع عرض الفيديو
-        opacity = 0.25 + 0.75 * strength                    # شدة الدمج
-        # نحوّل إلى RGB حتى لا تتأثر الألوان، نبرز المناطق الفاتحة فقط، نغبّشها ثم ندمجها screen فوق الأصل
-        parts.append(f"{cur}format=gbrp,split=2[bl_a][bl_b]")
-        parts.append(f"[bl_b]curves=all='0/0 0.45/0.12 0.75/0.65 1/1',gblur=sigma={sigma:.2f}:steps=2[bl_c]")
+        s_ = max(1, min(100, bloom)) / 100.0
+        q = 4                                                   # نغبّش نسخة مصغّرة (أسرع بكثير وأنعم)
+        sig_w = w * (0.010 + 0.040 * s_) / q                    # هالة واسعة
+        sig_t = w * (0.003 + 0.008 * s_) / q                    # هالة ضيقة قريبة من الحواف
+        gain = 1 + 3.2 * s_                                     # تضخيم الإضاءة (شدة التوهج)
+        opacity = min(1.0, 0.35 + 0.65 * s_)
+        th = "curves=all='0/0 0.38/0.04 0.68/0.62 1/1'"         # نُبرز المناطق الفاتحة فقط
+        gx = f"clip(val*{gain:.2f},0,255)"
+        parts.append(f"{cur}format=gbrp,split=3[bl_a][bl_b1][bl_b2]")
+        parts.append(f"[bl_b1]scale={max(2, w // q)}:{max(2, h // q)}:flags=bilinear,{th},gblur=sigma={max(1.0, sig_t):.2f}:steps=2[bl_t]")
+        parts.append(f"[bl_b2]scale={max(2, w // q)}:{max(2, h // q)}:flags=bilinear,{th},gblur=sigma={max(1.0, sig_w):.2f}:steps=2[bl_w]")
+        parts.append(f"[bl_t][bl_w]blend=all_mode=addition,lutrgb=r='{gx}':g='{gx}':b='{gx}',scale={w}:{h}:flags=bilinear[bl_c]")
         parts.append(f"[bl_a][bl_c]blend=all_mode=screen:all_opacity={opacity:.3f},format=yuv420p[bloomed]")
         cur = "[bloomed]"
 
