@@ -805,20 +805,26 @@ def _pick_base(display_text, font, text_kwargs, full_w, size):
         return m.point(lambda v: 255 if v > 128 else 0)
 
     full = mask(display_text, "center")
+    n_full = sum(full.histogram()[255:])
     best = (-1.0, display_text, "center")
-    for keep in _BASE_KEEP_SETS:
+    for keep in _BASE_KEEP_SETS:   # حذف كل الحركات أولًا؛ لا ننتقل لنسخة بحركات أكثر إلا إن لم تتطابق
         cand = _re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]",
                        lambda m: "".join(c for c in m.group(0) if c in keep), display_text)
+        cbest = (-1.0, cand, "center", False)
         for mode in ("right", "left", "center"):
             bm = mask(cand, mode)
-            tot = sum(bm.histogram()[255:])
+            n_b = sum(bm.histogram()[255:])
             inter = sum(ImageChops.multiply(bm, full).histogram()[255:])
-            score = inter / tot if tot else 1.0
-            if score >= 0.95:
-                return cand, mode
-            if score > best[0]:
-                best = (score, cand, mode)
-    return (best[1], best[2]) if best[0] >= 0.7 else (display_text, "center")
+            prec = inter / n_b if n_b else 1.0
+            rec = inter / n_full if n_full else 1.0
+            score = 2.0 * inter / (n_full + n_b) if (n_full + n_b) else 1.0   # Dice
+            if score > cbest[0]:
+                cbest = (score, cand, mode, prec >= 0.93 and rec >= 0.6)
+        if cbest[3]:
+            return cbest[1], cbest[2]
+        if cbest[0] > best[0]:
+            best = cbest[:3]
+    return (best[1], best[2]) if best[0] >= 0.6 else (display_text, "center")
 
 
 def create_text_image(text, output_path, width, height, font_size_value, outline_size_value, text_hex, outline_hex, x_ratio, y_ratio, font_path_to_use, glow_size_value=0, glow_hex="#FFFFFF", tashkeel_hex=""):
@@ -900,12 +906,26 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
         # الحروف تُرسم من نفس نقطة البداية (الحافة اليسرى للنص الكامل) فلا تنزاح عن الحركات أبدًا،
         # وإن غيّر حذف الحركات تشكيل الخط (مثل لفظ الجلالة) نُبقي الحركات المؤثرة بلون النص بدل أن تتخلخل.
         full_w = measure(display_text)
-        base_text, mode = _pick_base(display_text, font, text_kwargs, full_w, font_size_value)
         full_mask = Image.new('L', (width, height), 0)
         base_mask = Image.new('L', (width, height), 0)
         ImageDraw.Draw(full_mask).text((x, line_y), display_text, font=font, fill=255, anchor="mm", **text_kwargs)
-        ImageDraw.Draw(base_mask).text((_anchor_xy(mode, x, full_w), line_y), base_text, font=font, fill=255,
-                                       anchor=_ANCHORS[mode], **text_kwargs)
+        bdraw = ImageDraw.Draw(base_mask)
+        words = display_text.split(' ')
+        left0 = x - full_w / 2.0
+        for k, wd in enumerate(words):   # مطابقة لكل كلمة على حدة فلا يتراكم أي فرق على باقي السطر
+            if not wd:
+                continue
+            off = measure(' '.join(words[:k]) + ' ') if k else 0.0
+            wl = measure(wd)
+            if raqm:    # RTL: الكلمة الأولى عند الحافة اليمنى
+                right = left0 + full_w - off
+                left = right - wl
+            else:       # النص المرتب بصريًا يُرسم من اليسار
+                left = left0 + off
+                right = left + wl
+            btxt, mode = _pick_base(wd, font, text_kwargs, wl, font_size_value)
+            px = {"right": right, "left": left, "center": (left + right) / 2.0}[mode]
+            bdraw.text((px, line_y), btxt, font=font, fill=255, anchor=_ANCHORS[mode], **text_kwargs)
         # تكبير قناع الحروف قليلًا حتى لا تبقى هالة على حواف الحروف
         base_wide = base_mask.point(lambda v: min(255, v * 3))
         marks_mask = ImageChops.subtract(full_mask, base_wide)
