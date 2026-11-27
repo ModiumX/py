@@ -453,6 +453,9 @@ class AppState:
         self.media_files: List[str] = []
         self.extra_texts: List[Dict[str, Any]] = []
         self.next_extra_text_id: int = 1
+        # صور النصوص المرسومة في المتصفح (الاستوديو) لتطابق المعاينة تمامًا؛ تُستخدم بدل رسم PIL عند الطلب
+        self.overlay_dir = os.path.join(self.root, "overlays")
+        self.text_overlays: Optional[Dict[str, Any]] = None
         self.pexels_api_key: str = os.getenv("PEXELS_API_KEY", "").strip()
         self.initialize_main_text()
         for d in (self.temp_dir, self.pexels_temp_dir, self.output_dir):
@@ -1246,11 +1249,34 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         shutil.rmtree(run_temp_dir, ignore_errors=True)
         return
 
+    overlays = state.text_overlays if fx.get("use_overlays") else None
+    if overlays and (overlays.get("width"), overlays.get("height")) != (width, height):
+        print(f"[النص] أبعاد صور الاستوديو {overlays.get('width')}x{overlays.get('height')} لا تطابق {width}x{height}؛ سيُستخدم الرسم من السيرفر.")
+        overlays = None
+    used_ov = 0
+
+    def _ov_copy(kind, key, dest_png):
+        """ينسخ صورة الاستوديو الجاهزة ويرجع (x, y) أو None إن لم توجد."""
+        if not overlays:
+            return None
+        table = overlays.get(kind, {})
+        ent = table.get(key) or (table.get(key.strip()) if isinstance(key, str) else None)
+        if not ent or not os.path.isfile(ent["path"]):
+            return None
+        shutil.copyfile(ent["path"], dest_png)
+        return ent["x"], ent["y"]
+
     seg_items = []
     try:
         for i, segment in enumerate(data):
             png = os.path.join(run_temp_dir, f"main_text_{i}.png")
             main_font_to_use = main_text_settings['font_path_specific'] or run_font_path
+            ov_pos = _ov_copy("main", str(segment.get("text", "")), png)
+            if ov_pos:
+                used_ov += 1
+                seg_items.append({"start": min(segment['start'], audio_duration), "end": min(segment['end'], audio_duration),
+                                  "png": png, "x": ov_pos[0], "y": ov_pos[1]})
+                continue
             await asyncio.to_thread(create_text_image, segment["text"], png, width, height, main_text_settings['font_size'], main_text_settings['outline_size'], main_text_settings['text_hex'], main_text_settings['outline_hex'], main_text_settings['x_ratio'], main_text_settings['y_ratio'], main_font_to_use, main_text_settings.get('glow_size', 0), main_text_settings.get('glow_hex', '#FFFFFF'), main_text_settings.get('tashkeel_hex', ''))
             pos = await asyncio.to_thread(crop_text_png, png)
             if pos:
@@ -1264,10 +1290,17 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
             if not item['is_main']:
                 png = os.path.join(run_temp_dir, f"extra_text_{item['id']}.png")
                 font_to_use = item['font_path_specific'] or run_font_path
+                ov_pos = _ov_copy("extra", str(item['id']), png)
+                if ov_pos:
+                    used_ov += 1
+                    extra_items.append({"png": png, "x": ov_pos[0], "y": ov_pos[1]})
+                    continue
                 await asyncio.to_thread(create_text_image, item['text'], png, width, height, item['font_size'], item['outline_size'], item['text_hex'], item['outline_hex'], item['x_ratio'], item['y_ratio'], font_to_use, item.get('glow_size', 0), item.get('glow_hex', '#FFFFFF'), item.get('tashkeel_hex', ''))
                 pos = await asyncio.to_thread(crop_text_png, png)
                 if pos:
                     extra_items.append({"png": png, "x": pos[0], "y": pos[1]})
+        if overlays:
+            print(f"[النص] استُخدمت {used_ov} صورة نص من الاستوديو (مطابقة للمعاينة).")
     except Exception as e:
         state.generation_status = {"status": "failed", "message": f"Error creating text image: {e}", "filename": output_filename}
         shutil.rmtree(run_temp_dir, ignore_errors=True)
@@ -2231,6 +2264,49 @@ async def update_text_content(*, state: AppState = Depends(get_state), text_id: 
     return item
 
 
+@app.post("/studio/text_overlays", tags=["4. Generate Video"])
+async def upload_text_overlays(*, state: AppState = Depends(get_state), meta: str = Form(...), files: List[UploadFile] = File(default=[])):
+    """يستقبل صور النصوص (PNG مقصوصة) التي رسمها الاستوديو في المتصفح تمامًا كما تظهر في المعاينة."""
+    if state.generation_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="لا يمكن تحديث صور النصوص أثناء التوليد.")
+    try:
+        info = json.loads(meta)
+        width, height = int(info["width"]), int(info["height"])
+        items = info["items"]
+        assert 64 <= width <= 8192 and 64 <= height <= 8192 and isinstance(items, list) and len(items) <= 3000
+    except Exception:
+        raise HTTPException(status_code=400, detail="بيانات صور النصوص غير صالحة.")
+    by_name = {f.filename: f for f in files}
+    shutil.rmtree(state.overlay_dir, ignore_errors=True)
+    os.makedirs(state.overlay_dir, exist_ok=True)
+    table: Dict[str, Any] = {"width": width, "height": height, "main": {}, "extra": {}}
+    for n, it in enumerate(items):
+        try:
+            kind, key, x, y, fname = it["kind"], str(it["key"]), int(it["x"]), int(it["y"]), it["file"]
+            if kind not in ("main", "extra") or x < 0 or y < 0 or x >= width or y >= height:
+                continue
+            up = by_name.get(fname + ".png") or by_name.get(fname)
+            if up is None:
+                continue
+            data_bytes = await up.read()
+            if not data_bytes or len(data_bytes) > 25 * 1024 * 1024:
+                continue
+            path = os.path.join(state.overlay_dir, f"ov_{n}.png")
+            with open(path, "wb") as fh:
+                fh.write(data_bytes)
+            with Image.open(path) as im:   # تحقق أنها صورة صالحة وضمن حدود الإطار
+                im.verify()
+            with Image.open(path) as im:
+                if x + im.width > width or y + im.height > height:
+                    os.remove(path)
+                    continue
+            table[kind][key] = {"path": path, "x": x, "y": y}
+        except Exception:
+            continue
+    state.text_overlays = table
+    return {"ok": True, "main": len(table["main"]), "extra": len(table["extra"])}
+
+
 @app.post("/generate", tags=["4. Generate Video"])
 async def generate_video_endpoint(*, request: Request, state: AppState = Depends(get_state), 
     background_tasks: BackgroundTasks,
@@ -2246,6 +2322,7 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
     image_effect: Literal["none", "zoom_in", "zoom_out", "pan_left", "pan_right"] = Form("none", description="حركة الصور (Ken Burns)"),
     image_fade: bool = Form(False, description="ظهور/اختفاء تدريجي للصور"),
     bloom: int = Form(0, ge=0, le=100, description="شدة التوهج (Bloom) على الفيديو كله (0 = بدون)"),
+    use_overlays: bool = Form(False, description="استخدام صور النصوص المرسومة في الاستوديو (مطابقة للمعاينة)"),
 ):
     """
     بدء عملية توليد الفيديو في الخلفية.
@@ -2276,7 +2353,7 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
 
     state.generation_status = {"status": "processing", "message": "Task accepted, preparing to generate...", "filename": output_filename}
     background_tasks.add_task(do_generate_video, state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration,
-                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade, "bloom": bloom}, vip, charge)
+                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade, "bloom": bloom, "use_overlays": use_overlays}, vip, charge)
     
     return JSONResponse(
         status_code=202, 

@@ -100,7 +100,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:14px;padding:12p
 #bg img,#bg video{width:100%;height:100%;display:block;object-fit:cover}
 #bg.fit img,#bg.fit video{object-fit:contain}
 #layers{position:absolute;inset:0;z-index:2}
-.tl{position:absolute;transform:translate(-50%,-50%);max-width:94%;text-align:center;white-space:pre-wrap;direction:rtl;line-height:1.28;font-weight:700;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none;padding:2px 6px;border:1px dashed transparent;border-radius:4px;paint-order:stroke fill}
+.tl{position:absolute;transform:translate(-50%,-50%);width:max-content;box-sizing:border-box;max-width:94%;text-align:center;white-space:pre-wrap;direction:rtl;line-height:1.28;font-weight:700;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none;padding:2px 6px;border:1px dashed transparent;border-radius:4px;paint-order:stroke fill}
 .tl.sel{border-color:#35a4ff;background:#1e90ff18}
 .tl.ghost{opacity:.35}
 #empty{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;color:#7d8499;text-align:center;padding:20px;pointer-events:none}
@@ -866,16 +866,25 @@ function frame() {
 }
 /* نص بتشكيل ملوّن: الحركات داخل span بلونها، والحروف بلون النص (يُترك كما هو إن لم يُحدَّد لون تشكيل) */
 const MARKS_RE = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+/g;
-function setMarkedText(node, txt, item) {
-  /* المتصفح يدمج الحركة مع حرفها فلا يمكن تلوينها بـ span؛ لذا: النص كاملًا بلون التشكيل، وفوقه طبقة بالحروف فقط بلون النص (مثل الرسم النهائي) */
-  const th = item && item.tashkeel_hex, tc = (item && item.text_hex) || '#fff';
-  node.textContent = txt;
-  if (!th || String(th).toLowerCase() === String(tc).toLowerCase()) { node.style.color = tc; return; }
-  node.style.color = th;
-  const base = document.createElement('span');
-  base.style.cssText = 'position:absolute;left:0;top:0;right:0;bottom:0;padding:inherit;pointer-events:none;text-shadow:none;color:' + tc;
-  base.textContent = String(txt).replace(MARKS_RE, '');
-  node.appendChild(base);
+/* رسم النص في المعاينة يتم عبر نفس دالة رسم الفيديو النهائي (renderTextBitmap) فتتطابق النتيجتان تمامًا */
+const textTok = {};
+function paintText(node, txt, item) {
+  const id = Number(item && item.id);
+  node.textContent = txt;                       // يبقى لتحديد حجم صندوق التحديد والسحب فقط
+  node.style.color = 'transparent'; node.style.webkitTextStroke = '0'; node.style.textShadow = 'none';
+  const tok = textTok[id] = (textTok[id] || 0) + 1;
+  const old = node.querySelector('canvas.tcv'); if (old) old.remove();
+  if (!txt || !String(txt).trim() || !item) return;
+  const [W, H] = outDims(), sw = stage.clientWidth || 800, sh = stage.clientHeight || 450;
+  const dpr = Math.min(2, window.devicePixelRatio || 1), k = sw * dpr / W;
+  renderTextBitmap(String(txt), item, W, H, k).then(r => {
+    if (!r || tok !== textTok[id] || !node.isConnected) return;
+    const cv = r.canvas; cv.className = 'tcv';
+    const nw = node.offsetWidth, nh = node.offsetHeight;
+    const cxS = (item.x_ratio ?? 0.5) * sw, cyS = (item.y_ratio ?? 0.5) * sh;
+    cv.style.cssText = `position:absolute;pointer-events:none;left:${r.x / dpr - (cxS - nw / 2) - 1}px;top:${r.y / dpr - (cyS - nh / 2) - 1}px;width:${cv.width / dpr}px;height:${cv.height / dpr}px`;
+    node.appendChild(cv);
+  });
 }
 function updateMainText(ai) {
   const node = layerNodes[0]; if (!node) return;
@@ -884,7 +893,7 @@ function updateMainText(ai) {
   else if (ai >= 0) txt = S.segments[ai].text;
   else if (!S.playing && S.selSeg >= 0 && S.segments[S.selSeg]) { txt = S.segments[S.selSeg].text; ghost = true; }
   else txt = '';
-  setMarkedText(node, txt, textById(0)); node.classList.toggle('ghost', ghost);
+  paintText(node, txt, textById(0)); node.classList.toggle('ghost', ghost);
   node.style.display = txt ? '' : 'none';
   if (txt && !ghost && ai >= 0) playTextFx(node);
 }
@@ -903,11 +912,11 @@ function renderStage() {
     node.style.left = ((item.x_ratio ?? .5) * 100) + '%'; node.style.top = ((item.y_ratio ?? .5) * 100) + '%';
     node.style.color = item.text_hex || '#fff';
     node.style.fontSize = Math.max(6, (item.font_size || 40) * scale) + 'px';
-    node.style.webkitTextStroke = Math.max(0, (item.outline_size || 0) * scale) + 'px ' + (item.outline_hex || '#000');
+    node.style.webkitTextStroke = Math.max(0, (item.outline_size || 0) * 2 * scale) + 'px ' + (item.outline_hex || '#000');
     const gpx = Math.max(0, (item.glow_size || 0) * scale), gcol = item.glow_hex || '#FFFFFF';
     node.style.textShadow = gpx > 0 ? `0 0 ${gpx}px ${gcol}, 0 0 ${gpx}px ${gcol}` : 'none';
     node.style.fontFamily = fontFamily(id);
-    if (id !== 0) setMarkedText(node, item.text || 'نص', item);
+    if (id !== 0) paintText(node, item.text || 'نص', item);
   });
   S.activeKey = null; frame();
 }
@@ -1528,6 +1537,84 @@ function setGenBusy(b) {
   $('genProgress').style.display = b ? 'block' : 'none';
   if (b) $('genResult').style.display = 'none'; else $('genBtnLabel').textContent = 'توليد الفيديو';
 }
+/* ====================== رسم النصوص كما في المعاينة (Canvas) ======================
+   الفيديو النهائي يستخدم صور النصوص التي يرسمها المتصفح هنا بنفس الخط والالتفاف والتشكيل والحواف والتوهج،
+   فيطابق ما تراه أثناء التحرير. السيرفر يركّبها فقط على الخلفية. */
+function wrapTextLines(ctx, text, maxW) {
+  const out = [];
+  String(text).split('\n').forEach(par => {
+    const words = par.split(/\s+/).filter(Boolean); let cur = '';
+    words.forEach(w => { const t = cur ? cur + ' ' + w : w; if (cur && ctx.measureText(t).width > maxW) { out.push(cur); cur = w; } else cur = t; });
+    out.push(cur);
+  });
+  return out.length ? out : [''];
+}
+async function renderTextBitmap(text, item, W, H, k) {
+  /* يرسم النص بالمقاييس الحقيقية للفيديو ثم يكبّرها/يصغّرها بالمعامل k (k=1 للفيديو النهائي، وأقل للمعاينة) */
+  const size = Math.max(1, Number(item.font_size) || 40) * k, o = Math.max(0, Number(item.outline_size) || 0) * k, g = Math.max(0, Number(item.glow_size) || 0) * k;
+  const textHex = item.text_hex || '#FFFFFF', outHex = item.outline_hex || '#000000', glowHex = item.glow_hex || '#FFFFFF';
+  const th = item.tashkeel_hex && item.tashkeel_hex.toLowerCase() !== textHex.toLowerCase() ? item.tashkeel_hex : '';
+  const fontStr = `700 ${size}px ${fontFamily(Number(item.id))}`;
+  try { await document.fonts.load(fontStr, text); } catch (_) {}
+  const Wk = W * k, Hk = H * k;
+  const mctx = document.createElement('canvas').getContext('2d');
+  mctx.font = fontStr; mctx.direction = 'rtl'; mctx.textAlign = 'center';
+  const lines = wrapTextLines(mctx, text, Wk * 0.94);
+  const lh = size * 1.28, probe = mctx.measureText('م');
+  const asc = probe.fontBoundingBoxAscent ?? size * 0.9, desc = probe.fontBoundingBoxDescent ?? size * 0.3;
+  const cx = (item.x_ratio ?? 0.5) * Wk, cy = (item.y_ratio ?? 0.5) * Hk;
+  const top0 = cy - lh * lines.length / 2;
+  const base = lines.map((_, i) => top0 + i * lh + (lh - (asc + desc)) / 2 + asc);
+  const pad = Math.ceil(o + 1.6 * g + 4);
+  let L = Infinity, T = Infinity, R = -Infinity, B = -Infinity;
+  lines.forEach((ln, i) => {
+    if (!ln) return; const m = mctx.measureText(ln);
+    L = Math.min(L, cx - m.actualBoundingBoxLeft); R = Math.max(R, cx + m.actualBoundingBoxRight);
+    T = Math.min(T, base[i] - m.actualBoundingBoxAscent); B = Math.max(B, base[i] + m.actualBoundingBoxDescent);
+  });
+  if (!isFinite(L)) return null;
+  const ox = Math.max(0, Math.floor(L - pad)), oy = Math.max(0, Math.floor(T - pad));
+  const cw = Math.min(Math.floor(Wk), Math.ceil(R + pad)) - ox, ch = Math.min(Math.floor(Hk), Math.ceil(B + pad)) - oy;
+  if (cw <= 0 || ch <= 0) return null;
+  const mk = () => { const c = document.createElement('canvas'); c.width = cw; c.height = ch; const x = c.getContext('2d'); x.font = fontStr; x.direction = 'rtl'; x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.lineJoin = 'round'; return [c, x]; };
+  const [cv, ctx] = mk();
+  const each = fn => lines.forEach((ln, i) => { if (ln) fn(ln, cx - ox, base[i] - oy); });
+  if (g > 0) {   // التوهج: الظل فقط (الجسم خارج الإطار) مرتين كما في المعاينة السابقة
+    const BIG = 20000; ctx.save(); ctx.shadowColor = glowHex; ctx.shadowBlur = g; ctx.shadowOffsetX = BIG; ctx.lineWidth = o * 2; ctx.strokeStyle = outHex; ctx.fillStyle = textHex;
+    for (let n = 0; n < 2; n++) each((ln, x, y) => { if (o > 0) ctx.strokeText(ln, x - BIG, y); ctx.fillText(ln, x - BIG, y); });
+    ctx.restore();
+  }
+  if (o > 0) { ctx.lineWidth = o * 2; ctx.strokeStyle = outHex; each((ln, x, y) => ctx.strokeText(ln, x, y)); }
+  if (th) {   // الحركات = النص كاملًا ناقص الحروف وحدها، ثم تلوينها
+    const [mc, mx] = mk(); mx.fillStyle = '#fff';
+    each((ln, x, y) => mx.fillText(ln, x, y));
+    mx.globalCompositeOperation = 'destination-out';
+    each((ln, x, y) => mx.fillText(ln.replace(MARKS_RE, ''), x, y));
+    mx.globalCompositeOperation = 'source-in'; mx.fillStyle = th; mx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(mc, 0, 0);
+    ctx.fillStyle = textHex; each((ln, x, y) => ctx.fillText(ln.replace(MARKS_RE, ''), x, y));
+  } else { ctx.fillStyle = textHex; each((ln, x, y) => ctx.fillText(ln, x, y)); }
+  return { canvas: cv, x: ox, y: oy };
+}
+async function renderTextPNG(text, item, W, H) {
+  const r = await renderTextBitmap(text, item, W, H, 1); if (!r) return null;
+  const blob = await new Promise(res => r.canvas.toBlob(res, 'image/png'));
+  return blob ? { blob, x: r.x, y: r.y } : null;
+}
+async function uploadTextOverlays() {
+  const [W, H] = outDims();
+  const fd = new FormData(), items = []; let n = 0;
+  const add = async (kind, key, text, item) => {
+    if (!String(text).trim()) return;
+    const r = await renderTextPNG(String(text), item, W, H); if (!r) return;
+    const f = 'f' + (n++); fd.append('files', r.blob, f + '.png'); items.push({ kind, key: String(key), x: r.x, y: r.y, file: f });
+  };
+  const main = textById(0);
+  if (main) { for (const tx of new Set(S.segments.map(sg => sg.text))) await add('main', tx, tx, main); }
+  for (const it of S.texts) if (Number(it.id) !== 0) await add('extra', it.id, it.text || '', it);
+  fd.append('meta', JSON.stringify({ width: W, height: H, items }));
+  await api('/studio/text_overlays', { method: 'POST', body: fd });
+}
 async function startGenerate() {
   const miss = missingFiles(); if (miss.length) { toast('ملفات ناقصة: ' + miss.join('، '), true); return; }
   const fd = new FormData();
@@ -1535,8 +1622,11 @@ async function startGenerate() {
   fd.append('fps', $('fps').value || '30'); fd.append('scale_mode', $('scaleMode').value); fd.append('video_mode', $('videoMode').value); fd.append('video_clip_duration', $('clipDur').value || '20');
   fd.append('text_effect', $('textFx').value); fd.append('text_effect_dur', $('textFxDur').value || '0.4'); fd.append('image_effect', $('imgFx').value); fd.append('image_fade', $('imgFade').checked ? 'true' : 'false'); fd.append('bloom', $('bloom').value || '0');
   if (S.dirty) { clearTimeout(S.saveTimer); await saveSegments(); }   // تأكد أن آخر تعديلات المقاطع محفوظة قبل التوليد
-  setGenBusy(true); $('genFill').style.width = '0%'; $('genFill').textContent = '0%'; $('genLabel').textContent = 'جاري بدء التوليد...';
+  setGenBusy(true); $('genFill').style.width = '0%'; $('genFill').textContent = '0%'; $('genLabel').textContent = 'جاري رسم النصوص كما في المعاينة...';
   try {
+    try { await uploadTextOverlays(); fd.append('use_overlays', 'true'); }
+    catch (e) { console.warn('overlay upload failed', e); toast('تعذر رسم النصوص من المتصفح؛ سيستخدم السيرفر رسمه الخاص.', true); }
+    $('genLabel').textContent = 'جاري بدء التوليد...';
     const r = await fetch('/generate', { method: 'POST', body: fd }); const j = await r.json().catch(() => ({}));
     if (r.status !== 202) throw new Error(j.detail || 'تعذر بدء التوليد');
     toast('بدأت المعالجة في الخلفية. سيتم تحديث الحالة تلقائيًا.'); pollGen();
