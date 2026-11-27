@@ -1072,9 +1072,13 @@ def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[
         # عتبة خطية دقيقة (نفس معاينة المتصفح): صفر تحت 50% من السطوع وتصل للكامل عند 83% — بدون تنعيم curves
         th = "lutrgb=r='clip(val*3.03-386.3,0,255)':g='clip(val*3.03-386.3,0,255)':b='clip(val*3.03-386.3,0,255)'"
         gx = f"clip(val*{gain:.2f},0,255)"
-        parts.append(f"{cur}format=gbrp,split=3[bl_a][bl_b1][bl_b2]")
-        parts.append(f"[bl_b1]scale={max(2, w // q)}:{max(2, h // q)}:flags=bilinear,{th},gblur=sigma={max(1.0, sig_t):.2f}:steps=2[bl_t]")
-        parts.append(f"[bl_b2]scale={max(2, w // q)}:{max(2, h // q)}:flags=bilinear,{th},gblur=sigma={max(1.0, sig_w):.2f}:steps=2[bl_w]")
+        # مهم: العتبة تُطبَّق على الدقة الكاملة *قبل* التصغير (مثل المعاينة: عتبة ثم تغبيش).
+        # لو صغّرنا أولًا فإن النص الرفيع يمتزج مع الأسود فيهبط سطوعه تحت العتبة ويختفي توهجه،
+        # بينما الخلفيات الكبيرة الساطعة فقط تبقى فوق العتبة.
+        parts.append(f"{cur}format=gbrp,split=2[bl_a][bl_s]")
+        parts.append(f"[bl_s]{th},scale={max(2, w // q)}:{max(2, h // q)}:flags=area,split=2[bl_s1][bl_s2]")
+        parts.append(f"[bl_s1]gblur=sigma={max(1.0, sig_t):.2f}:steps=2[bl_t]")
+        parts.append(f"[bl_s2]gblur=sigma={max(1.0, sig_w):.2f}:steps=2[bl_w]")
         parts.append(f"[bl_t][bl_w]blend=all_mode=addition,lutrgb=r='{gx}':g='{gx}':b='{gx}',scale={w}:{h}:flags=bilinear[bl_c]")
         parts.append(f"[bl_a][bl_c]blend=all_mode=screen:all_opacity={opacity:.3f},format=yuv420p[bloomed]")
         cur = "[bloomed]"
