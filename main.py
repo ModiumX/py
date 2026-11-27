@@ -780,6 +780,30 @@ def _wrap_words(text, max_width, shape, measure):
     return lines or [text]
 
 
+_BASE_KEEP_SETS = [
+    "",                                   # حذف كل الحركات
+    "\u0651\u0670",                       # إبقاء الشدة وألف الخنجر
+    "\u0651\u0670\u064E\u064F\u0650",    # + الفتحة والضمة والكسرة
+]
+
+
+def _pick_base_text(display_text, full_w, measure):
+    """نص الحروف بدون الحركات بشرط ألا يتغير عرضه (أي لا يتغير تشكيل الخط)؛ وإلا نُبقي بعض الحركات."""
+    tol = max(0.75, full_w * 0.002)
+    for keep in _BASE_KEEP_SETS:
+        if keep:
+            cand = _re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]",
+                           lambda m: m.group(0) if m.group(0) in keep else "", display_text)
+        else:
+            cand = _MARKS_ONLY_RE.sub("", display_text)
+        try:
+            if abs(measure(cand) - full_w) <= tol:
+                return cand
+        except Exception:
+            pass
+    return display_text
+
+
 def create_text_image(text, output_path, width, height, font_size_value, outline_size_value, text_hex, outline_hex, x_ratio, y_ratio, font_path_to_use, glow_size_value=0, glow_hex="#FFFFFF", tashkeel_hex=""):
     global _engine_reported
     if not font_path_to_use or not os.path.exists(font_path_to_use):
@@ -855,13 +879,19 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
         if not split_marks:
             draw.text((x, line_y), display_text, font=font, fill=text_hex, anchor="mm", **text_kwargs)
             continue
-        # قناع النص الكامل (حروف + حركات) وقناع الحروف وحدها بنفس الموضع؛ الفرق = الحركات.
-        base_text = _MARKS_ONLY_RE.sub("", display_text)
+        # النص كله (حروف + حركات) يُرسم كطبقة واحدة؛ الحركات = الفرق بينه وبين الحروف وحدها.
+        # الحروف تُرسم من نفس نقطة البداية (الحافة اليسرى للنص الكامل) فلا تنزاح عن الحركات أبدًا،
+        # وإن غيّر حذف الحركات تشكيل الخط (مثل لفظ الجلالة) نُبقي الحركات المؤثرة بلون النص بدل أن تتخلخل.
+        full_w = measure(display_text)
+        base_text = _pick_base_text(display_text, full_w, measure)
+        left_x = x - full_w / 2.0
         full_mask = Image.new('L', (width, height), 0)
         base_mask = Image.new('L', (width, height), 0)
-        ImageDraw.Draw(full_mask).text((x, line_y), display_text, font=font, fill=255, anchor="mm", **text_kwargs)
-        ImageDraw.Draw(base_mask).text((x, line_y), base_text, font=font, fill=255, anchor="mm", **text_kwargs)
-        marks_mask = ImageChops.subtract(full_mask, base_mask)
+        ImageDraw.Draw(full_mask).text((left_x, line_y), display_text, font=font, fill=255, anchor="lm", **text_kwargs)
+        ImageDraw.Draw(base_mask).text((left_x, line_y), base_text, font=font, fill=255, anchor="lm", **text_kwargs)
+        # تكبير قناع الحروف قليلًا حتى لا تبقى هالة خضراء على حواف الحروف
+        base_wide = base_mask.point(lambda v: min(255, v * 3))
+        marks_mask = ImageChops.subtract(full_mask, base_wide)
         img.paste(Image.new('RGBA', (width, height), tashkeel_hex), (0, 0), marks_mask)
         img.paste(Image.new('RGBA', (width, height), text_hex), (0, 0), base_mask)
     img.save(output_path)

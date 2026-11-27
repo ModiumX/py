@@ -1596,14 +1596,29 @@ async function renderTextBitmap(text, item, W, H, k) {
     ctx.restore();
   }
   if (o > 0) { ctx.lineWidth = o * 2; ctx.strokeStyle = outHex; each((ln, x, y) => ctx.strokeText(ln, x, y)); }
-  if (th) {   // الحركات = النص كاملًا ناقص الحروف وحدها، ثم تلوينها
-    const [mc, mx] = mk(); mx.fillStyle = '#fff';
-    each((ln, x, y) => mx.fillText(ln, x, y));
+  if (th) {
+    /* النص كله يُرسم كطبقة واحدة، والحروف تُرسم من نفس الحافة اليمنى للنص الكامل فلا تنزاح عن الحركات.
+       إن غيّر حذف الحركات تشكيل الخط (كلفظ الجلالة) نُبقي الحركات المؤثرة بلون النص بدل أن يتخلخل الرسم. */
+    const KEEPS = ['', '\u0651\u0670', '\u0651\u0670\u064E\u064F\u0650'];
+    const baseOf = (ln, w) => {
+      const tol = Math.max(0.75, w * 0.002);
+      for (const keep of KEEPS) {
+        const cand = ln.replace(MARKS_RE, m => keep ? [...m].filter(c => keep.includes(c)).join('') : '');
+        if (Math.abs(mctx.measureText(cand).width - w) <= tol) return cand;
+      }
+      return ln;
+    };
+    const eachR = fn => lines.forEach((ln, i) => {   // x = الحافة اليمنى للنص الكامل
+      if (!ln) return; const w = mctx.measureText(ln).width;
+      fn(ln, baseOf(ln, w), cx - ox + w / 2, base[i] - oy);
+    });
+    const [mc, mx] = mk(); mx.textAlign = 'right'; mx.fillStyle = '#fff';
+    eachR((full, bs, x, y) => mx.fillText(full, x, y));
     mx.globalCompositeOperation = 'destination-out';
-    each((ln, x, y) => mx.fillText(ln.replace(MARKS_RE, ''), x, y));
+    for (let n = 0; n < 3; n++) eachR((full, bs, x, y) => mx.fillText(bs, x, y));   // 3 مرات: يمنع هالة التلوين على حواف الحروف
     mx.globalCompositeOperation = 'source-in'; mx.fillStyle = th; mx.fillRect(0, 0, cw, ch);
     ctx.drawImage(mc, 0, 0);
-    ctx.fillStyle = textHex; each((ln, x, y) => ctx.fillText(ln.replace(MARKS_RE, ''), x, y));
+    ctx.textAlign = 'right'; ctx.fillStyle = textHex; eachR((full, bs, x, y) => ctx.fillText(bs, x, y)); ctx.textAlign = 'center';
   } else { ctx.fillStyle = textHex; each((ln, x, y) => ctx.fillText(ln, x, y)); }
   return { canvas: cv, x: ox, y: oy };
 }
