@@ -785,23 +785,40 @@ _BASE_KEEP_SETS = [
     "\u0651\u0670",                       # إبقاء الشدة وألف الخنجر
     "\u0651\u0670\u064E\u064F\u0650",    # + الفتحة والضمة والكسرة
 ]
+_ANCHORS = {"right": "rm", "left": "lm", "center": "mm"}
 
 
-def _pick_base_text(display_text, full_w, measure):
-    """نص الحروف بدون الحركات بشرط ألا يتغير عرضه (أي لا يتغير تشكيل الخط)؛ وإلا نُبقي بعض الحركات."""
-    tol = max(0.75, full_w * 0.002)
+def _anchor_xy(mode, x, w):
+    return {"right": x + w / 2.0, "left": x - w / 2.0, "center": x}[mode]
+
+
+def _pick_base(display_text, font, text_kwargs, full_w, size):
+    """يختار نص الحروف (بدون الحركات أو مع بعضها) ومحاذاته بحيث يطابق النص الكامل بالبكسل."""
+    pad = int(size)
+    tw, th_ = int(full_w) + pad * 2, int(size * 2.4)
+    cx_, cy_ = tw / 2.0, th_ / 2.0
+
+    def mask(txt, mode):
+        m = Image.new('L', (tw, th_), 0)
+        ImageDraw.Draw(m).text((_anchor_xy(mode, cx_, full_w), cy_), txt, font=font, fill=255,
+                               anchor=_ANCHORS[mode], **text_kwargs)
+        return m.point(lambda v: 255 if v > 128 else 0)
+
+    full = mask(display_text, "center")
+    best = (-1.0, display_text, "center")
     for keep in _BASE_KEEP_SETS:
-        if keep:
-            cand = _re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]",
-                           lambda m: m.group(0) if m.group(0) in keep else "", display_text)
-        else:
-            cand = _MARKS_ONLY_RE.sub("", display_text)
-        try:
-            if abs(measure(cand) - full_w) <= tol:
-                return cand
-        except Exception:
-            pass
-    return display_text
+        cand = _re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]",
+                       lambda m: "".join(c for c in m.group(0) if c in keep), display_text)
+        for mode in ("right", "left", "center"):
+            bm = mask(cand, mode)
+            tot = sum(bm.histogram()[255:])
+            inter = sum(ImageChops.multiply(bm, full).histogram()[255:])
+            score = inter / tot if tot else 1.0
+            if score >= 0.95:
+                return cand, mode
+            if score > best[0]:
+                best = (score, cand, mode)
+    return (best[1], best[2]) if best[0] >= 0.7 else (display_text, "center")
 
 
 def create_text_image(text, output_path, width, height, font_size_value, outline_size_value, text_hex, outline_hex, x_ratio, y_ratio, font_path_to_use, glow_size_value=0, glow_hex="#FFFFFF", tashkeel_hex=""):
@@ -883,13 +900,13 @@ def create_text_image(text, output_path, width, height, font_size_value, outline
         # الحروف تُرسم من نفس نقطة البداية (الحافة اليسرى للنص الكامل) فلا تنزاح عن الحركات أبدًا،
         # وإن غيّر حذف الحركات تشكيل الخط (مثل لفظ الجلالة) نُبقي الحركات المؤثرة بلون النص بدل أن تتخلخل.
         full_w = measure(display_text)
-        base_text = _pick_base_text(display_text, full_w, measure)
-        left_x = x - full_w / 2.0
+        base_text, mode = _pick_base(display_text, font, text_kwargs, full_w, font_size_value)
         full_mask = Image.new('L', (width, height), 0)
         base_mask = Image.new('L', (width, height), 0)
-        ImageDraw.Draw(full_mask).text((left_x, line_y), display_text, font=font, fill=255, anchor="lm", **text_kwargs)
-        ImageDraw.Draw(base_mask).text((left_x, line_y), base_text, font=font, fill=255, anchor="lm", **text_kwargs)
-        # تكبير قناع الحروف قليلًا حتى لا تبقى هالة خضراء على حواف الحروف
+        ImageDraw.Draw(full_mask).text((x, line_y), display_text, font=font, fill=255, anchor="mm", **text_kwargs)
+        ImageDraw.Draw(base_mask).text((_anchor_xy(mode, x, full_w), line_y), base_text, font=font, fill=255,
+                                       anchor=_ANCHORS[mode], **text_kwargs)
+        # تكبير قناع الحروف قليلًا حتى لا تبقى هالة على حواف الحروف
         base_wide = base_mask.point(lambda v: min(255, v * 3))
         marks_mask = ImageChops.subtract(full_mask, base_wide)
         img.paste(Image.new('RGBA', (width, height), tashkeel_hex), (0, 0), marks_mask)
