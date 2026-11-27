@@ -1069,7 +1069,8 @@ def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[
         sig_t = w * (0.003 + 0.008 * s_) / q                    # هالة ضيقة قريبة من الحواف
         gain = 1 + 3.2 * s_                                     # تضخيم الإضاءة (شدة التوهج)
         opacity = min(1.0, 0.35 + 0.65 * s_)
-        th = "curves=all='0/0 0.38/0.04 0.68/0.62 1/1'"         # نُبرز المناطق الفاتحة فقط
+        # عتبة خطية دقيقة (نفس معاينة المتصفح): صفر تحت 50% من السطوع وتصل للكامل عند 83% — بدون تنعيم curves
+        th = "lutrgb=r='clip(val*3.03-386.3,0,255)':g='clip(val*3.03-386.3,0,255)':b='clip(val*3.03-386.3,0,255)'"
         gx = f"clip(val*{gain:.2f},0,255)"
         parts.append(f"{cur}format=gbrp,split=3[bl_a][bl_b1][bl_b2]")
         parts.append(f"[bl_b1]scale={max(2, w // q)}:{max(2, h // q)}:flags=bilinear,{th},gblur=sigma={max(1.0, sig_t):.2f}:steps=2[bl_t]")
@@ -1103,6 +1104,7 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         bloom = max(0, min(100, int(fx.get("bloom", 0))))
     except (TypeError, ValueError):
         bloom = 0
+    print(f"[Bloom v3] قوة توهج الفيديو كله = {bloom}")
 
     state.generation_status = {"status": "processing", "message": "Reading input files...", "filename": output_filename}
     try:
