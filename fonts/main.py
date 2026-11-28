@@ -1,0 +1,2924 @@
+# app.py
+import os
+import json
+import subprocess
+import requests
+import tempfile
+import math
+import shutil
+import asyncio
+import sys
+import mimetypes
+import re
+import time
+import secrets
+import base64
+import uuid
+import glob
+import hmac
+import hashlib
+import heapq
+import threading
+import html as _html
+from contextlib import asynccontextmanager
+from typing import List, Optional, Dict, Any, Literal
+
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Query, Depends, Request, Body
+from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse, StreamingResponse, Response, HTMLResponse
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+if APP_DIR not in sys.path:
+    sys.path.insert(0, APP_DIR)
+import transcript_filter
+import asr
+
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
+import arabic_reshaper
+from bidi.algorithm import get_display
+
+# ===========================================================================
+# إعدادات الخادم (كلها من متغيرات البيئة حتى لا تحتاج تعديل الكود على السيرفر)
+# ===========================================================================
+def _env_int(name, default):
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+DATA_DIR = os.path.abspath(os.getenv("DATA_DIR", os.path.join(APP_DIR, "data")))
+SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
+APP_USER = os.getenv("APP_USER", "admin")
+APP_PASSWORD = os.getenv("APP_PASSWORD", "")               # فارغ = بدون حماية (لا تفعل ذلك على سيرفر عام!)
+MAX_UPLOAD_BYTES = _env_int("MAX_UPLOAD_MB", 500) * 1024 * 1024
+MAX_CONCURRENT_JOBS = max(1, _env_int("MAX_CONCURRENT_JOBS", 1))   # عدد الفيديوهات التي تُولَّد في نفس الوقت
+SESSION_TTL_SECONDS = _env_int("SESSION_TTL_HOURS", 6) * 3600      # حذف الجلسات الخاملة وملفاتها
+MAX_SESSIONS = _env_int("MAX_SESSIONS", 50)
+FFMPEG_PRESET = os.getenv("FFMPEG_PRESET", "veryfast")
+FFMPEG_THREADS = _env_int("FFMPEG_THREADS", 0)             # 0 = تلقائي
+ENABLE_DOCS = os.getenv("ENABLE_DOCS", "0") == "1"
+MAX_ASR_MINUTES = _env_int("MAX_ASR_MINUTES", 20)          # أقصى طول صوت للتفريغ التلقائي
+ASR_CPU_THREADS = _env_int("ASR_CPU_THREADS", 0)           # 0 = تلقائي
+MODELS_DIR = os.path.abspath(os.getenv("MODELS_DIR", os.path.join(DATA_DIR, "models")))
+SESSION_COOKIE = "vg_session"
+_SID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+SESSIONS: Dict[str, "AppState"] = {}
+
+
+# ===========================================================================
+# نظام VG: نقاط يومية + حسابات VIP + قيود الجودة + أولوية VIP في الطابور
+# كل الإعدادات من متغيرات البيئة:
+#   VIP_USERS="ahmed:pass1,sara:pass2"   حسابات VIP (اسم:كلمة_مرور مفصولة بفواصل)
+#   VG_DAILY_POINTS=10                   النقاط اليومية للمستخدم العادي
+#   VG_COST_SD / HD / FullHD / 2K / 4K / ASR   تكلفة كل عملية بالنقاط
+#   VG_FREE_MAX_MINUTES=5                أقصى طول صوت للمستخدم العادي
+#   VG_TZ_OFFSET_HOURS=2                 وقت تجديد النقاط (منتصف الليل بتوقيت UTC+هذا الرقم)
+#   VG_SECRET=...                        مفتاح توقيع كوكي VIP (يُولَّد ويُحفظ تلقائيًا لو لم يُضبط)
+# ===========================================================================
+VG_DAILY_POINTS = _env_int("VG_DAILY_POINTS", 10)
+VG_COSTS = {
+    "SD": _env_int("VG_COST_SD", 1),
+    "HD": _env_int("VG_COST_HD", 2),
+    "FullHD": _env_int("VG_COST_FULLHD", 3),
+    "2K": _env_int("VG_COST_2K", 5),
+    "4K": _env_int("VG_COST_4K", 8),
+    "ASR": _env_int("VG_COST_ASR", 2),
+}
+VG_ALL_QUALITIES = ["SD", "HD", "FullHD", "2K", "4K"]
+VG_FREE_QUALITIES = ["SD", "HD", "FullHD"]
+VG_FREE_MAX_SECONDS = max(1, _env_int("VG_FREE_MAX_MINUTES", 5)) * 60
+VG_FREE_MAX_FPS = 30
+VG_TZ_OFFSET = _env_int("VG_TZ_OFFSET_HOURS", 2) * 3600
+VG_VIP_DAYS = 30
+UID_COOKIE = "vg_uid"
+VIP_COOKIE = "vg_vip"
+
+# ---------------------------------------------------------------------------
+# علامة مائية للحساب المجاني + هوية الموقع (القمر) + VIP عبر تيك توك
+#   ملفات القمر توضع بجوار main.py: watermark.png / favicon.ico / apple-touch-icon.png /
+#   icon-192.png / icon-512.png / og-image.png
+#   VG_WATERMARK_POS=tr          مكان العلامة: tr أعلى يمين | tl أعلى يسار | br أسفل يمين | bl أسفل يسار
+#   VG_WATERMARK_OPACITY=0.75    شفافية العلامة (0.1 – 1)
+#   VG_TT_MIN_FOLLOWERS=10000    أقل عدد متابعين لدخول VIP عبر تيك توك
+#   VG_TT_TEST_ACCOUNTS=db00r    حسابات اختبار تتخطى شرط المتابعين (يبقى التحقق من البايو مطلوبًا)
+#   VG_TT_BLOCKLIST=a,b          حسابات تيك توك ممنوعة من VIP
+#   VG_TT_PROXY=http://...       بروكسي اختياري لقراءة صفحة تيك توك لو حجب سيرفرك
+# ---------------------------------------------------------------------------
+VG_WATERMARK_FILE = os.path.join(APP_DIR, "watermark.png")
+VG_WATERMARK_POS = os.getenv("VG_WATERMARK_POS", "tr").strip().lower()
+try:
+    VG_WATERMARK_OPACITY = max(0.1, min(1.0, float(os.getenv("VG_WATERMARK_OPACITY", "0.75"))))
+except ValueError:
+    VG_WATERMARK_OPACITY = 0.75
+
+
+def _csv_set(name: str, default: str = "") -> set:
+    return {x.strip().lower().lstrip("@") for x in os.getenv(name, default).split(",") if x.strip()}
+
+
+VG_TT_MIN_FOLLOWERS = _env_int("VG_TT_MIN_FOLLOWERS", 10000)
+VG_TT_TEST_ACCOUNTS = _csv_set("VG_TT_TEST_ACCOUNTS", "db00r")
+VG_TT_BLOCKLIST = _csv_set("VG_TT_BLOCKLIST")
+VG_TT_PROXY = os.getenv("VG_TT_PROXY", "").strip()
+VG_TT_CODE_WINDOW = 15 * 60          # مدة صلاحية كود التحقق (يُقبل الكود الحالي والسابق)
+SITE_NAME = "Video Generator"
+
+# ملفات هوية الموقع: مسار -> (اسم الملف، نوعه). تُخدَّم بدون كلمة مرور ليراها زوّار الروابط المشاركة.
+_SITE_ASSETS = {
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
+    "/og-image.png": ("og-image.png", "image/png"),
+}
+_PUBLIC_PATHS = {"/health", "/manifest.webmanifest", *_SITE_ASSETS.keys()}
+
+
+def _load_vip_users() -> Dict[str, str]:
+    users: Dict[str, str] = {}
+    for item in os.getenv("VIP_USERS", "").split(","):
+        name, sep, pwd = item.strip().partition(":")
+        name = name.strip()
+        if sep and name and pwd:
+            users[name] = pwd
+    return users
+
+
+def _load_secret() -> str:
+    s = os.getenv("VG_SECRET", "").strip()
+    if s:
+        return s
+    path = os.path.join(DATA_DIR, "vg_secret")
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(path, "r", encoding="utf-8") as f:
+            s = f.read().strip()
+        if s:
+            return s
+    except OSError:
+        pass
+    s = secrets.token_hex(32)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(s)
+    except OSError:
+        pass
+    return s
+
+
+VIP_USERS = _load_vip_users()
+VG_SECRET = _load_secret()
+
+
+class CreditStore:
+    """عدّاد النقاط المستهلكة اليوم (يُحفظ في ملف ويتجدد تلقائيًا كل يوم).
+    يُتتبَّع كل زائر بمفتاحين (كوكي دائم + IP) فلا تُصفَّر النقاط بمسح الكوكيز."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.lock = threading.Lock()
+        self.data: Dict[str, Any] = {"day": self._day(), "used": {}}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict) and isinstance(loaded.get("used"), dict):
+                self.data = loaded
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
+    def _day() -> int:
+        return int((time.time() + VG_TZ_OFFSET) // 86400)
+
+    def _roll(self) -> None:
+        if self.data.get("day") != self._day():
+            self.data = {"day": self._day(), "used": {}}
+
+    def _save(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.data, f)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+    def _used(self, keys: List[str]) -> int:
+        return max([int(self.data["used"].get(k, 0)) for k in keys] or [0])
+
+    def remaining(self, keys: List[str], daily: int) -> int:
+        with self.lock:
+            self._roll()
+            return max(0, daily - self._used(keys))
+
+    def try_charge(self, keys: List[str], cost: int, daily: int) -> bool:
+        with self.lock:
+            self._roll()
+            if daily - self._used(keys) < cost:
+                return False
+            for k in keys:
+                self.data["used"][k] = int(self.data["used"].get(k, 0)) + cost
+            self._save()
+            return True
+
+    def refund(self, keys: List[str], cost: int) -> None:
+        with self.lock:
+            self._roll()
+            for k in keys:
+                self.data["used"][k] = max(0, int(self.data["used"].get(k, 0)) - cost)
+            self._save()
+
+    def reset_in(self) -> int:
+        return int(86400 - ((time.time() + VG_TZ_OFFSET) % 86400))
+
+
+CREDITS = CreditStore(os.path.join(DATA_DIR, "credits.json"))
+
+
+class JobGate:
+    """طابور مهام ثقيلة بأولوية: VIP يتقدم على المستخدمين العاديين (مع بقاء الترتيب العادل داخل كل فئة)."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.running = 0
+        self._heap: List[Any] = []
+        self._seq = 0
+
+    @property
+    def waiting(self) -> int:
+        return sum(1 for e in self._heap if not e[2].done())
+
+    def locked(self) -> bool:
+        return self.running >= self.limit
+
+    def _release(self) -> None:
+        self.running -= 1
+        while self._heap and self.running < self.limit:
+            _, _, fut = heapq.heappop(self._heap)
+            if not fut.done():
+                self.running += 1
+                fut.set_result(None)
+
+    @asynccontextmanager
+    async def slot(self, vip: bool = False):
+        if self.running < self.limit and not self._heap:
+            self.running += 1
+        else:
+            fut = asyncio.get_running_loop().create_future()
+            self._seq += 1
+            heapq.heappush(self._heap, (0 if vip else 1, self._seq, fut))
+            try:
+                await fut
+            except BaseException:
+                if fut.done() and not fut.cancelled():
+                    self._release()      # كان قد حصل على الدور ثم أُلغي
+                else:
+                    self._heap = [e for e in self._heap if e[2] is not fut]
+                    heapq.heapify(self._heap)
+                raise
+        try:
+            yield
+        finally:
+            self._release()
+
+
+JOB_GATE = JobGate(MAX_CONCURRENT_JOBS)
+_login_fails: Dict[str, List[float]] = {}
+
+
+def _is_https(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+
+
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def client_keys(request: Request) -> List[str]:
+    return [f"u:{getattr(request.state, 'uid', '')}", f"ip:{client_ip(request)}"]
+
+
+def _sign(payload: str) -> str:
+    return hmac.new(VG_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def make_vip_token(user: str) -> str:
+    payload = f"{user}|{int(time.time()) + VG_VIP_DAYS * 86400}"
+    return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii") + "." + _sign(payload)
+
+
+def read_vip(request: Request) -> Optional[str]:
+    """اسم مستخدم VIP من الكوكي الموقَّع، أو None. حذف المستخدم من VIP_USERS يلغي دخوله فورًا."""
+    token = request.cookies.get(VIP_COOKIE, "")
+    try:
+        b64, _, sig = token.partition(".")
+        payload = base64.urlsafe_b64decode(b64.encode("ascii")).decode("utf-8")
+        if not secrets.compare_digest(sig, _sign(payload)):
+            return None
+        user, _, exp = payload.rpartition("|")
+        if int(exp) < time.time():
+            return None
+        if user.startswith("tt:"):            # VIP عبر تيك توك (موقَّع داخل الكوكي نفسه)
+            return None if user[3:] in VG_TT_BLOCKLIST else user
+        if user not in VIP_USERS:
+            return None
+        return user
+    except Exception:
+        return None
+
+
+def vip_display(user: Optional[str]) -> Optional[str]:
+    if user and user.startswith("tt:"):
+        return "@" + user[3:]
+    return user
+
+
+def vg_info(request: Request) -> Dict[str, Any]:
+    user = read_vip(request)
+    vip = user is not None
+    return {
+        "vip": vip,
+        "user": vip_display(user),
+        "tiktok": {"min_followers": VG_TT_MIN_FOLLOWERS},
+        "daily": VG_DAILY_POINTS,
+        "remaining": VG_DAILY_POINTS if vip else CREDITS.remaining(client_keys(request), VG_DAILY_POINTS),
+        "costs": VG_COSTS,
+        "qualities": VG_ALL_QUALITIES if vip else VG_FREE_QUALITIES,
+        "max_seconds": None if vip else VG_FREE_MAX_SECONDS,
+        "reset_in": CREDITS.reset_in(),
+        "queue": {"running": JOB_GATE.running, "waiting": JOB_GATE.waiting},
+    }
+
+
+def vg_charge(request: Request, cost_key: str) -> Dict[str, Any]:
+    """يخصم نقاط العملية (VIP مجاني) ويرجع بيانات الخصم لاستردادها لو فشلت العملية."""
+    if read_vip(request) is not None:
+        return {"cost": 0, "keys": []}
+    keys, cost = client_keys(request), VG_COSTS[cost_key]
+    if not CREDITS.try_charge(keys, cost, VG_DAILY_POINTS):
+        left = CREDITS.remaining(keys, VG_DAILY_POINTS)
+        raise HTTPException(status_code=402, detail=f"نقاطك لا تكفي: العملية تحتاج {cost} نقطة والمتبقي {left}. تتجدد النقاط يوميًا، أو سجّل دخول VIP.")
+    return {"cost": cost, "keys": keys}
+
+
+def vg_refund(charge: Optional[Dict[str, Any]]) -> None:
+    if charge and charge.get("cost"):
+        CREDITS.refund(charge["keys"], charge["cost"])
+
+
+def clean_filename(name: Optional[str], default: str = "file") -> str:
+    """اسم ملف آمن: يمنع المسارات (../) والحروف الخطرة ويبقي العربية."""
+    name = (name or "").replace("\\", "/")
+    name = os.path.basename(name).strip().strip(".")
+    name = re.sub(r'[\x00-\x1f<>:"|?*]', "_", name)
+    return name[:150] or default
+
+
+async def save_upload(file: UploadFile, dest: str, max_bytes: int = None) -> int:
+    """حفظ الملف المرفوع على دفعات مع حد أقصى للحجم دون تجميد الخادم."""
+    max_bytes = max_bytes or MAX_UPLOAD_BYTES
+    size = 0
+    try:
+        with open(dest, "wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    raise HTTPException(status_code=413, detail=f"الملف أكبر من الحد المسموح ({max_bytes // (1024*1024)}MB).")
+                out.write(chunk)
+    except HTTPException:
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        raise
+    return size
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # تنظيف أي بقايا من تشغيل سابق، ثم تشغيل منظف الجلسات الخاملة.
+    shutil.rmtree(SESSIONS_DIR, ignore_errors=True)
+    os.makedirs(SESSIONS_DIR, exist_ok=True)
+    if not APP_PASSWORD:
+        print("⚠️  تحذير: APP_PASSWORD غير مضبوط — الأداة مفتوحة لأي شخص يصل للرابط!")
+    if not os.path.isfile(VG_WATERMARK_FILE):
+        print("⚠️  تحذير: watermark.png غير موجود بجوار main.py — فيديوهات الحساب المجاني ستخرج بدون علامة مائية!")
+
+    async def purge_loop():
+        while True:
+            await asyncio.sleep(600)
+            now = time.time()
+            for sid, st in list(SESSIONS.items()):
+                busy = st.busy()
+                if not busy and now - st.last_seen > SESSION_TTL_SECONDS:
+                    SESSIONS.pop(sid, None)
+                    await asyncio.to_thread(st.destroy)
+
+    task = asyncio.create_task(purge_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
+# --- تهيئة FastAPI ---
+app = FastAPI(
+    title="Video Generation API",
+    description="API لتحويل الوظائف الرسومية لمشروع توليد الفيديو.",
+    version="2.0.0-server",
+    lifespan=lifespan,
+    docs_url="/docs" if ENABLE_DOCS else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if ENABLE_DOCS else None,
+)
+
+# الواجهة تُخدَّم من نفس الخادم (same-origin) فلا حاجة لـ CORS.
+# لو أردت واجهة على دومين آخر: ALLOWED_ORIGINS=https://a.com,https://b.com
+_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+if _origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+
+@app.middleware("http")
+async def auth_and_session(request: Request, call_next):
+    """1) حماية بكلمة مرور (Basic Auth)  2) تعريف كل زائر بجلسة مستقلة عبر كوكي."""
+    if APP_PASSWORD and request.url.path not in _PUBLIC_PATHS:
+        ok = False
+        header = request.headers.get("authorization", "")
+        if header.lower().startswith("basic "):
+            try:
+                user, _, pwd = base64.b64decode(header[6:]).decode("utf-8").partition(":")
+                ok = secrets.compare_digest(user, APP_USER) and secrets.compare_digest(pwd, APP_PASSWORD)
+            except Exception:
+                ok = False
+        if not ok:
+            return PlainTextResponse("Unauthorized", status_code=401,
+                                     headers={"WWW-Authenticate": 'Basic realm="Video Generator", charset="UTF-8"'})
+
+    sid = request.cookies.get(SESSION_COOKIE, "")
+    is_new = not _SID_RE.match(sid)
+    if is_new:
+        sid = uuid.uuid4().hex
+    request.state.sid = sid
+
+    # معرّف دائم للجهاز (لحساب النقاط اليومية) منفصل عن كوكي الجلسة المؤقت.
+    uid = request.cookies.get(UID_COOKIE, "")
+    uid_new = not _SID_RE.match(uid)
+    if uid_new:
+        uid = uuid.uuid4().hex
+    request.state.uid = uid
+
+    response = await call_next(request)
+
+    secure = _is_https(request)
+    if is_new:
+        response.set_cookie(SESSION_COOKIE, sid, httponly=True, samesite="lax", secure=secure,
+                            max_age=SESSION_TTL_SECONDS)
+    if uid_new:
+        response.set_cookie(UID_COOKIE, uid, httponly=True, samesite="lax", secure=secure,
+                            max_age=365 * 86400)
+    return response
+
+
+# --- الخطوط الجاهزة: مجلد fonts بجوار main.py (أي ملف TTF/OTF يوضع فيه يظهر تلقائيًا في قائمة الاختيار) ---
+def fonts_dir() -> str:
+    """يدوّر على مجلد الخطوط: بجوار main.py، أو في مجلد التشغيل، أو /app، أو FONTS_DIR من البيئة (أول مكان فيه خطوط)."""
+    cands = [os.getenv("FONTS_DIR", "").strip(), os.path.join(APP_DIR, "fonts"), os.path.join(APP_DIR, "Fonts"),
+             os.path.join(os.getcwd(), "fonts"), "/app/fonts"]
+    first_existing = ""
+    for c in cands:
+        if not c or not os.path.isdir(c):
+            continue
+        first_existing = first_existing or c
+        try:
+            if any(n.lower().endswith((".ttf", ".otf")) for n in os.listdir(c)):
+                return c
+        except OSError:
+            pass
+    return first_existing or os.path.join(APP_DIR, "fonts")
+
+
+DEFAULT_FONT_NAME = os.getenv("DEFAULT_FONT", "Amiri-Bold.ttf").strip()
+
+
+def list_bundled_fonts() -> List[str]:
+    try:
+        names = [n for n in os.listdir(fonts_dir()) if n.lower().endswith((".ttf", ".otf")) and os.path.isfile(os.path.join(fonts_dir(), n))]
+    except OSError:
+        return []
+    return sorted(names, key=lambda n: n.lower())
+
+
+def bundled_font_path(name: Optional[str]) -> Optional[str]:
+    """مسار خط جاهز بالاسم (يجب أن يكون موجودًا فعلًا في المجلد، ولا يقبل مسارات)."""
+    if not name or name not in list_bundled_fonts():
+        return None
+    return os.path.join(fonts_dir(), name)
+
+
+def default_font_path() -> Optional[str]:
+    p = bundled_font_path(DEFAULT_FONT_NAME)
+    if p:
+        return p
+    names = list_bundled_fonts()
+    return os.path.join(fonts_dir(), names[0]) if names else None
+
+
+def font_label(name: str) -> str:
+    base = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", os.path.splitext(name)[0])
+    return re.sub(r"[-_]+", " ", base).strip()
+
+
+# --- حالة كل مستخدم (جلسة مستقلة بدل المتغيرات العامة المشتركة) ---
+class AppState:
+    def __init__(self, sid: str):
+        self.sid = sid
+        self.last_seen = time.time()
+        self.root = os.path.join(SESSIONS_DIR, sid)
+        self.temp_dir = os.path.join(self.root, "temp")
+        self.pexels_temp_dir = os.path.join(self.root, "pexels")
+        self.output_dir = os.path.join(self.root, "videos")
+        self.json_file_path: Optional[str] = None
+        self.audio_file_path: Optional[str] = None
+        self.font_file_path: Optional[str] = default_font_path()   # خط جاهز افتراضي (يمكن استبداله بالرفع أو بالاختيار)
+        self.media_files: List[str] = []
+        self.media_plan: Optional[List[float]] = None   # مدة كل خلفية بالثواني (من شريط الخلفيات)؛ None = تلقائي
+        self.extra_texts: List[Dict[str, Any]] = []
+        self.next_extra_text_id: int = 1
+        # صور النصوص المرسومة في المتصفح (الاستوديو) لتطابق المعاينة تمامًا؛ تُستخدم بدل رسم PIL عند الطلب
+        self.overlay_dir = os.path.join(self.root, "overlays")
+        self.text_overlays: Optional[Dict[str, Any]] = None
+        self.pexels_api_key: str = os.getenv("PEXELS_API_KEY", "").strip()
+        self.initialize_main_text()
+        for d in (self.temp_dir, self.pexels_temp_dir, self.output_dir):
+            os.makedirs(d, exist_ok=True)
+        # --- حالة التفريغ التلقائي (Whisper) ---
+        self.asr_status: Dict[str, Any] = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
+        self.asr_words: List[Dict[str, Any]] = []
+        self.asr_segments: List[Dict[str, Any]] = []
+        self.asr_srt_text: str = ""
+        # --- نظام تتبع حالة المهمة ---
+        self.generation_status: Dict[str, Any] = {
+            "status": "idle",  # idle, processing, completed, failed
+            "message": "No task running.",
+            "filename": None
+        }
+
+    def destroy(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def busy(self) -> bool:
+        return (self.generation_status.get("status") == "processing"
+                or self.asr_status.get("status") == "processing")
+
+    def initialize_main_text(self):
+        """تهيئة النص الرئيسي كأول عنصر في قائمة النصوص."""
+        if not self.extra_texts or self.extra_texts[0].get('id') != 0:
+            main_text_config = {
+                "id": 0,
+                "text": "النص الرئيسي (سيأتي من JSON)",
+                "is_main": True,
+                "x_ratio": 0.5,
+                "y_ratio": 0.9,
+                "font_size": 40,
+                "outline_size": 3,
+                "text_hex": "#FFFFFF",
+                "outline_hex": "#000000",
+                "glow_size": 0,
+                "glow_hex": "#FFFFFF",
+                "tashkeel_hex": "",
+                "font_path_specific": ""
+            }
+            self.extra_texts.insert(0, main_text_config)
+
+
+def get_state(request: Request) -> AppState:
+    """يرجع حالة المستخدم الحالي (تُنشأ عند أول طلب)."""
+    sid = request.state.sid
+    st = SESSIONS.get(sid)
+    if st is None:
+        if len(SESSIONS) >= MAX_SESSIONS:
+            # أخلِ أقدم جلسة خاملة، وإلا ارفض.
+            idle = sorted((s for s in SESSIONS.values() if not s.busy()),
+                          key=lambda s: s.last_seen)
+            if not idle:
+                raise HTTPException(status_code=503, detail="الخادم مشغول حالياً. حاول بعد قليل.")
+            SESSIONS.pop(idle[0].sid, None)
+            idle[0].destroy()
+        st = AppState(sid)
+        SESSIONS[sid] = st
+    st.last_seen = time.time()
+    return st
+
+# ملف المرجع ثابت، ويوضع بجوار ملف تشغيل لوحة الفيديو.
+FILTER_REFERENCE_PATH = transcript_filter.find_reference(os.path.dirname(os.path.abspath(__file__)))
+_filter_surahs_cache = None
+
+
+def get_filter_surahs():
+    """تحميل السور من ملف المرجع مرة واحدة لاستخدامها في واجهة الفلترة."""
+    global _filter_surahs_cache
+    if not os.path.isfile(FILTER_REFERENCE_PATH):
+        raise HTTPException(
+            status_code=503,
+            detail="ملف المصحف (quran-uthmani.sql أو ARQURAN.TXT) غير موجود. ضعه بجوار ملف main.py ثم أعد تشغيل اللوحة."
+        )
+    try:
+        if _filter_surahs_cache is None:
+            _filter_surahs_cache = transcript_filter.load_surahs(FILTER_REFERENCE_PATH)
+        return _filter_surahs_cache
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"تعذر قراءة ملف المصحف: {exc}")
+
+
+_HOME_NO_CACHE = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
+def _base_url(request: Request) -> str:
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{'https' if _is_https(request) else 'http'}://{host.split(',')[0].strip()}"
+
+
+def _inject_site_meta(page: str, request: Request) -> str:
+    """يحقن أيقونة الموقع (القمر) وبطاقة المشاركة (og:image) بروابط مطلقة في <head> الصفحة."""
+    base = _base_url(request)
+    m = re.search(r"<title>(.*?)</title>", page, re.S | re.I)
+    title = _html.escape((m.group(1).strip() if m else SITE_NAME), quote=True)
+    tags = "\n".join([
+        f'<link rel="icon" href="{base}/favicon.ico" sizes="any">',
+        f'<link rel="icon" type="image/png" sizes="192x192" href="{base}/icon-192.png">',
+        f'<link rel="apple-touch-icon" href="{base}/apple-touch-icon.png">',
+        f'<link rel="manifest" href="{base}/manifest.webmanifest">',
+        '<meta property="og:type" content="website">',
+        f'<meta property="og:site_name" content="{_html.escape(SITE_NAME, quote=True)}">',
+        f'<meta property="og:title" content="{title}">',
+        f'<meta property="og:image" content="{base}/og-image.png">',
+        '<meta property="og:image:type" content="image/png">',
+        '<meta property="og:image:width" content="1200">',
+        '<meta property="og:image:height" content="630">',
+        '<meta name="twitter:card" content="summary_large_image">',
+        f'<meta name="twitter:title" content="{title}">',
+        f'<meta name="twitter:image" content="{base}/og-image.png">',
+    ])
+    return re.sub(r"</head>", tags + "\n</head>", page, count=1, flags=re.I)
+
+
+def _html_page(name: str, request: Optional[Request] = None, headers: Optional[Dict[str, str]] = None):
+    html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    if not os.path.isfile(html_path):
+        raise HTTPException(status_code=404, detail=f"ملف {name} غير موجود بجوار ملف Python.")
+    hdrs = headers if headers is not None else _HOME_NO_CACHE
+    if request is None:
+        return FileResponse(html_path, media_type="text/html", headers=hdrs)
+    with open(html_path, "r", encoding="utf-8") as f:
+        page = f.read()
+    return HTMLResponse(_inject_site_meta(page, request), headers=hdrs)
+
+
+def _make_asset_handler(fname: str, mime: str):
+    async def _handler():
+        path = os.path.join(APP_DIR, fname)
+        if not os.path.isfile(path):
+            raise HTTPException(status_code=404, detail=f"ملف {fname} غير موجود بجوار main.py.")
+        return FileResponse(path, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+    return _handler
+
+
+_MOBILE_UA = re.compile(r"Android|iPhone|iPad|iPod|Windows Phone|webOS|BlackBerry|Opera Mini|IEMobile|Mobile", re.I)
+
+
+@app.get("/", include_in_schema=False)
+async def home(request: Request):
+    """الصفحة الرئيسية: الهاتف/التابلت يفتح mobile.html والكمبيوتر يفتح الاستوديو.
+    ?view=mobile أو ?view=desktop يفرض أحدهما لهذا الطلب فقط (بدون كوكي دائم حتى لا يعلق الهاتف على صفحة الويب)."""
+    view = request.query_params.get("view") or ""
+    if view not in ("mobile", "desktop"):
+        ch_mobile = request.headers.get("sec-ch-ua-mobile", "").strip() == "?1"
+        is_mobile = ch_mobile or bool(_MOBILE_UA.search(request.headers.get("user-agent", "")))
+        view = "mobile" if is_mobile else "desktop"
+    resp = _html_page("mobile.html" if view == "mobile" else "studio.html", request)
+    resp.headers["Vary"] = "User-Agent, Sec-CH-UA-Mobile"
+    resp.headers["Accept-CH"] = "Sec-CH-UA-Mobile"
+    resp.delete_cookie("view_pref")   # تنظيف الكوكي القديم الذي كان يثبّت صفحة الويب على الهاتف
+    return resp
+
+
+@app.get("/m", include_in_schema=False)
+async def mobile_home(request: Request):
+    """صفحة الهاتف مباشرةً."""
+    return _html_page("mobile.html", request)
+
+
+@app.get("/classic", include_in_schema=False)
+async def classic_home(request: Request):
+    """الواجهة القديمة بتبويباتها (للرجوع إليها عند الحاجة)."""
+    return _html_page("index.html", request)
+
+
+@app.get("/version", tags=["6. Status & Cleanup"])
+async def app_version():
+    return {"version": "Composition Studio V2 (server)", "interface": "tabbed-composition"}
+
+
+@app.get("/health", tags=["6. Status & Cleanup"])
+async def health_check():
+    """فحص سريع للتأكد من أن الخادم يعمل."""
+    return {"status": "ok", "message": "Video Generator API is running."}
+
+# ---------------------------------------------------------------------------
+# نقاط نظام VG: عرض الرصيد + دخول/خروج VIP + تقديم vg.js
+# ---------------------------------------------------------------------------
+class VipLogin(BaseModel):
+    user: str = Field(..., max_length=64)
+    password: str = Field(..., max_length=256)
+
+
+@app.get("/vg.js", include_in_schema=False)
+async def vg_script():
+    path = os.path.join(APP_DIR, "vg.js")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="ملف vg.js غير موجود بجوار main.py.")
+    return FileResponse(path, media_type="application/javascript", headers=_HOME_NO_CACHE)
+
+
+@app.get("/tiktok_vip.js", include_in_schema=False)
+async def tiktok_vip_script():
+    path = os.path.join(APP_DIR, "tiktok_vip.js")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="ملف tiktok_vip.js غير موجود بجوار main.py.")
+    return FileResponse(path, media_type="application/javascript", headers=_HOME_NO_CACHE)
+
+
+@app.get("/guide.js", include_in_schema=False)
+async def guide_script():
+    path = os.path.join(APP_DIR, "guide.js")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="ملف guide.js غير موجود بجوار main.py.")
+    return FileResponse(path, media_type="application/javascript", headers=_HOME_NO_CACHE)
+
+
+@app.get("/guide-img/{n}", include_in_schema=False)
+async def guide_image(n: int):
+    """لقطات شرح التطبيق: ضع صور باسم 1 .. 6 (png/jpg/webp) داخل مجلد guide بجوار main.py."""
+    for ext, mime in (("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("webp", "image/webp")):
+        path = os.path.join(APP_DIR, "guide", f"{int(n)}.{ext}")
+        if os.path.isfile(path):
+            return FileResponse(path, media_type=mime, headers={"Cache-Control": "public, max-age=300"})
+    raise HTTPException(status_code=404, detail="لا توجد لقطة لهذه الخطوة.")
+
+
+@app.get("/credits", tags=["7. VG Credits"])
+async def vg_credits(request: Request):
+    """رصيد النقاط الحالي، الجودات المسموحة، التكاليف، وحالة الطابور."""
+    return JSONResponse(content=vg_info(request), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/auth/login", tags=["7. VG Credits"])
+async def vg_login(request: Request, body: VipLogin):
+    ip, now = client_ip(request), time.time()
+    fails = [t for t in _login_fails.get(ip, []) if now - t < 600]
+    _login_fails[ip] = fails
+    if len(fails) >= 8:
+        raise HTTPException(status_code=429, detail="محاولات دخول كثيرة. حاول بعد عدة دقائق.")
+    name = body.user.strip()
+    expected = VIP_USERS.get(name)
+    ok = expected is not None and secrets.compare_digest(body.password.encode("utf-8"), expected.encode("utf-8"))
+    if not ok:
+        fails.append(now)
+        raise HTTPException(status_code=401, detail="اسم المستخدم أو كلمة المرور غير صحيحة.")
+    _login_fails.pop(ip, None)
+    resp = JSONResponse({"ok": True, "user": name})
+    resp.set_cookie(VIP_COOKIE, make_vip_token(name), httponly=True, samesite="lax",
+                    secure=_is_https(request), max_age=VG_VIP_DAYS * 86400)
+    return resp
+
+
+@app.post("/auth/logout", tags=["7. VG Credits"])
+async def vg_logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(VIP_COOKIE)
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# VIP عبر تيك توك: يوزر التيك توك + كود داخل البايو (إثبات ملكية الحساب) + حد أدنى للمتابعين
+# ---------------------------------------------------------------------------
+_TT_USER_RE = re.compile(r"^[A-Za-z0-9_.]{2,24}$")
+_TT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+          "Chrome/124.0.0.0 Safari/537.36")
+_tt_hits: Dict[str, List[float]] = {}
+
+
+class TikTokBody(BaseModel):
+    username: str = Field(..., max_length=120)
+
+
+def tt_clean_username(raw: str) -> Optional[str]:
+    """يقبل @user أو user أو رابط الحساب، ويرجع اليوزر بحروف صغيرة أو None."""
+    u = (raw or "").strip()
+    m = re.search(r"tiktok\.com/@([A-Za-z0-9_.]+)", u, re.I)
+    if m:
+        u = m.group(1)
+    u = u.lstrip("@").strip()
+    return u.lower() if _TT_USER_RE.match(u) else None
+
+
+def tt_code(uid: str, username: str, bucket: int) -> str:
+    """كود تحقق بدون تخزين: مشتق من جهاز المستخدم + اليوزر + نافذة زمنية (لا يمكن تخمينه بدون VG_SECRET)."""
+    return "VG-" + _sign(f"tt|{uid}|{username}|{bucket}")[:6].upper()
+
+
+def tt_valid_codes(uid: str, username: str) -> List[str]:
+    b = int(time.time() // VG_TT_CODE_WINDOW)
+    return [tt_code(uid, username, b), tt_code(uid, username, b - 1)]
+
+
+def tt_parse_profile(page: str) -> Dict[str, Any]:
+    """يستخرج البايو وعدد المتابعين من صفحة بروفايل تيك توك. يرفع LookupError لو الحساب غير موجود."""
+    m = re.search(r'<script[^>]+id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>', page, re.S)
+    if m:
+        try:
+            detail = json.loads(m.group(1)).get("__DEFAULT_SCOPE__", {}).get("webapp.user-detail", {})
+        except ValueError:
+            detail = {}
+        info = detail.get("userInfo") or {}
+        user = info.get("user") or {}
+        if user:
+            stats = info.get("stats") or {}
+            v2 = info.get("statsV2") or {}
+            fol = stats.get("followerCount", v2.get("followerCount"))
+            if fol is not None:
+                return {"bio": str(user.get("signature") or ""), "followers": int(fol),
+                        "unique_id": str(user.get("uniqueId") or "")}
+        if detail.get("statusCode") not in (None, 0):
+            raise LookupError("not_found")
+    sig = re.search(r'"signature":"((?:[^"\\]|\\.)*)"', page)
+    fol = re.search(r'"followerCount":(\d+)', page)
+    uid_ = re.search(r'"uniqueId":"([^"]+)"', page)
+    if sig and fol:
+        try:
+            bio = json.loads('"' + sig.group(1) + '"')
+        except ValueError:
+            bio = sig.group(1)
+        return {"bio": bio, "followers": int(fol.group(1)), "unique_id": uid_.group(1) if uid_ else ""}
+    raise RuntimeError("parse_failed")
+
+
+def tt_fetch_profile(username: str) -> Dict[str, Any]:
+    proxies = {"http": VG_TT_PROXY, "https": VG_TT_PROXY} if VG_TT_PROXY else None
+    r = requests.get(f"https://www.tiktok.com/@{username}", timeout=15, proxies=proxies,
+                     headers={"User-Agent": _TT_UA, "Accept-Language": "en-US,en;q=0.9",
+                              "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"})
+    if r.status_code == 404:
+        raise LookupError("not_found")
+    if r.status_code != 200:
+        raise RuntimeError(f"http_{r.status_code}")
+    return tt_parse_profile(r.text)
+
+
+def _tt_rate_limit(request: Request, per_ip: int = 20) -> None:
+    ip, now = client_ip(request), time.time()
+    hits = [t for t in _tt_hits.get(ip, []) if now - t < 600]
+    if len(hits) >= per_ip:
+        _tt_hits[ip] = hits
+        raise HTTPException(status_code=429, detail="محاولات كثيرة. حاول بعد عدة دقائق.")
+    hits.append(now)
+    _tt_hits[ip] = hits
+
+
+@app.post("/auth/tiktok/start", tags=["7. VG Credits"])
+async def tt_start(request: Request, body: TikTokBody):
+    """الخطوة 1: المستخدم يكتب يوزر تيك توك فيحصل على كود يضعه في البايو."""
+    user = tt_clean_username(body.username)
+    if not user:
+        raise HTTPException(status_code=400, detail="اكتب يوزر تيك توك صحيح (حروف إنجليزية وأرقام و _ و . فقط).")
+    if user in VG_TT_BLOCKLIST:
+        raise HTTPException(status_code=403, detail="هذا الحساب غير مسموح له بالتسجيل.")
+    _tt_rate_limit(request)
+    return JSONResponse({"ok": True, "username": user, "code": tt_valid_codes(request.state.uid, user)[0],
+                         "min_followers": VG_TT_MIN_FOLLOWERS, "minutes": VG_TT_CODE_WINDOW // 60},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/auth/tiktok/verify", tags=["7. VG Credits"])
+async def tt_verify(request: Request, body: TikTokBody):
+    """الخطوة 2: نقرأ بروفايل تيك توك، نتأكد أن الكود في البايو، ثم نفحص عدد المتابعين، ثم نفعّل VIP."""
+    user = tt_clean_username(body.username)
+    if not user:
+        raise HTTPException(status_code=400, detail="اكتب يوزر تيك توك صحيح.")
+    if user in VG_TT_BLOCKLIST:
+        raise HTTPException(status_code=403, detail="هذا الحساب غير مسموح له بالتسجيل.")
+    _tt_rate_limit(request, per_ip=12)
+    uid = request.state.uid
+    try:
+        prof = await asyncio.to_thread(tt_fetch_profile, user)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="لم نجد حساب تيك توك بهذا اليوزر (أو الحساب غير متاح للعامة).")
+    except Exception as exc:
+        print(f"[tiktok] تعذر قراءة @{user}: {type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=503, detail="تعذر قراءة حساب تيك توك الآن. انتظر دقيقة وحاول مرة أخرى.")
+    if prof.get("unique_id") and prof["unique_id"].lower() != user:
+        raise HTTPException(status_code=400, detail="اليوزر الذي ظهر من تيك توك لا يطابق ما كتبته. تأكد من كتابته بدقة.")
+
+    bio = (prof.get("bio") or "").upper()
+    if not any(code in bio for code in tt_valid_codes(uid, user)):
+        raise HTTPException(status_code=400, detail="لم نجد الكود في البايو (السيرة الذاتية). تأكد أنك حفظته في حسابك ثم أعد المحاولة (قد يتأخر التحديث دقيقة).")
+
+    followers = int(prof.get("followers", 0))
+    if user not in VG_TT_TEST_ACCOUNTS and followers < VG_TT_MIN_FOLLOWERS:
+        raise HTTPException(status_code=403, detail=(
+            f"تم التحقق أنك صاحب الحساب ✓ لكن VIP يتطلب {VG_TT_MIN_FOLLOWERS:,} متابع على الأقل "
+            f"(حسابك {followers:,}). التسجيل والاستخدام مجاني لكل الحسابات هنا: يمكنك المتابعة بالحساب المجاني."))
+
+    resp = JSONResponse({"ok": True, "user": "@" + user, "followers": followers})
+    resp.set_cookie(VIP_COOKIE, make_vip_token("tt:" + user), httponly=True, samesite="lax",
+                    secure=_is_https(request), max_age=VG_VIP_DAYS * 86400)
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# هوية الموقع: أيقونة القمر + صورة المشاركة + manifest
+# ---------------------------------------------------------------------------
+for _path, (_fname, _mime) in _SITE_ASSETS.items():
+    app.add_api_route(_path, _make_asset_handler(_fname, _mime), methods=["GET"], include_in_schema=False)
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+async def site_manifest():
+    return JSONResponse({
+        "name": SITE_NAME, "short_name": "VG", "start_url": "/", "display": "standalone", "lang": "ar", "dir": "rtl",
+        "background_color": "#0b0d12", "theme_color": "#0b0d12",
+        "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                  {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"}],
+    }, media_type="application/manifest+json", headers={"Cache-Control": "public, max-age=86400"})
+
+
+# --- نماذج Pydantic للتحقق من صحة المدخلات ---
+class TextSettingsUpdate(BaseModel):
+    font_size: int = Field(..., gt=0, description="حجم الخط (يجب أن يكون أكبر من 0)")
+    outline_size: int = Field(..., ge=0, description="سمك الحواف (0 أو أكبر)")
+    text_hex: str = Field(..., pattern=r'^#[0-9a-fA-F]{6}$', description="لون النص بصيغة HEX (e.g., #FFFFFF)")
+    outline_hex: str = Field(..., pattern=r'^#[0-9a-fA-F]{6}$', description="لون الحواف بصيغة HEX (e.g., #000000)")
+    # التوهج (Glow): اختياري حتى تظل الواجهات القديمة تعمل بدون تعديل
+    glow_size: Optional[int] = Field(None, ge=0, le=100, description="قوة/انتشار التوهج (0 = بدون توهج)")
+    glow_hex: Optional[str] = Field(None, pattern=r'^#[0-9a-fA-F]{6}$', description="لون التوهج بصيغة HEX")
+    # لون التشكيل (الحركات): اختياري؛ إن لم يُحدد أو كان فارغًا يأخذ لون النص نفسه
+    tashkeel_hex: Optional[str] = Field(None, pattern=r'^(#[0-9a-fA-F]{6})?$', description="لون التشكيل بصيغة HEX (فارغ = نفس لون النص)")
+
+class TextPositionUpdate(BaseModel):
+    x_ratio: float = Field(..., ge=0, le=1, description="الموقع الأفقي النسبي (بين 0.0 و 1.0)")
+    y_ratio: float = Field(..., ge=0, le=1, description="الموقع العمودي النسبي (بين 0.0 و 1.0)")
+
+class NewText(BaseModel):
+    text: str = Field(..., min_length=1, description="النص المراد إضافته")
+
+# --- دوال مساعدة (منطق العمل الأصلي) ---
+def get_media_duration(media_file: str) -> float:
+    """الحصول على مدة ملف وسائط (صوت أو فيديو) باستخدام ffprobe."""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", media_file],
+            capture_output=True, text=True, check=True, encoding='utf-8'
+        )
+        return float(result.stdout.strip())
+    except FileNotFoundError:
+        print("Error: ffprobe command not found. Make sure FFmpeg is installed and in your system's PATH.")
+        raise
+    except subprocess.CalledProcessError as e:
+        print(f"ffprobe error getting duration for {media_file}: {e.stderr.strip()}")
+        return 0.0
+    except ValueError as e:
+        print(f"Could not parse duration from ffprobe output for {media_file}: {e}")
+        return 0.0
+
+# ---------------------------------------------------------------------------
+# رسم النص العربي داخل الفيديو
+# المحرك الأفضل: RAQM في Pillow (تشكيل الخط نفسه كالمتصفح: حركات + وصل صحيح).
+# البديل عند غيابه: arabic_reshaper + bidi مع إصلاح الحروف المنفصلة الناقصة في الخط
+# وإبقاء الحركات ووضعها بعد حروفها.
+# ---------------------------------------------------------------------------
+import re as _re
+import unicodedata as _unicodedata
+
+_MARKS_RE = _re.compile(r"([\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+)(\S)")
+_MARKS_ONLY_RE = _re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+")
+_PRESENTATION_RANGES = ((0xFB50, 0xFDFF), (0xFE70, 0xFEFF))
+_glyph_cache = {}
+_reshaper_cache = {}
+_engine_reported = False
+
+
+def _is_presentation_form(ch):
+    code = ord(ch)
+    return any(a <= code <= b for a, b in _PRESENTATION_RANGES)
+
+
+def _uses_raqm(font):
+    layout = getattr(ImageFont, "Layout", None)
+    raqm_value = getattr(layout, "RAQM", getattr(ImageFont, "LAYOUT_RAQM", None))
+    return raqm_value is not None and getattr(font, "layout_engine", None) == raqm_value
+
+
+def _has_glyph(font, ch):
+    key = (getattr(font, "path", None), ch)
+    if key in _glyph_cache:
+        return _glyph_cache[key]
+    try:
+        mask = font.getmask(ch)
+        has = mask.getbbox() is not None
+        if has:
+            notdef = font.getmask("\uFFFF")
+            has = not (mask.size == notdef.size and mask.tobytes() == notdef.tobytes())
+    except Exception:
+        has = True
+    _glyph_cache[key] = has
+    return has
+
+
+def _get_reshaper(ligatures):
+    if ligatures not in _reshaper_cache:
+        config = {
+            "delete_harakat": False,                 # الافتراضي يحذف التشكيل!
+            "support_ligatures": ligatures,
+            "use_unshaped_instead_of_isolated": True,  # كثير من الخطوط تفتقد الأشكال المنفصلة
+        }
+        try:
+            _reshaper_cache[ligatures] = arabic_reshaper.ArabicReshaper(configuration=config)
+        except Exception:
+            _reshaper_cache[ligatures] = None
+    return _reshaper_cache[ligatures]
+
+
+def _shape_basic(line, font):
+    """تشكيل بديل لا يحتاج RAQM: يعيد سطرًا مرتبًا بصريًا جاهزًا للرسم."""
+    vis = line
+    for ligatures in (True, False):
+        reshaper = _get_reshaper(ligatures)
+        shaped = reshaper.reshape(line) if reshaper else arabic_reshaper.reshape(line)
+        vis = get_display(shaped)
+        # الترتيب البصري يضع الحركة قبل حرفها؛ نعيدها بعد الحرف ليرسمها الخط فوقه/تحته.
+        vis = _MARKS_RE.sub(lambda m: m.group(2) + m.group(1)[::-1], vis)
+        unresolved = [
+            c for c in vis
+            if _is_presentation_form(c) and not _has_glyph(font, c)
+            and len(_unicodedata.normalize("NFKC", c)) > 1
+        ]
+        if not unresolved:
+            break  # وإلا نعيد المحاولة بدون الحروف المركبة (ligatures)
+    out = []
+    for ch in vis:
+        if _is_presentation_form(ch) and not _has_glyph(font, ch):
+            base = _unicodedata.normalize("NFKC", ch)
+            if len(base) == 1 and _has_glyph(font, base):
+                ch = base  # الحرف الأساسي بدل الشكل الناقص في الخط
+        out.append(ch)
+    return "".join(out)
+
+
+def _wrap_words(text, max_width, shape, measure):
+    words = text.split()
+    lines, current = [], []
+    for word in words:
+        trial = " ".join(current + [word])
+        if current and measure(shape(trial)) > max_width:
+            lines.append(" ".join(current))
+            current = [word]
+        else:
+            current.append(word)
+    if current:
+        lines.append(" ".join(current))
+    return lines or [text]
+
+
+_BASE_KEEP_SETS = [
+    "",                                   # حذف كل الحركات
+    "\u0651\u0670",                       # إبقاء الشدة وألف الخنجر
+    "\u0651\u0670\u064E\u064F\u0650",    # + الفتحة والضمة والكسرة
+]
+_ANCHORS = {"right": "rm", "left": "lm", "center": "mm"}
+
+
+def _anchor_xy(mode, x, w):
+    return {"right": x + w / 2.0, "left": x - w / 2.0, "center": x}[mode]
+
+
+def _pick_base(display_text, font, text_kwargs, full_w, size):
+    """يختار نص الحروف (بدون الحركات أو مع بعضها) ومحاذاته بحيث يطابق النص الكامل بالبكسل."""
+    pad = int(size)
+    tw, th_ = int(full_w) + pad * 2, int(size * 2.4)
+    cx_, cy_ = tw / 2.0, th_ / 2.0
+
+    def mask(txt, mode):
+        m = Image.new('L', (tw, th_), 0)
+        ImageDraw.Draw(m).text((_anchor_xy(mode, cx_, full_w), cy_), txt, font=font, fill=255,
+                               anchor=_ANCHORS[mode], **text_kwargs)
+        return m.point(lambda v: 255 if v > 128 else 0)
+
+    full = mask(display_text, "center")
+    n_full = sum(full.histogram()[255:])
+    best = (-1.0, display_text, "center")
+    for keep in _BASE_KEEP_SETS:   # حذف كل الحركات أولًا؛ لا ننتقل لنسخة بحركات أكثر إلا إن لم تتطابق
+        cand = _re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]",
+                       lambda m: "".join(c for c in m.group(0) if c in keep), display_text)
+        cbest = (-1.0, cand, "center", False)
+        for mode in ("right", "left", "center"):
+            bm = mask(cand, mode)
+            n_b = sum(bm.histogram()[255:])
+            inter = sum(ImageChops.multiply(bm, full).histogram()[255:])
+            prec = inter / n_b if n_b else 1.0
+            rec = inter / n_full if n_full else 1.0
+            score = 2.0 * inter / (n_full + n_b) if (n_full + n_b) else 1.0   # Dice
+            if score > cbest[0]:
+                cbest = (score, cand, mode, prec >= 0.93 and rec >= 0.6)
+        if cbest[3]:
+            return cbest[1], cbest[2]
+        if cbest[0] > best[0]:
+            best = cbest[:3]
+    return (best[1], best[2]) if best[0] >= 0.6 else (display_text, "center")
+
+
+def create_text_image(text, output_path, width, height, font_size_value, outline_size_value, text_hex, outline_hex, x_ratio, y_ratio, font_path_to_use, glow_size_value=0, glow_hex="#FFFFFF", tashkeel_hex=""):
+    global _engine_reported
+    if not font_path_to_use or not os.path.exists(font_path_to_use):
+        raise FileNotFoundError(f"Font file not selected or does not exist: {font_path_to_use}")
+
+    try:
+        font = ImageFont.truetype(font_path_to_use, font_size_value)
+    except IOError:
+        raise IOError(f"Failed to load font file: {font_path_to_use}")
+
+    raqm = _uses_raqm(font)
+    if not _engine_reported:
+        _engine_reported = True
+        print("[النص] محرك الرسم: " + ("RAQM (تشكيل كامل مثل المتصفح)" if raqm else
+              "BASIC + arabic_reshaper (بديل؛ لأفضل تشكيل ثبّت libraqm/fribidi)"))
+
+    # التأكد من أن المجلد موجود قبل الحفظ
+    output_dir = os.path.dirname(output_path)
+    os.makedirs(output_dir, exist_ok=True)
+
+    text_kwargs = {"direction": "rtl", "language": "ar"} if raqm else {}
+    if raqm:
+        shape = lambda line: line
+        measure = lambda line: font.getlength(line, **text_kwargs)
+    else:
+        shape = lambda line: _shape_basic(line, font)
+        measure = lambda line: font.getlength(line)
+
+    # التفاف الأسطر الطويلة كما في المعاينة (أقصى عرض 94%) بدل أن يخرج النص من الفيديو.
+    lines = _wrap_words(text, int(width * 0.94), shape, measure)
+    line_height = int(font_size_value * 1.28)
+    x = int(x_ratio * width)
+    y = int(y_ratio * height)
+    first_y = y - (line_height * (len(lines) - 1)) / 2
+
+    img = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+
+    # --- التوهج (Glow): قناع للنص ثم تغبيش غاوسي ثم تلوين، ويوضع خلف الحواف والنص ---
+    glow_size_value = int(glow_size_value or 0)
+    if glow_size_value > 0:
+        mask = Image.new('L', (width, height), 0)
+        mdraw = ImageDraw.Draw(mask)
+        for index, line in enumerate(lines):
+            mdraw.text((x, first_y + index * line_height), shape(line), font=font, fill=255,
+                       anchor="mm", stroke_width=max(0, int(outline_size_value)), **text_kwargs)
+        box = mask.getbbox()
+        if box:
+            sigma = max(0.5, glow_size_value / 2.0)  # يطابق text-shadow blur في المتصفح
+            pad = int(sigma * 3) + 2
+            l, t = max(0, box[0] - pad), max(0, box[1] - pad)
+            r, b = min(width, box[2] + pad), min(height, box[3] + pad)
+            blurred = mask.crop((l, t, r, b)).filter(ImageFilter.GaussianBlur(sigma))
+            # طبقتان من الظل (مثل المعاينة) لتقوية الإضاءة: a2 = 1-(1-a)^2
+            blurred = blurred.point(lambda v: int(255 * (1 - (1 - v / 255.0) ** 2)))
+            rgb = tuple(int(glow_hex[i:i + 2], 16) for i in (1, 3, 5))
+            glow_tile = Image.new('RGBA', blurred.size, rgb + (0,))
+            glow_tile.putalpha(blurred)
+            img.paste(glow_tile, (l, t))
+
+    draw = ImageDraw.Draw(img)
+
+    # لون التشكيل: إن اختلف عن لون النص نرسم الحروف بلون النص والحركات بلونها.
+    tashkeel_hex = (tashkeel_hex or "").strip()
+    split_marks = bool(tashkeel_hex) and tashkeel_hex.lower() != str(text_hex).lower()
+
+    for index, line in enumerate(lines):
+        display_text = shape(line)
+        line_y = first_y + index * line_height
+        for dx in range(-outline_size_value, outline_size_value + 1):
+            for dy in range(-outline_size_value, outline_size_value + 1):
+                if dx != 0 or dy != 0:
+                    draw.text((x + dx, line_y + dy), display_text, font=font, fill=outline_hex, anchor="mm", **text_kwargs)
+        if not split_marks:
+            draw.text((x, line_y), display_text, font=font, fill=text_hex, anchor="mm", **text_kwargs)
+            continue
+        # النص كله (حروف + حركات) يُرسم كطبقة واحدة؛ الحركات = الفرق بينه وبين الحروف وحدها.
+        # الحروف تُرسم من نفس نقطة البداية (الحافة اليسرى للنص الكامل) فلا تنزاح عن الحركات أبدًا،
+        # وإن غيّر حذف الحركات تشكيل الخط (مثل لفظ الجلالة) نُبقي الحركات المؤثرة بلون النص بدل أن تتخلخل.
+        full_w = measure(display_text)
+        full_mask = Image.new('L', (width, height), 0)
+        base_mask = Image.new('L', (width, height), 0)
+        ImageDraw.Draw(full_mask).text((x, line_y), display_text, font=font, fill=255, anchor="mm", **text_kwargs)
+        bdraw = ImageDraw.Draw(base_mask)
+        words = display_text.split(' ')
+        left0 = x - full_w / 2.0
+        for k, wd in enumerate(words):   # مطابقة لكل كلمة على حدة فلا يتراكم أي فرق على باقي السطر
+            if not wd:
+                continue
+            off = measure(' '.join(words[:k]) + ' ') if k else 0.0
+            wl = measure(wd)
+            if raqm:    # RTL: الكلمة الأولى عند الحافة اليمنى
+                right = left0 + full_w - off
+                left = right - wl
+            else:       # النص المرتب بصريًا يُرسم من اليسار
+                left = left0 + off
+                right = left + wl
+            btxt, mode = _pick_base(wd, font, text_kwargs, wl, font_size_value)
+            px = {"right": right, "left": left, "center": (left + right) / 2.0}[mode]
+            bdraw.text((px, line_y), btxt, font=font, fill=255, anchor=_ANCHORS[mode], **text_kwargs)
+        # تكبير قناع الحروف قليلًا حتى لا تبقى هالة على حواف الحروف
+        base_wide = base_mask.point(lambda v: min(255, v * 3))
+        marks_mask = ImageChops.subtract(full_mask, base_wide)
+        img.paste(Image.new('RGBA', (width, height), tashkeel_hex), (0, 0), marks_mask)
+        img.paste(Image.new('RGBA', (width, height), text_hex), (0, 0), base_mask)
+    img.save(output_path)
+
+
+def missing_required_files(state) -> List[str]:
+    """أسماء الملفات الناقصة لتوليد الفيديو (بالعربية) لتظهر للمستخدم بدقة."""
+    out = []
+    if not state.audio_file_path or not os.path.isfile(state.audio_file_path):
+        out.append("ملف الصوت")
+    if not state.json_file_path or not os.path.isfile(state.json_file_path):
+        out.append("ملف JSON (النصوص والتوقيت)")
+    if not state.media_files:
+        out.append("خلفيات (صور أو فيديوهات)")
+    if not state.font_file_path or not os.path.isfile(state.font_file_path):
+        out.append("الخط الافتراضي (TTF/OTF)")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# توليد الفيديو على دفعات صغيرة (ذاكرة ثابتة حتى 4K على سيرفر 1GB) + التأثيرات
+# ---------------------------------------------------------------------------
+TEXT_EFFECTS = {"none", "fade", "slide_up", "slide_down", "slide_left", "slide_right"}
+IMAGE_EFFECTS = {"none", "zoom_in", "zoom_out", "pan_left", "pan_right"}
+CHUNK_SECONDS = max(4, _env_int("CHUNK_SECONDS", 15))      # أقصى طول للدفعة الواحدة
+CHUNK_MAX_SEGS = max(1, _env_int("CHUNK_MAX_SEGS", 6))     # أقصى عدد مقاطع نصية في الدفعة
+CHUNK_MAX_BG = max(1, _env_int("CHUNK_MAX_BG", 2))         # أقصى عدد خلفيات (صور/فيديوهات) مفتوحة معًا
+IMAGE_XFADE = 0.5                                          # مدة المزج بين صورتين (ث)
+
+
+def x264_params(width: int, height: int) -> str:
+    """إعدادات x264 مقتصدة في الرام: 2K/4K أخف بكثير (بدون lookahead/B-frames)."""
+    threads = FFMPEG_THREADS if FFMPEG_THREADS > 0 else 2
+    if width * height >= 2560 * 1440:
+        return f"threads={threads}:sliced-threads=1:rc-lookahead=0:mbtree=0:ref=1:bframes=0:sync-lookahead=0"
+    return f"threads={threads}:rc-lookahead=10:ref=2:bframes=2:sync-lookahead=0"
+
+
+def crop_text_png(path: str):
+    """يقصّ صورة النص على حدود الكتابة فقط (يوفّر ذاكرة هائلة على 4K) ويرجع (x, y) أو None إن كانت فارغة."""
+    with Image.open(path) as im:
+        im = im.convert("RGBA")
+        bbox = im.getchannel("A").getbbox()
+        if not bbox:
+            return None
+        pad = 2
+        left, top = max(0, bbox[0] - pad), max(0, bbox[1] - pad)
+        right, bottom = min(im.width, bbox[2] + pad), min(im.height, bbox[3] + pad)
+        im.crop((left, top, right, bottom)).save(path)
+    return left, top
+
+
+def plan_chunks(seg_times: List, nf: int, fps: int, no_cut: Optional[List] = None, bg_times: Optional[List] = None) -> List:
+    """يقسم الفيديو إلى نوافذ (إطار بداية، إطار نهاية) بحدود زمنية وعدد مقاطع نصية.
+    no_cut: فترات (a, b) لا يُقطع داخلها حتى لا تبدأ دفعة في منتصف تلاشٍ (fade)."""
+    no_cut = no_cut or []
+    chunks, f0 = [], 0
+    while f0 < nf:
+        t0 = f0 / fps
+        f1 = min(nf, f0 + int(CHUNK_SECONDS * fps))
+        t1 = f1 / fps
+        overlapping = sorted(e for (s_, e) in seg_times if e > t0 and s_ < t1)
+        if len(overlapping) > CHUNK_MAX_SEGS:
+            f1 = max(f0 + 1, min(f1, int(math.ceil(overlapping[CHUNK_MAX_SEGS - 1] * fps))))
+        bg_ov = sorted(e for (s_, e) in (bg_times or []) if e > t0 and s_ < f1 / fps)
+        if len(bg_ov) > CHUNK_MAX_BG:   # لا أكثر من خلفيتين مفتوحتين معًا (يوفّر ذاكرة على 4K)
+            f1 = max(f0 + 1, min(f1, int(math.ceil(bg_ov[CHUNK_MAX_BG - 1] * fps))))
+        moved = True
+        while moved and f1 < nf:
+            moved = False
+            for a, b in no_cut:
+                if a + 1e-6 < f1 / fps < b - 1e-6:
+                    f1 = min(nf, int(math.ceil(b * fps)))
+                    moved = True
+        chunks.append((f0, f1))
+        f0 = f1
+    return chunks
+
+
+def text_fx_chain(effect: str, d: float, s: float, e: float, t0: float, t1: float, fps: int,
+                  x0: int, y0: int, height: int, width: int):
+    """سلسلة فلاتر نص مقطع داخل نافذة [t0,t1): كل الأزمنة محلية للنافذة، والتأثير متصل بين النوافذ."""
+    d = max(0.05, min(float(d), (e - s) / 2.5))
+    ls, le = max(s, t0) - t0, min(e, t1) - t0
+    n = int(math.ceil(max(0.0, le - ls) * fps)) + 2
+    vf = f"format=rgba,loop=loop={n}:size=1,setpts=N/({fps}*TB)+{ls:.4f}/TB"
+    if s + d > t0:
+        vf += f",fade=t=in:st={s - t0:.4f}:d={d:.4f}:alpha=1"
+    if e - d < t1:
+        vf += f",fade=t=out:st={e - d - t0:.4f}:d={d:.4f}:alpha=1"
+    x, y = str(x0), str(y0)
+    ease = f"pow(1-min(1,max(0,(t-({s - t0:.4f}))/{d:.4f})),2)"
+    if effect == "slide_up":
+        y = f"{y0}+{height * 0.06:.1f}*{ease}"
+    elif effect == "slide_down":
+        y = f"{y0}-{height * 0.06:.1f}*{ease}"
+    elif effect == "slide_left":
+        x = f"{x0}+{width * 0.08:.1f}*{ease}"
+    elif effect == "slide_right":
+        x = f"{x0}-{width * 0.08:.1f}*{ease}"
+    return vf, x, y
+
+
+def bg_image_chain(idx: int, label: str, span, t0: float, t1: float, w: int, h: int, fps: int,
+                   scale_filter: str, effect: str, fade: bool, is_last: bool) -> str:
+    """خلفية صورة داخل نافذة: Ken Burns متصل بين النوافذ + مزج تدريجي. إدخال الصورة إطار واحد (بلا -loop)."""
+    b0, b1x, _ = span
+    gs, ge = max(b0, t0), min(b1x, t1)
+    ls = gs - t0
+    n = max(1, int(round((ge - gs) * fps)))
+    off = int(round((gs - b0) * fps))
+    total = max(2, int(round((b1x - b0) * fps)))
+    parts = [f"[{idx}:v]{scale_filter}"]
+    if effect in IMAGE_EFFECTS and effect != "none":
+        k = 2 if max(w, h) <= 1280 else (1.5 if max(w, h) <= 1920 else (1.2 if max(w, h) <= 2560 else 1.0))
+        cx, cy = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
+        if effect == "zoom_in":
+            z, x, y = f"1+0.15*(on+{off})/{total}", cx, cy
+        elif effect == "zoom_out":
+            z, x, y = f"1.15-0.15*(on+{off})/{total}", cx, cy
+        elif effect == "pan_left":
+            z, x, y = "1.12", f"(iw-iw/zoom)*(on+{off})/{total}", cy
+        else:
+            z, x, y = "1.12", f"(iw-iw/zoom)*(1-(on+{off})/{total})", cy
+        if k > 1.0:
+            parts.append(f"scale=trunc(iw*{k}/2)*2:trunc(ih*{k}/2)*2")
+        parts.append(f"zoompan=z='{z}':x='{x}':y='{y}':d={n}:s={w}x{h}:fps={fps}")
+    else:
+        parts.append(f"loop=loop={n}:size=1")
+    parts.append(f"setpts=N/({fps}*TB)+{ls:.4f}/TB")
+    if fade:
+        parts.append("format=yuva420p")
+        if b0 + IMAGE_XFADE > t0:
+            parts.append(f"fade=t=in:st={b0 - t0:.4f}:d={IMAGE_XFADE:.3f}:alpha=1")
+        if is_last and b1x - IMAGE_XFADE < t1:
+            parts.append(f"fade=t=out:st={b1x - IMAGE_XFADE - t0:.4f}:d={IMAGE_XFADE:.3f}:alpha=1")
+    else:
+        parts.append("format=yuv420p")
+    return ",".join(parts) + f"[{label}]"
+
+
+def build_video_items(mode: str, durs: List[float], clip_len: float, total: float) -> List:
+    """جدول عرض الفيديوهات: (رقم الملف, بداية عامة, نهاية عامة, مدة الملف)."""
+    n, items, t, i = len(durs), [], 0.0, 0
+    while t < total - 1e-6:
+        d = durs[i % n]
+        length = clip_len if mode == "sequence" else d
+        items.append((i % n, t, min(t + length, total), d))
+        t += length
+        i += 1
+    return items
+
+
+def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[str]:
+    """أمر ffmpeg لنافذة واحدة من الفيديو (فيديو فقط، الصوت يُضاف في النهاية)."""
+    fps, w, h = c["fps"], c["w"], c["h"]
+    t0, t1 = f0 / fps, f1 / fps
+    length = t1 - t0
+    inputs: List[str] = []
+    parts: List[str] = [f"color=c=black:s={w}x{h}:r={fps}:d={length:.4f},format=yuv420p[base]"]
+    count = {"in": 0, "lab": 0}
+
+    def add_input(path: str, pre: Optional[List[str]] = None) -> int:
+        inputs.extend((pre or []) + ["-i", path])
+        count["in"] += 1
+        return count["in"] - 1
+
+    cur = "[base]"
+
+    def overlay(stream: str, opts: str) -> None:
+        nonlocal cur
+        count["lab"] += 1
+        nxt = f"[o{count['lab']}]"
+        # عند تفعيل Bloom نركّب الطبقات بصيغة RGB (gbrp) بدل yuv420p: التركيب بـ 4:2:0 يُضعف ألوان
+        # النص الرفيع المشبع (كالأحمر) قبل العتبة فيقل توهجه عن المعاينة.
+        _fmt = ":format=gbrp" if int(c.get("bloom", 0) or 0) > 0 else ""
+        parts.append(f"{cur}{stream}overlay={opts}{_fmt}{nxt}")
+        cur = nxt
+
+    # ---- الخلفية ----
+    if c["bg_kind"] == "images":
+        spans = c["spans"]
+        for k, span in enumerate(spans):
+            b0, b1x, mi = span
+            if b1x <= t0 or b0 >= t1:
+                continue
+            idx = add_input(c["media"][mi])
+            parts.append(bg_image_chain(idx, f"bg{k}", span, t0, t1, w, h, fps, c["scale_filter"],
+                                        c["image_effect"], c["image_fade"], k == len(spans) - 1))
+            overlay(f"[bg{k}]", f"0:0:enable='between(t,{max(b0, t0) - t0:.4f},{min(b1x, t1) - t0:.4f})'")
+    else:
+        for k, (mi, g0, g1, src_dur) in enumerate(c["video_items"]):
+            if g1 <= t0 or g0 >= t1:
+                continue
+            gs, ge = max(g0, t0), min(g1, t1)
+            span_len, ls = ge - gs, gs - t0
+            src_off = max(0.0, min(gs - g0, max(0.0, src_dur - 0.1)))
+            pre = ["-ss", f"{src_off:.3f}"] if src_off > 0.01 else []
+            idx = add_input(c["media"][mi], pre)
+            parts.append(f"[{idx}:v]fps={fps},{c['scale_filter']},format=yuv420p,"
+                         f"tpad=stop_mode=clone:stop_duration={span_len:.3f},trim=duration={span_len:.4f},"
+                         f"setpts=PTS-STARTPTS+{ls:.4f}/TB[vid{k}]")
+            overlay(f"[vid{k}]", f"0:0:enable='between(t,{ls:.4f},{ls + span_len:.4f})'")
+
+    # ---- نصوص المقاطع ----
+    for seg in c["segs"]:
+        s, e = seg["start"], seg["end"]
+        if e <= t0 or s >= t1:
+            continue
+        idx = add_input(seg["png"])
+        ls, le = max(s, t0) - t0, min(e, t1) - t0
+        if c["text_effect"] != "none":
+            vf, ox, oy = text_fx_chain(c["text_effect"], c["text_dur"], s, e, t0, t1, fps, seg["x"], seg["y"], h, w)
+            parts.append(f"[{idx}:v]{vf}[tx{idx}]")
+            overlay(f"[tx{idx}]", f"x='{ox}':y='{oy}':enable='between(t,{ls:.4f},{le:.4f})'")
+        else:
+            overlay(f"[{idx}:v]", f"x={seg['x']}:y={seg['y']}:enable='between(t,{ls:.4f},{le:.4f})'")
+
+    # ---- نصوص إضافية ثابتة ----
+    for ex in c["extras"]:
+        idx = add_input(ex["png"])
+        overlay(f"[{idx}:v]", f"x={ex['x']}:y={ex['y']}")
+
+    # ---- توهج (Bloom) على الفيديو كله: خلفية + نصوص معًا ----
+    bloom = int(c.get("bloom", 0) or 0)
+    if bloom > 0:
+        s_ = max(1, min(100, bloom)) / 100.0
+        q = 4                                                   # نغبّش نسخة مصغّرة (أسرع بكثير وأنعم)
+        sig_w = w * (0.010 + 0.040 * s_) / q                    # هالة واسعة
+        sig_t = w * (0.003 + 0.008 * s_) / q                    # هالة ضيقة قريبة من الحواف
+        gain = 1 + 3.2 * s_                                     # تضخيم الإضاءة (شدة التوهج)
+        opacity = min(1.0, 0.35 + 0.65 * s_)
+        # عتبة خطية دقيقة (نفس معاينة المتصفح): صفر تحت 50% من السطوع وتصل للكامل عند 83% — بدون تنعيم curves
+        th = "lutrgb=r='clip(val*3.03-386.3,0,255)':g='clip(val*3.03-386.3,0,255)':b='clip(val*3.03-386.3,0,255)'"
+        gx = f"clip(val*{gain:.2f},0,255)"
+        # مهم: العتبة تُطبَّق على الدقة الكاملة *قبل* التصغير (مثل المعاينة: عتبة ثم تغبيش).
+        # لو صغّرنا أولًا فإن النص الرفيع يمتزج مع الأسود فيهبط سطوعه تحت العتبة ويختفي توهجه،
+        # بينما الخلفيات الكبيرة الساطعة فقط تبقى فوق العتبة.
+        parts.append(f"{cur}format=gbrp,split=2[bl_a][bl_s]")
+        parts.append(f"[bl_s]{th},scale={max(2, w // q)}:{max(2, h // q)}:flags=area,split=2[bl_s1][bl_s2]")
+        parts.append(f"[bl_s1]gblur=sigma={max(1.0, sig_t):.2f}:steps=2[bl_t]")
+        parts.append(f"[bl_s2]gblur=sigma={max(1.0, sig_w):.2f}:steps=2[bl_w]")
+        parts.append(f"[bl_t][bl_w]blend=all_mode=addition,lutrgb=r='{gx}':g='{gx}':b='{gx}',scale={w}:{h}:flags=bilinear[bl_c]")
+        parts.append(f"[bl_a][bl_c]blend=all_mode=screen:all_opacity={opacity:.3f},format=yuv420p[bloomed]")
+        cur = "[bloomed]"
+
+    # ---- علامة مائية (القمر) للحساب المجاني: آخر طبقة فوق كل شيء وبعد التوهج ----
+    wm = c.get("watermark")
+    if wm:
+        widx = add_input(wm)
+        wm_h = max(24, int(min(w, h) * 0.13))
+        mg = max(8, int(min(w, h) * 0.025))
+        wx = f"{mg}" if VG_WATERMARK_POS in ("tl", "bl") else f"main_w-overlay_w-{mg}"
+        wy = f"{mg}" if VG_WATERMARK_POS in ("tl", "tr") else f"main_h-overlay_h-{mg}"
+        parts.append(f"[{widx}:v]format=rgba,scale=-1:{wm_h},colorchannelmixer=aa={VG_WATERMARK_OPACITY:.2f}[wm]")
+        parts.append(f"{cur}[wm]overlay=x={wx}:y={wy}[wmk]")
+        cur = "[wmk]"
+
+    nf = f1 - f0
+    return ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "1", "-nostats",
+            *inputs, "-filter_complex", ";".join(parts), "-map", cur, "-frames:v", str(nf),
+            "-c:v", "libx264", "-preset", FFMPEG_PRESET, "-x264-params", c["x264"],
+            "-pix_fmt", "yuv420p", "-r", str(fps), "-f", "matroska", out_path]
+
+
+async def _do_generate_video_impl(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int, fx: Optional[Dict[str, Any]] = None, vip: bool = False):
+    """الدالة الفعلية لتوليد الفيديو، تعمل في الخلفية."""
+    _missing = missing_required_files(state)
+    if _missing:
+        state.generation_status = {"status": "failed", "message": "ملفات ناقصة: " + "، ".join(_missing) + ". ارفعها أولًا ثم أعد المحاولة.", "filename": output_filename}
+        return
+    fx = fx or {}
+    text_effect = fx.get("text_effect", "none") if fx.get("text_effect") in TEXT_EFFECTS else "none"
+    try:
+        tfx_dur = max(0.1, min(2.0, float(fx.get("text_effect_dur", 0.4))))
+    except (TypeError, ValueError):
+        tfx_dur = 0.4
+    image_effect = fx.get("image_effect", "none") if fx.get("image_effect") in IMAGE_EFFECTS else "none"
+    image_fade = bool(fx.get("image_fade", False))
+    try:
+        bloom = max(0, min(100, int(fx.get("bloom", 0))))
+    except (TypeError, ValueError):
+        bloom = 0
+    print(f"[Bloom v4 - عتبة قبل التصغير] قوة توهج الفيديو كله = {bloom}")
+
+    state.generation_status = {"status": "processing", "message": "Reading input files...", "filename": output_filename}
+    try:
+        with open(state.json_file_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        state.generation_status = {"status": "failed", "message": f"Error reading JSON file: {e}", "filename": output_filename}
+        return
+
+    state.generation_status = {"status": "processing", "message": "Calculating video dimensions and duration...", "filename": output_filename}
+    resolutions = {"SD": (640, 480), "HD": (1280, 720), "FullHD": (1920, 1080), "2K": (2560, 1440), "4K": (3840, 2160)}
+    base_width, base_height = resolutions.get(quality, (1920, 1080))
+    
+    width, height = (max(base_width, base_height), min(base_width, base_height)) if design == "يوتيوب" else (min(base_width, base_height), max(base_width, base_height))
+    
+    try:
+        audio_duration = await asyncio.to_thread(get_media_duration, state.audio_file_path)
+        if audio_duration == 0:
+            # الخطأ يحدث هنا، لذا نضع رسالة واضحة
+            state.generation_status = {"status": "failed", "message": "Could not determine audio duration. The audio file might be corrupt or unsupported.", "filename": output_filename}
+            return
+    except FileNotFoundError:
+        state.generation_status = {"status": "failed", "message": "FFprobe not found. Make sure FFmpeg is installed and in your system's PATH.", "filename": output_filename}
+        return
+    
+    # Normalize segment timestamps before using them in FFmpeg filters.
+    # Some transcript JSON files contain null/missing segment end times.
+    # Infer those from the next valid start (or audio duration for the last segment)
+    # so a None value cannot crash generation.
+    if not isinstance(data, list):
+        state.generation_status = {"status": "failed", "message": "ملف JSON يجب أن يحتوي على قائمة مقاطع.", "filename": output_filename}
+        return
+
+    normalized_data = []
+    previous_end = 0.0
+    for idx, segment in enumerate(data):
+        if not isinstance(segment, dict):
+            continue
+        try:
+            start = float(segment.get("start"))
+            if not math.isfinite(start):
+                start = previous_end
+        except (TypeError, ValueError):
+            start = previous_end
+        start = max(0.0, min(start, audio_duration))
+
+        end_value = segment.get("end")
+        try:
+            end = float(end_value)
+            if not math.isfinite(end):
+                raise ValueError("invalid end")
+        except (TypeError, ValueError):
+            end = None
+            # Use the next segment's start when valid, otherwise audio duration.
+            for next_segment in data[idx + 1:]:
+                if isinstance(next_segment, dict):
+                    try:
+                        candidate = float(next_segment.get("start"))
+                        if math.isfinite(candidate) and candidate > start:
+                            end = candidate
+                            break
+                    except (TypeError, ValueError):
+                        pass
+            if end is None:
+                end = audio_duration
+
+        end = max(0.0, min(end, audio_duration))
+        if end <= start:
+            # Drop invalid/zero-duration segments instead of emitting broken FFmpeg timing.
+            continue
+        cleaned = dict(segment)
+        cleaned["start"] = start
+        cleaned["end"] = end
+        normalized_data.append(cleaned)
+        previous_end = end
+
+    data = normalized_data
+    if not data:
+        state.generation_status = {"status": "failed", "message": "لا توجد مقاطع نصية بتوقيتات صالحة داخل ملف JSON.", "filename": output_filename}
+        return
+
+    # --- تعديل مهم: إنشاء مجلد مؤقت فرعي لكل عملية توليد ---
+    run_temp_dir = os.path.join(state.temp_dir, "run_" + os.urandom(4).hex())
+    if os.path.exists(run_temp_dir):
+        shutil.rmtree(run_temp_dir)
+    os.makedirs(run_temp_dir)
+
+    # --- إصلاح خطأ FileNotFoundError: نسخ الملفات المطلوبة إلى مجلد التشغيل ---
+    try:
+        # نسخ ملف الصوت
+        run_audio_path = os.path.join(run_temp_dir, os.path.basename(state.audio_file_path))
+        await asyncio.to_thread(shutil.copy, state.audio_file_path, run_audio_path)
+
+        # نسخ ملف الخط الرئيسي
+        run_font_path = os.path.join(run_temp_dir, os.path.basename(state.font_file_path))
+        await asyncio.to_thread(shutil.copy, state.font_file_path, run_font_path)
+
+        # نسخ ملفات الوسائط
+        run_media_files = []
+        for media_file in state.media_files:
+            dest_path = os.path.join(run_temp_dir, os.path.basename(media_file))
+            await asyncio.to_thread(shutil.copy, media_file, dest_path)
+            run_media_files.append(dest_path)
+    except (FileNotFoundError, TypeError) as e:
+        state.generation_status = {"status": "failed", "message": f"Error copying required files to temp directory: {e}", "filename": output_filename}
+        return
+
+    # 1. إنشاء صور النصوص (تُقصّ على حدود الكتابة لتقليل الذاكرة)
+    state.generation_status = {"status": "processing", "message": "جاري تجهيز صور النصوص...", "filename": output_filename, "progress": 5}
+    main_text_settings = next((item for item in state.extra_texts if item['id'] == 0), None)
+    if not main_text_settings:
+        state.generation_status = {"status": "failed", "message": "Main text settings not initialized.", "filename": output_filename}
+        shutil.rmtree(run_temp_dir, ignore_errors=True)
+        return
+
+    overlays = state.text_overlays if fx.get("use_overlays") else None
+    if overlays and (overlays.get("width"), overlays.get("height")) != (width, height):
+        print(f"[النص] أبعاد صور الاستوديو {overlays.get('width')}x{overlays.get('height')} لا تطابق {width}x{height}؛ سيُستخدم الرسم من السيرفر.")
+        overlays = None
+    used_ov = 0
+
+    def _ov_copy(kind, key, dest_png):
+        """ينسخ صورة الاستوديو الجاهزة ويرجع (x, y) أو None إن لم توجد."""
+        if not overlays:
+            return None
+        table = overlays.get(kind, {})
+        ent = table.get(key) or (table.get(key.strip()) if isinstance(key, str) else None)
+        if not ent or not os.path.isfile(ent["path"]):
+            return None
+        shutil.copyfile(ent["path"], dest_png)
+        return ent["x"], ent["y"]
+
+    seg_items = []
+    try:
+        for i, segment in enumerate(data):
+            png = os.path.join(run_temp_dir, f"main_text_{i}.png")
+            main_font_to_use = main_text_settings['font_path_specific'] or run_font_path
+            ov_pos = _ov_copy("main", str(segment.get("text", "")), png)
+            if ov_pos:
+                used_ov += 1
+                seg_items.append({"start": min(segment['start'], audio_duration), "end": min(segment['end'], audio_duration),
+                                  "png": png, "x": ov_pos[0], "y": ov_pos[1]})
+                continue
+            await asyncio.to_thread(create_text_image, segment["text"], png, width, height, main_text_settings['font_size'], main_text_settings['outline_size'], main_text_settings['text_hex'], main_text_settings['outline_hex'], main_text_settings['x_ratio'], main_text_settings['y_ratio'], main_font_to_use, main_text_settings.get('glow_size', 0), main_text_settings.get('glow_hex', '#FFFFFF'), main_text_settings.get('tashkeel_hex', ''))
+            pos = await asyncio.to_thread(crop_text_png, png)
+            if pos:
+                seg_items.append({"start": min(segment['start'], audio_duration), "end": min(segment['end'], audio_duration),
+                                  "png": png, "x": pos[0], "y": pos[1]})
+            if i % 10 == 0:
+                state.generation_status["progress"] = 5 + int(20 * i / max(1, len(data)))
+
+        extra_items = []
+        for item in state.extra_texts:
+            if not item['is_main']:
+                png = os.path.join(run_temp_dir, f"extra_text_{item['id']}.png")
+                font_to_use = item['font_path_specific'] or run_font_path
+                ov_pos = _ov_copy("extra", str(item['id']), png)
+                if ov_pos:
+                    used_ov += 1
+                    extra_items.append({"png": png, "x": ov_pos[0], "y": ov_pos[1]})
+                    continue
+                await asyncio.to_thread(create_text_image, item['text'], png, width, height, item['font_size'], item['outline_size'], item['text_hex'], item['outline_hex'], item['x_ratio'], item['y_ratio'], font_to_use, item.get('glow_size', 0), item.get('glow_hex', '#FFFFFF'), item.get('tashkeel_hex', ''))
+                pos = await asyncio.to_thread(crop_text_png, png)
+                if pos:
+                    extra_items.append({"png": png, "x": pos[0], "y": pos[1]})
+        if overlays:
+            print(f"[النص] استُخدمت {used_ov} صورة نص من الاستوديو (مطابقة للمعاينة).")
+    except Exception as e:
+        state.generation_status = {"status": "failed", "message": f"Error creating text image: {e}", "filename": output_filename}
+        shutil.rmtree(run_temp_dir, ignore_errors=True)
+        return
+
+    # 2. خطة الخلفية
+    fps = max(1, int(fps))
+    nf = max(1, int(math.ceil(audio_duration * fps - 1e-6)))
+    scale_filter = (f"scale='if(gte(iw/ih,{width}/{height}),-1,{width})':'if(gte(iw/ih,{width}/{height}),{height},-1)',crop={width}:{height}"
+                    if scale_mode == "center_crop"
+                    else f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2")
+    media_mode = 'images' if run_media_files[0].lower().endswith(('.png', '.jpg', '.jpeg')) else 'videos'
+    num_media = len(run_media_files)
+    ctx: Dict[str, Any] = {
+        "fps": fps, "w": width, "h": height, "scale_filter": scale_filter, "media": run_media_files,
+        "segs": seg_items, "extras": extra_items, "x264": x264_params(width, height),
+        "text_effect": text_effect, "text_dur": tfx_dur, "image_effect": image_effect,
+        "image_fade": image_fade, "bg_kind": media_mode, "bloom": bloom,
+        # الحساب المجاني فقط: علامة القمر المائية (VIP بدون علامة)
+        "watermark": (VG_WATERMARK_FILE if (not vip and os.path.isfile(VG_WATERMARK_FILE)) else None),
+    }
+    plan = state.media_plan if (state.media_plan and len(state.media_plan) == num_media) else None
+    if media_mode == 'images' and plan:
+        spans_, t_, k_ = [], 0.0, 0
+        while t_ < audio_duration - 1e-6 and k_ < 2000:
+            e_ = min(t_ + plan[k_ % num_media], audio_duration)
+            last_ = e_ >= audio_duration - 1e-6
+            spans_.append((t_, (min(e_ + IMAGE_XFADE, audio_duration) if (image_fade and not last_) else e_), k_ % num_media))
+            t_, k_ = e_, k_ + 1
+        ctx["spans"] = spans_
+    elif media_mode == 'images':
+        if num_media == 1:
+            ctx["spans"] = [(0.0, audio_duration, 0)]
+        else:
+            starts = [0.0] + [sg['start'] for sg in data[1:]]
+            ends = starts[1:] + [audio_duration]
+            raw = list(zip(starts, ends))
+            ctx["spans"] = [(a, (min(b + IMAGE_XFADE, audio_duration) if (image_fade and k < len(raw) - 1) else b), k % num_media)
+                            for k, (a, b) in enumerate(raw) if b - a > 0.05]
+    else:
+        durs = []
+        for mf in run_media_files:
+            try:
+                d = await asyncio.to_thread(get_media_duration, mf)
+            except Exception:
+                d = 0.0
+            durs.append(d if d > 0.5 else 10.0)
+        if plan:
+            items_, t_, k_ = [], 0.0, 0
+            while t_ < audio_duration - 1e-6 and k_ < 2000:
+                i_ = k_ % num_media
+                items_.append((i_, t_, min(t_ + plan[i_], audio_duration), durs[i_]))
+                t_ += plan[i_]
+                k_ += 1
+            ctx["video_items"] = items_
+        else:
+            ctx["video_items"] = build_video_items(video_mode, durs, float(video_clip_duration), audio_duration)
+
+    no_cut: List = []
+    if text_effect != "none":
+        for sg in seg_items:
+            dd = max(0.05, min(tfx_dur, (sg["end"] - sg["start"]) / 2.5))
+            no_cut += [(sg["start"], sg["start"] + dd), (sg["end"] - dd, sg["end"])]
+    if media_mode == 'images' and image_fade:
+        for (b0, b1x, _m) in ctx["spans"]:
+            no_cut += [(b0, b0 + IMAGE_XFADE), (b1x - IMAGE_XFADE, b1x)]
+    bg_times = ([(b0, b1x) for (b0, b1x, _m) in ctx["spans"]] if media_mode == 'images'
+                else [(g0, g1) for (_m, g0, g1, _d) in ctx["video_items"]])
+    chunks = plan_chunks([(sg["start"], sg["end"]) for sg in seg_items], nf, fps, no_cut, bg_times)
+    if not shutil.which("ffmpeg"):
+        state.generation_status = {"status": "failed", "message": "لم يتم العثور على FFmpeg. ثبّت FFmpeg وأضفه إلى PATH ثم أعد تشغيل المشروع.", "filename": output_filename}
+        shutil.rmtree(run_temp_dir, ignore_errors=True)
+        return
+
+    output_path = os.path.join(state.output_dir, output_filename).replace('\\', '/')
+    piece_paths: List[str] = []
+    state.generation_status = {"status": "processing", "message": f"جاري الترميز على {len(chunks)} دفعة...", "filename": output_filename, "progress": 30}
+
+    async def run_ffmpeg(cmd: List[str], on_progress=None):
+        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        err_chunks: List[bytes] = []
+
+        async def read_err():
+            while True:
+                chunk = await proc.stderr.read(8192)
+                if not chunk:
+                    break
+                err_chunks.append(chunk)
+                while sum(len(p) for p in err_chunks) > 256 * 1024:
+                    err_chunks.pop(0)
+        err_task = asyncio.create_task(read_err())
+        try:
+            async for raw in proc.stdout:
+                line = raw.decode("utf-8", errors="replace").strip()
+                if on_progress and line.startswith("out_time_us="):
+                    try:
+                        on_progress(int(line.split("=", 1)[1]) / 1_000_000.0)
+                    except ValueError:
+                        pass
+            rc = await proc.wait()
+            await err_task
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            raise
+        return rc, b"".join(err_chunks).decode("utf-8", errors="replace").strip()
+
+    def fail(rc: int, err: str, where: str) -> None:
+        if rc in (-9, 137):
+            msg = ("نفدت ذاكرة السيرفر أثناء الترميز (تم إنهاء FFmpeg). خفّض الجودة (مثلًا FullHD بدل 4K) أو قلّل الـ FPS، "
+                   "أو قلّل CHUNK_SECONDS في المتغيرات.")
+        else:
+            msg = f"FFmpeg فشل ({where}). التفاصيل: " + (err[-6000:] or f"رمز الخروج: {rc}")
+        state.generation_status = {"status": "failed", "message": msg, "filename": output_filename}
+
+    try:
+        for ci, (f0, f1) in enumerate(chunks):
+            piece = os.path.join(run_temp_dir, f"piece_{ci:04d}.mkv")
+            cmd = build_chunk_cmd(f0, f1, piece, ctx)
+
+            def on_prog(sec, f0=f0, ci=ci):
+                pct = 30 + int(min(1.0, (f0 / fps + sec) / max(0.1, nf / fps)) * 66)
+                state.generation_status.update({"progress": min(96, pct),
+                                                "message": f"جاري الترميز: الدفعة {ci + 1} من {len(chunks)} ({min(96, pct)}%)"})
+            rc, err = await run_ffmpeg(cmd, on_prog)
+            if rc != 0 or not os.path.isfile(piece) or os.path.getsize(piece) == 0:
+                fail(rc, err, f"الدفعة {ci + 1}/{len(chunks)}")
+                return
+            piece_paths.append(piece)
+
+        # دمج الدفعات + إضافة الصوت
+        state.generation_status.update({"progress": 97, "message": "جاري دمج الدفعات وإضافة الصوت..."})
+        list_path = os.path.join(run_temp_dir, "pieces.txt")
+        with open(list_path, "w", encoding="utf-8") as lf:
+            for pth in piece_paths:
+                lf.write("file '" + pth.replace("\\", "/").replace("'", "'\\''") + "'\n")
+        mux_cmd = ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list_path,
+                   "-i", run_audio_path, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+                   "-c:a", "aac", "-b:a", "192k", "-t", f"{audio_duration:.3f}", "-movflags", "+faststart", output_path]
+        rc, err = await run_ffmpeg(mux_cmd)
+        if rc != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
+            fail(rc, err, "الدمج النهائي")
+            return
+        state.generation_status = {"status": "completed", "message": "اكتمل توليد الفيديو بنجاح.", "filename": output_filename, "progress": 100}
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        state.generation_status = {"status": "failed", "message": f"حدث خطأ أثناء التوليد: {type(exc).__name__}: {exc}", "filename": output_filename}
+    finally:
+        shutil.rmtree(run_temp_dir, ignore_errors=True)
+
+async def do_generate_video(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int, fx: Optional[Dict[str, Any]] = None, vip: bool = False, charge: Optional[Dict[str, Any]] = None):
+    """غلاف آمن: طابور (حد أقصى للمهام المتزامنة) + تنظيف + منع بقاء الواجهة في processing."""
+    try:
+        if JOB_GATE.locked():
+            state.generation_status = {
+                "status": "processing",
+                "message": "في الطابور: يوجد فيديو آخر قيد التوليد، سيبدأ فيديوك تلقائياً بعده...",
+                "filename": output_filename,
+                "progress": 0,
+            }
+        async with JOB_GATE.slot(vip):
+            await _do_generate_video_impl(state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration, fx, vip)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        state.generation_status = {
+            "status": "failed",
+            "message": f"حدث خطأ غير متوقع أثناء التوليد: {type(exc).__name__}: {exc}",
+            "filename": output_filename,
+        }
+    finally:
+        # استرداد النقاط لو لم يكتمل الفيديو (فشل أو خطأ).
+        if state.generation_status.get("status") != "completed":
+            vg_refund(charge)
+        # حذف أي مجلدات عمل مؤقتة متبقية بعد الفشل المبكر.
+        for leftover in glob.glob(os.path.join(state.temp_dir, "run_*")):
+            shutil.rmtree(leftover, ignore_errors=True)
+
+
+# --- نقاط النهاية (API Endpoints) ---
+
+@app.post("/upload/json", tags=["1. Upload Files"])
+async def upload_json_file(*, state: AppState = Depends(get_state), file: UploadFile = File(..., description="ملف JSON يحتوي على مقاطع النص والتوقيت")):
+    """
+    تحميل ملف JSON. سيتم حفظه مؤقتاً على الخادم.
+    """
+    if not file.filename.endswith('.json'):
+        raise HTTPException(status_code=400, detail="Invalid file type. Please upload a .json file.")
+    
+    temp_path = os.path.join(state.temp_dir, clean_filename(file.filename))
+    await save_upload(file, temp_path)
+    
+    state.json_file_path = temp_path
+    return JSONResponse(content={"message": "JSON file uploaded successfully", "path": temp_path})
+
+
+@app.get("/filter/surahs", tags=["1. Upload Files"])
+async def get_filter_surah_options():
+    """إرجاع أسماء السور حتى يختار المستخدم المرجع المناسب للتفريغ."""
+    surahs = get_filter_surahs()
+    return {"reference": os.path.basename(FILTER_REFERENCE_PATH),
+            "surahs": [{"order": item["order"], "display": item["display"], "name": item["name"]} for item in surahs]}
+
+
+@app.post("/filter/transcript", tags=["1. Upload Files"])
+async def filter_transcript_to_json(*, state: AppState = Depends(get_state), 
+    file: Optional[UploadFile] = File(None, description="ملف التفريغ النصي (TXT أو SRT) الذي يحتوي على توقيتات"),
+    surah_orders: str = Form("", description="أرقام السور المحددة مفصولة بفواصل (اتركها فارغة مع auto_surah=true للاكتشاف التلقائي)"),
+    auto_surah: bool = Form(False, description="اكتشاف السورة/السور تلقائيًا من التفريغ نفسه"),
+    keep_unmatched: bool = Form(False, description="إبقاء الكلام خارج المصحف كمقاطع مستقلة (لا يُدخَل داخل نص آية)"),
+    use_asr: bool = Form(False, description="استخدام نتيجة التفريغ التلقائي (Whisper) بدل رفع ملف"),
+    display_mode: str = Form("smart", description="طريقة عرض النص: smart (الجزء المقروء مع إكمال العبارة) | part (الجزء المقروء فقط) | ayah (الآية كاملة)"),
+    merge_parts: bool = Form(True, description="جمع الأجزاء المتتالية من نفس الآية في مقطع واحد"),
+    absorb_repeats: bool = Form(False, description="دمج تكرار القارئ في المقطع الظاهر بالفعل (يبقى النص ظاهرًا أثناء التكرار)"),
+    keep_waqf: bool = Form(False, description="إظهار علامات الوقف (ۖ ۗ ۚ) في النص"),
+):
+    """تصحيح التفريغ وتحويله إلى JSON واعتماده مباشرةً لعملية توليد الفيديو."""
+    if use_asr:
+        if not state.asr_srt_text:
+            raise HTTPException(status_code=400, detail="لا توجد نتيجة تفريغ تلقائي جاهزة. شغّل التفريغ التلقائي أولًا.")
+        audio_stem = os.path.splitext(os.path.basename(state.audio_file_path or "transcript"))[0] or "transcript"
+        filename = audio_stem + ".srt"
+    else:
+        if file is None:
+            raise HTTPException(status_code=400, detail="ارفع ملف التفريغ أو استخدم التفريغ التلقائي.")
+        filename = os.path.basename(file.filename or "transcript.txt")
+        if not filename.lower().endswith((".txt", ".srt")):
+            raise HTTPException(status_code=400, detail="ارفع ملف تفريغ بصيغة TXT أو SRT.")
+
+    try:
+        selected_orders = []
+        for value in surah_orders.split(","):
+            value = value.strip()
+            if value:
+                order = int(value)
+                if order not in selected_orders:
+                    selected_orders.append(order)
+        if not selected_orders and not auto_surah:
+            raise ValueError("اختر سورة واحدة على الأقل قبل بدء الفلترة.")
+
+        if display_mode not in transcript_filter.DISPLAY_MODES:
+            raise ValueError("طريقة عرض النص غير معروفة.")
+        display_opts = {"mode": display_mode, "merge_parts": merge_parts,
+                        "absorb_repeats": absorb_repeats, "keep_waqf": keep_waqf}
+
+        all_surahs = get_filter_surahs()
+        surahs_by_order = {item["order"]: item for item in all_surahs}
+        missing_orders = [order for order in selected_orders if order not in surahs_by_order]
+        if missing_orders:
+            raise ValueError("اختيار السور يحتوي على رقم غير صحيح.")
+        selected_surahs = [surahs_by_order[order] for order in selected_orders]
+
+        if use_asr:
+            transcript_text = state.asr_srt_text
+        else:
+            raw_content = await file.read()
+            transcript_text = None
+            for encoding in ("utf-8-sig", "utf-8", "cp1256"):
+                try:
+                    transcript_text = raw_content.decode(encoding)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if transcript_text is None:
+                raise ValueError("تعذر قراءة ملف التفريغ. احفظه بترميز UTF-8 ثم أعد المحاولة.")
+
+        input_tokens, untimed_lines = transcript_filter.parse_timestamped_transcript(transcript_text)
+        if not input_tokens:
+            raise ValueError("ملف التفريغ لا يحتوي على توقيتات مفهومة مثل [00:00] أو 00:00:01,800 --> 00:00:04,720.")
+
+        if auto_surah and not selected_surahs:
+            detected = await asyncio.to_thread(transcript_filter.detect_surahs, input_tokens, all_surahs)
+            if not detected:
+                raise ValueError("تعذّر اكتشاف السورة تلقائيًا من التفريغ. اختر السورة يدويًا.")
+            selected_surahs = detected
+        alignment = await asyncio.to_thread(transcript_filter.align_with_fallback, input_tokens, selected_surahs, all_surahs)
+        if auto_surah and not alignment.get("note"):
+            alignment["note"] = "تم اكتشاف السورة تلقائيًا: " + alignment["surah"]["display"]
+        corrected_text = transcript_filter.render_corrected_text(
+            input_tokens, alignment, keep_unmatched=keep_unmatched, **display_opts
+        )
+        json_segments = transcript_filter.build_json_segments(
+            input_tokens, alignment, keep_unmatched=keep_unmatched, **display_opts
+        )
+        pass_info = transcript_filter.summarize_passes(input_tokens, alignment)
+        if not json_segments:
+            raise ValueError("لم ينتج عن الفلترة أي مقاطع JSON. راجع ملف التفريغ والسور المحددة.")
+        report_text = transcript_filter.build_report(input_tokens, alignment, untimed_lines)
+
+        source_stem = os.path.splitext(filename)[0] or "transcript"
+        virtual_input_path = os.path.join(state.temp_dir, source_stem + ".txt")
+        json_path = transcript_filter.unique_output_path(virtual_input_path, output_ext=".json")
+        text_path = transcript_filter.unique_output_path(virtual_input_path, output_ext=".txt")
+        report_path = transcript_filter.unique_output_path(
+            virtual_input_path, output_ext="_تقرير.txt", suffix="_مصحح"
+        )
+
+        with open(json_path, "w", encoding="utf-8") as output_file:
+            json.dump(json_segments, output_file, ensure_ascii=False, indent=2)
+        with open(text_path, "w", encoding="utf-8") as output_file:
+            output_file.write(corrected_text)
+        with open(report_path, "w", encoding="utf-8") as output_file:
+            output_file.write(report_text)
+
+        # أهم نقطة في الدمج: JSON الناتج يصبح تلقائيًا هو ملف النصوص المستخدم في توليد الفيديو.
+        state.json_file_path = json_path
+
+        return {
+            "message": "تم تصحيح التفريغ وتحويله إلى JSON واعتماده تلقائيًا للتوليد.",
+            "json_filename": os.path.basename(json_path),
+            "text_filename": os.path.basename(text_path),
+            "report_filename": os.path.basename(report_path),
+            "json_download_url": f"/filter/download/{os.path.basename(json_path)}",
+            "text_download_url": f"/filter/download/{os.path.basename(text_path)}",
+            "report_download_url": f"/filter/download/{os.path.basename(report_path)}",
+            "surah": alignment["surah"]["display"],
+            "coverage": round(alignment["coverage"] * 100, 1),
+            "matched_input": alignment["matched_input"],
+            "total_input": len(input_tokens),
+            "segments_count": len(json_segments),
+            "kept_unmatched": keep_unmatched,
+            "display_mode": display_mode,
+            "passes": len(pass_info),
+            "repeats": transcript_filter.count_repeats(pass_info),
+            "note": alignment.get("note"),
+        }
+    except HTTPException:
+        raise
+    except (ValueError, UnicodeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"حدث خطأ أثناء فلترة التفريغ: {exc}")
+
+
+@app.get("/filter/download/{filename}", tags=["1. Upload Files"])
+async def download_filtered_output(*, state: AppState = Depends(get_state), filename: str):
+    """تنزيل ملفات JSON وTXT والتقرير الناتجة من الفلترة."""
+    safe_filename = os.path.basename(filename)
+    if safe_filename != filename:
+        raise HTTPException(status_code=400, detail="اسم الملف غير صالح.")
+    output_path = os.path.join(state.temp_dir, safe_filename)
+    if not os.path.isfile(output_path):
+        raise HTTPException(status_code=404, detail="الملف المطلوب غير موجود أو انتهت الجلسة.")
+    if safe_filename.lower().endswith(".json"):
+        media_type = "application/json"
+    else:
+        media_type = "text/plain; charset=utf-8"
+    return FileResponse(output_path, media_type=media_type, filename=safe_filename)
+
+
+# ---------------------------------------------------------------------------
+# التفريغ التلقائي للصوت (Whisper) — يغذّي أداة الفلترة مباشرة
+# ---------------------------------------------------------------------------
+async def run_asr_job(state: "AppState", model_name: str, vad: bool, duration: float, vip: bool = False):
+    """يعمل في الخلفية، ويشترك مع توليد الفيديو في نفس الطابور حتى لا تنفد الرام."""
+    audio_path = state.audio_file_path
+    try:
+        if JOB_GATE.locked():
+            state.asr_status = {"status": "processing", "progress": 0,
+                                "message": "في الطابور: توجد عملية ثقيلة أخرى، سيبدأ التفريغ بعدها تلقائيًا..."}
+        async with JOB_GATE.slot(vip):
+            state.asr_status = {"status": "processing", "progress": 1, "message": "بدء التفريغ..."}
+
+            def progress(pct: int, msg: str):
+                state.asr_status = {"status": "processing", "progress": pct, "message": msg}
+
+            result = await asyncio.to_thread(
+                asr.transcribe_words, audio_path, model_name, MODELS_DIR, duration,
+                ASR_CPU_THREADS, vad, progress,
+            )
+        words = result["words"]
+        if not words:
+            state.asr_status = {"status": "failed", "progress": 0,
+                                "message": "لم يتعرف Whisper على أي كلام في الملف الصوتي. جرّب إيقاف فلترة الصمت (VAD) أو تأكد من الملف."}
+            return
+        state.asr_words = words
+        state.asr_segments = result["segments"]
+        state.asr_srt_text = asr.words_to_srt(words)
+
+        stem = os.path.splitext(os.path.basename(audio_path))[0] or "audio"
+        srt_name = clean_filename(stem + "_تفريغ.srt")
+        json_name = clean_filename(stem + "_كلمات.json")
+        with open(os.path.join(state.temp_dir, srt_name), "w", encoding="utf-8") as f:
+            f.write(state.asr_srt_text)
+        with open(os.path.join(state.temp_dir, json_name), "w", encoding="utf-8") as f:
+            json.dump(words, f, ensure_ascii=False, indent=2)
+        state.asr_status = {
+            "status": "completed", "progress": 100,
+            "message": f"اكتمل التفريغ: {len(words)} كلمة.",
+            "words": len(words), "duration": round(duration, 1), "model": model_name,
+            "srt_download_url": f"/filter/download/{srt_name}",
+            "words_download_url": f"/filter/download/{json_name}",
+        }
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        state.asr_status = {"status": "failed", "progress": 0,
+                            "message": f"فشل التفريغ: {type(exc).__name__}: {exc}"}
+
+
+async def run_asr_job_charged(state: "AppState", model_name: str, vad: bool, duration: float, vip: bool, charge: Dict[str, Any]):
+    """يشغّل التفريغ ويستردّ النقاط تلقائيًا لو لم يكتمل."""
+    try:
+        await run_asr_job(state, model_name, vad, duration, vip)
+    finally:
+        if state.asr_status.get("status") != "completed":
+            vg_refund(charge)
+
+
+@app.get("/transcribe/models", tags=["1. Upload Files"])
+async def transcribe_models():
+    return {
+        "available": asr.is_available(),
+        "default": asr.DEFAULT_MODEL,
+        "models": [{"id": k, "label": v} for k, v in asr.MODELS.items()],
+        "max_minutes": MAX_ASR_MINUTES,
+    }
+
+
+@app.post("/transcribe/start", tags=["1. Upload Files"])
+async def transcribe_start(
+    background_tasks: BackgroundTasks,
+    request: Request,
+    *, state: AppState = Depends(get_state),
+    model: str = Form(asr.DEFAULT_MODEL),
+    vad: bool = Form(True),
+):
+    """بدء تفريغ ملف الصوت المرفوع في الخطوة 1 (نفس الصوت المستخدم في الفيديو)."""
+    if not asr.is_available():
+        raise HTTPException(status_code=503, detail="مكتبة faster-whisper غير مثبتة على الخادم.")
+    if model not in asr.MODELS:
+        raise HTTPException(status_code=400, detail="موديل غير مدعوم.")
+    if not state.audio_file_path or not os.path.isfile(state.audio_file_path):
+        raise HTTPException(status_code=400, detail="ارفع ملف الصوت أولًا (في نفس الخطوة).")
+    if state.asr_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="التفريغ قيد التنفيذ بالفعل.")
+    try:
+        duration = await asyncio.to_thread(get_media_duration, state.audio_file_path)
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail="ffprobe غير موجود على الخادم.")
+    if duration <= 0:
+        raise HTTPException(status_code=400, detail="تعذر قراءة مدة الصوت. الملف قد يكون تالفًا.")
+    if duration > MAX_ASR_MINUTES * 60:
+        raise HTTPException(status_code=413, detail=f"الصوت أطول من الحد المسموح للتفريغ التلقائي ({MAX_ASR_MINUTES} دقيقة). قسّم الملف.")
+
+    vip = read_vip(request) is not None
+    if not vip and duration > VG_FREE_MAX_SECONDS:
+        raise HTTPException(status_code=413, detail=f"الحد الأقصى للتفريغ في الحساب العادي {VG_FREE_MAX_SECONDS // 60} دقائق. قسّم الملف أو سجّل دخول VIP.")
+    charge = vg_charge(request, "ASR")
+
+    state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
+    state.asr_status = {"status": "processing", "progress": 0, "message": "تم قبول الطلب..."}
+    background_tasks.add_task(run_asr_job_charged, state, model, vad, duration, vip, charge)
+    return JSONResponse(status_code=202, content={"message": "بدأ التفريغ في الخلفية.", "check_status_url": "/transcribe/status"})
+
+
+@app.get("/transcribe/status", tags=["1. Upload Files"])
+async def transcribe_status(*, state: AppState = Depends(get_state)):
+    return JSONResponse(content=state.asr_status,
+                        headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
+
+@app.post("/transcribe/use-raw", tags=["1. Upload Files"])
+async def transcribe_use_raw(
+    *, state: AppState = Depends(get_state),
+    words_per_segment: int = Form(0, ge=0, le=30),
+):
+    """اعتماد التفريغ كما هو (بدون فلترة بالمصحف) كملف JSON للفيديو — مثل أداة نصوص.py."""
+    if not state.asr_words:
+        raise HTTPException(status_code=400, detail="لا توجد نتيجة تفريغ تلقائي جاهزة.")
+    segments = asr.words_to_json_segments(state.asr_words, state.asr_segments, words_per_segment)
+    if not segments:
+        raise HTTPException(status_code=400, detail="لم ينتج أي مقاطع.")
+    stem = os.path.splitext(os.path.basename(state.audio_file_path or "audio"))[0] or "audio"
+    json_name = clean_filename(f"{stem}_نصوص.json")
+    json_path = os.path.join(state.temp_dir, json_name)
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(segments, f, ensure_ascii=False, indent=2)
+    state.json_file_path = json_path
+    return {
+        "message": "تم اعتماد التفريغ كما هو (بدون فلترة) كملف JSON للتوليد.",
+        "segments_count": len(segments),
+        "json_download_url": f"/filter/download/{json_name}",
+    }
+
+
+VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv", ".3gp")
+
+
+def extract_audio_from_video(video_path: str, out_path: str):
+    """استخراج مسار الصوت من فيديو إلى ملف m4a (AAC)."""
+    cmd = ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-i", video_path,
+           "-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "192k", out_path]
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if res.returncode != 0 or not os.path.isfile(out_path):
+        raise RuntimeError((res.stderr or "").strip()[-300:] or "ffmpeg فشل في استخراج الصوت.")
+
+
+@app.post("/upload/audio", tags=["1. Upload Files"])
+async def upload_audio_file(
+    *, state: AppState = Depends(get_state),
+    file: UploadFile = File(..., description="ملف الصوت أو الفيديو (يُستخرج صوته)"),
+    use_video_as_background: bool = Form(False, description="عند رفع فيديو: إضافته أيضًا كخلفية للفيديو"),
+):
+    """
+    تحميل ملف الصوت. لو الملف فيديو يتم استخراج الصوت منه تلقائيًا (ويُستخدم للتفريغ والفلترة)،
+    ويمكن اختياريًا إضافة الفيديو نفسه كخلفية.
+    """
+    safe_name = clean_filename(file.filename)
+    temp_path = os.path.join(state.temp_dir, safe_name)
+    await save_upload(file, temp_path)
+
+    is_video = safe_name.lower().endswith(VIDEO_EXTS)
+    video_added = False
+    if is_video:
+        if not shutil.which("ffmpeg"):
+            raise HTTPException(status_code=503, detail="ffmpeg غير موجود على الخادم.")
+        stem = os.path.splitext(safe_name)[0] or "audio"
+        audio_path = os.path.join(state.temp_dir, clean_filename(stem + "_صوت.m4a"))
+        try:
+            await asyncio.to_thread(extract_audio_from_video, temp_path, audio_path)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"تعذر استخراج الصوت من الفيديو (قد لا يحتوي على صوت): {exc}")
+        if use_video_as_background:
+            state.media_files = [temp_path]
+            state.media_plan = None
+            video_added = True
+        final_audio = audio_path
+    else:
+        final_audio = temp_path
+
+    state.audio_file_path = final_audio
+    # صوت جديد = تفريغ قديم لم يعد صالحًا
+    state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
+    state.asr_status = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
+    return JSONResponse(content={
+        "message": "Audio file uploaded successfully" if not is_video else "تم رفع الفيديو واستخراج الصوت منه",
+        "path": final_audio, "from_video": is_video, "video_added_as_background": video_added,
+    })
+
+@app.post("/upload/font", tags=["1. Upload Files"])
+async def upload_font_file(*, state: AppState = Depends(get_state), file: UploadFile = File(..., description="ملف الخط الافتراضي (TTF/OTF)")):
+    """
+    تحميل ملف الخط الافتراضي العام.
+    """
+    if not (file.filename.lower().endswith('.ttf') or file.filename.lower().endswith('.otf')):
+        raise HTTPException(status_code=400, detail="Invalid file type. Please upload a .ttf or .otf file.")
+        
+    temp_path = os.path.join(state.temp_dir, clean_filename(file.filename))
+    await save_upload(file, temp_path)
+        
+    state.font_file_path = temp_path
+    return JSONResponse(content={"message": "Global font file uploaded successfully", "path": temp_path})
+
+class FontSelect(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    text_id: Optional[int] = None   # بدون text_id = الخط الافتراضي العام لكل النصوص
+
+
+@app.get("/fonts/list", tags=["1. Upload Files"])
+async def fonts_list(*, state: AppState = Depends(get_state)):
+    """الخطوط الجاهزة + الخط المستخدم حاليًا (عام ولكل نص). الخط المرفوع يدويًا يظهر باسم مرفوع."""
+    def current(path: Optional[str]) -> str:
+        if not path:
+            return ""
+        if os.path.dirname(os.path.abspath(path)) == os.path.abspath(fonts_dir()):
+            return os.path.basename(path)
+        return "__uploaded__"
+    return JSONResponse(content={
+        "fonts": [{"file": n, "label": font_label(n)} for n in list_bundled_fonts()],
+        "default": os.path.basename(default_font_path() or ""),
+        "dir": fonts_dir(), "dir_exists": os.path.isdir(fonts_dir()),
+        "global": current(state.font_file_path),
+        "texts": {str(t["id"]): current(t.get("font_path_specific")) for t in state.extra_texts},
+    }, headers=_NO_CACHE)
+
+
+@app.post("/fonts/select", tags=["1. Upload Files"])
+async def fonts_select(*, state: AppState = Depends(get_state), body: FontSelect):
+    """اختيار خط جاهز: للكل (بدون text_id) أو لنص واحد."""
+    path = bundled_font_path(body.name)
+    if not path:
+        raise HTTPException(status_code=404, detail="هذا الخط غير موجود في قائمة الخطوط.")
+    if body.text_id is None:
+        state.font_file_path = path
+        return {"message": "تم اختيار الخط الافتراضي.", "name": body.name}
+    item = next((t for t in state.extra_texts if t["id"] == body.text_id), None)
+    if item is None:
+        raise HTTPException(status_code=404, detail="النص المطلوب غير موجود.")
+    item["font_path_specific"] = path
+    return {"message": "تم تطبيق الخط على النص.", "name": body.name, "text_id": body.text_id}
+
+
+@app.post("/upload/media", tags=["1. Upload Files"])
+async def upload_media_files(*, state: AppState = Depends(get_state), files: List[UploadFile] = File(..., description="ملفات الوسائط (صور أو فيديوهات) للخلفية")):
+    """
+    تحميل ملفات وسائط متعددة (صور أو فيديوهات).
+    """
+    if not files:
+        raise HTTPException(status_code=400, detail="No media files were provided.")
+
+    allowed_image_ext = (".png", ".jpg", ".jpeg")
+    allowed_video_ext = (".mp4", ".mov", ".mkv", ".webm", ".avi")
+    extensions = [os.path.splitext(file.filename or "")[1].lower() for file in files]
+    if any(ext not in allowed_image_ext + allowed_video_ext for ext in extensions):
+        raise HTTPException(status_code=400, detail="Unsupported media type. Use PNG/JPG images or MP4/MOV/MKV/WEBM/AVI videos.")
+    kinds = {"images" if ext in allowed_image_ext else "videos" for ext in extensions}
+    if len(kinds) != 1:
+        raise HTTPException(status_code=400, detail="Upload images and videos separately; do not mix both in one generation.")
+
+    state.media_files = []
+    state.media_plan = None
+    for file in files:
+        safe_name = clean_filename(file.filename, "media")
+        temp_path = os.path.join(state.temp_dir, safe_name)
+        await save_upload(file, temp_path)
+        state.media_files.append(temp_path)
+    return JSONResponse(content={"message": f"{len(files)} media files uploaded.", "paths": state.media_files})
+
+@app.post("/fetch/pexels", tags=["2. Fetch Media"])
+def fetch_from_pexels(*, state: AppState = Depends(get_state), 
+    query: str,
+    media_type: Literal["videos", "photos"] = Query(...),
+    count: int = Query(10, ge=1, le=80)
+):
+    """
+    جلب صور أو فيديوهات من Pexels حسب كلمة البحث.
+    """
+    if not state.pexels_api_key:
+        raise HTTPException(status_code=503, detail="PEXELS_API_KEY is not configured. Set it as an environment variable.")
+
+    existing_kinds = {
+        "images" if path.lower().endswith((".png", ".jpg", ".jpeg")) else "videos"
+        for path in state.media_files
+    }
+    requested_kind = "videos" if media_type == "videos" else "images"
+    if existing_kinds and existing_kinds != {requested_kind}:
+        raise HTTPException(status_code=400, detail="The selected Pexels media type does not match the media already loaded. Reset or upload matching media first.")
+
+    headers = {"Authorization": state.pexels_api_key}
+    url = f"https://api.pexels.com/{'videos' if media_type == 'videos' else 'v1'}/search"
+    params = {"query": query, "per_page": count, "orientation": "portrait"}
+
+    try:
+        response = requests.get(url, headers=headers, params=params, timeout=20)
+        response.raise_for_status()
+        results = response.json()
+        media_list = results.get(media_type, [])
+        if not media_list:
+            raise HTTPException(status_code=404, detail=f"No results found for '{query}'.")
+
+        if os.path.exists(state.pexels_temp_dir):
+            shutil.rmtree(state.pexels_temp_dir)
+        os.makedirs(state.pexels_temp_dir)
+
+        downloaded_files = []
+        for i, item in enumerate(media_list):
+            if media_type == 'videos':
+                link = next((f['link'] for f in item['video_files'] if f['quality'] == 'hd'), item['video_files'][0]['link'])
+                ext = ".mp4"
+            else:
+                link = item['src']['large2x']
+                ext = ".jpg"
+            
+            file_path = os.path.join(state.pexels_temp_dir, f"pexels_{i}{ext}")
+            with requests.get(link, stream=True) as r:
+                r.raise_for_status()
+                with open(file_path, 'wb') as f:
+                    for chunk in r.iter_content(chunk_size=8192):
+                        f.write(chunk)
+            downloaded_files.append(file_path)
+        
+        state.media_files.extend(downloaded_files)
+        state.media_plan = None
+        return JSONResponse(content={"message": f"Successfully fetched and added {len(downloaded_files)} files from Pexels.", "new_files": downloaded_files})
+
+    except requests.exceptions.RequestException as e:
+        raise HTTPException(status_code=500, detail=f"Failed to connect to Pexels API: {e}")
+
+@app.get("/composition/preview", tags=["3. Manage Texts"])
+async def get_composition_preview_data(*, state: AppState = Depends(get_state), ):
+    """بيانات أولية للمعاينة المباشرة في Composition داخل المتصفح."""
+    sample_text = "بسم الله الرحمن الرحيم"
+    has_json = bool(state.json_file_path and os.path.isfile(state.json_file_path))
+    if has_json:
+        try:
+            with open(state.json_file_path, "r", encoding="utf-8-sig") as input_file:
+                segments = json.load(input_file)
+            if isinstance(segments, list) and segments and isinstance(segments[0], dict):
+                sample_text = str(segments[0].get("text") or sample_text)
+        except Exception:
+            # المعاينة لا توقف اللوحة إذا كان ملف JSON غير قابل للقراءة.
+            has_json = False
+
+    media = []
+    for index, media_path in enumerate(state.media_files):
+        if not os.path.isfile(media_path):
+            continue
+        extension = os.path.splitext(media_path)[1].lower()
+        kind = "video" if extension in (".mp4", ".mov", ".mkv", ".webm", ".avi") else "image"
+        media.append({"index": index, "name": os.path.basename(media_path), "kind": kind})
+    return {"sample_text": sample_text, "has_json": has_json, "media": media}
+
+
+@app.get("/preview/media/{media_index}", tags=["3. Manage Texts"])
+async def preview_composition_media(request: Request, *, state: AppState = Depends(get_state), media_index: int):
+    """تقديم ملف الخلفية المحدد للمعاينة فقط دون تنزيله."""
+    if media_index < 0 or media_index >= len(state.media_files):
+        raise HTTPException(status_code=404, detail="ملف الخلفية غير موجود.")
+    media_path = state.media_files[media_index]
+    if not os.path.isfile(media_path):
+        raise HTTPException(status_code=404, detail="ملف الخلفية غير متاح.")
+    media_type = mimetypes.guess_type(media_path)[0] or "application/octet-stream"
+    return _range_file_response(request, media_path, media_type)
+
+
+@app.get("/preview/font/{text_id}", tags=["3. Manage Texts"])
+async def preview_composition_font(*, state: AppState = Depends(get_state), text_id: int):
+    """تقديم الخط المحدد للنص للمتصفح حتى تكون المعاينة أقرب إلى الناتج."""
+    text_config = next((item for item in state.extra_texts if item["id"] == text_id), None)
+    if text_config is None:
+        raise HTTPException(status_code=404, detail="النص المطلوب غير موجود.")
+    font_path = text_config.get("font_path_specific") or state.font_file_path
+    if not font_path or not os.path.isfile(font_path):
+        raise HTTPException(status_code=404, detail="لم يتم رفع خط مخصص؛ سيتم استخدام خط المعاينة الافتراضي.")
+    extension = os.path.splitext(font_path)[1].lower()
+    media_type = "font/otf" if extension == ".otf" else "font/ttf"
+    return FileResponse(font_path, media_type=media_type)
+
+
+@app.get("/texts", tags=["3. Manage Texts"])
+async def get_all_texts(*, state: AppState = Depends(get_state), ):
+    """
+    الحصول على قائمة بجميع النصوص الحالية (الرئيسي والإضافية).
+    """
+    return state.extra_texts
+
+@app.post("/texts", tags=["3. Manage Texts"])
+async def add_extra_text(*, state: AppState = Depends(get_state), new_text: NewText):
+    """
+    إضافة نص إضافي جديد.
+    """
+    new_id = state.next_extra_text_id
+    state.next_extra_text_id += 1
+    
+    text_config = {
+        "id": new_id,
+        "text": new_text.text,
+        "is_main": False,
+        "x_ratio": 0.5, "y_ratio": 0.5, "font_size": 30, "outline_size": 2,
+        "text_hex": "#FFFFFF", "outline_hex": "#000000",
+        "glow_size": 0, "glow_hex": "#FFFFFF", "tashkeel_hex": "", "font_path_specific": ""
+    }
+    state.extra_texts.append(text_config)
+    return text_config
+
+@app.delete("/texts/{text_id}", tags=["3. Manage Texts"])
+async def delete_extra_text(*, state: AppState = Depends(get_state), text_id: int):
+    """
+    حذف نص إضافي محدد. لا يمكن حذف النص الرئيسي (id=0).
+    """
+    if text_id == 0:
+        raise HTTPException(status_code=400, detail="Cannot delete the main text (id=0).")
+    
+    text_to_remove = next((item for item in state.extra_texts if item['id'] == text_id), None)
+    if not text_to_remove:
+        raise HTTPException(status_code=404, detail=f"Text with id {text_id} not found.")
+        
+    state.extra_texts.remove(text_to_remove)
+    return {"message": f"Text with id {text_id} deleted."}
+
+@app.put("/texts/{text_id}/settings", tags=["3. Manage Texts"])
+async def update_text_settings(*, state: AppState = Depends(get_state), text_id: int, settings: TextSettingsUpdate):
+    """
+    تحديث إعدادات (الحجم، الألوان) لنص محدد.
+    """
+    text_to_update = next((item for item in state.extra_texts if item['id'] == text_id), None)
+    if not text_to_update:
+        raise HTTPException(status_code=404, detail=f"Text with id {text_id} not found.")
+    
+    text_to_update.update(settings.dict(exclude_none=True))
+    return text_to_update
+
+@app.put("/texts/{text_id}/position", tags=["3. Manage Texts"])
+async def update_text_position(*, state: AppState = Depends(get_state), text_id: int, position: TextPositionUpdate):
+    """
+    تحديث موقع نص محدد.
+    """
+    text_to_update = next((item for item in state.extra_texts if item['id'] == text_id), None)
+    if not text_to_update:
+        raise HTTPException(status_code=404, detail=f"Text with id {text_id} not found.")
+        
+    text_to_update.update(position.dict())
+    return text_to_update
+
+@app.post("/texts/{text_id}/font", tags=["3. Manage Texts"])
+async def set_specific_font_for_text(*, state: AppState = Depends(get_state), text_id: int, file: UploadFile = File(..., description="ملف الخط المخصص للنص المحدد")):
+    """
+    تحديد خط مخصص لنص معين.
+    """
+    text_to_update = next((item for item in state.extra_texts if item['id'] == text_id), None)
+    if not text_to_update:
+        raise HTTPException(status_code=404, detail=f"Text with id {text_id} not found.")
+
+    if not (file.filename.lower().endswith('.ttf') or file.filename.lower().endswith('.otf')):
+        raise HTTPException(status_code=400, detail="Invalid file type. Please upload a .ttf or .otf file.")
+        
+    temp_path = os.path.join(state.temp_dir, f"font_{text_id}_{clean_filename(file.filename)}")
+    await save_upload(file, temp_path)
+        
+    text_to_update['font_path_specific'] = temp_path
+    return text_to_update
+
+@app.delete("/texts/{text_id}/font", tags=["3. Manage Texts"])
+async def reset_specific_font_for_text(*, state: AppState = Depends(get_state), text_id: int):
+    """
+    إزالة الخط المخصص من نص معين ليعود لاستخدام الخط الافتراضي.
+    """
+    text_to_update = next((item for item in state.extra_texts if item['id'] == text_id), None)
+    if not text_to_update:
+        raise HTTPException(status_code=404, detail=f"Text with id {text_id} not found.")
+    
+    text_to_update['font_path_specific'] = ""
+    return text_to_update
+
+
+# ---------------------------------------------------------------------------
+# استوديو التصميم (صفحة مستقلة /studio): تعديل النصوص والتوقيت ومعاينة بالصوت والخلفية
+# ---------------------------------------------------------------------------
+_NO_CACHE = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache", "Expires": "0"}
+_VIDEO_EXT = (".mp4", ".mov", ".mkv", ".webm", ".avi")
+
+
+@app.get("/studio", include_in_schema=False)
+async def studio_page(request: Request):
+    return _html_page("studio.html", request, _NO_CACHE)
+
+
+def _clean_word_starts(v: Any) -> Optional[List[float]]:
+    """توقيت بداية كل كلمة (قائمة أرقام منتهية) أو None."""
+    if not isinstance(v, list) or not v or len(v) > 2000:
+        return None
+    try:
+        out = [round(float(x), 3) for x in v]
+    except (TypeError, ValueError):
+        return None
+    return out if all(math.isfinite(x) for x in out) else None
+
+
+def _studio_read_segments(state: "AppState") -> List[Dict[str, Any]]:
+    path = state.json_file_path
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except Exception:
+        return []
+    out: List[Dict[str, Any]] = []
+    if not isinstance(data, list):
+        return out
+    for seg in data:
+        if not isinstance(seg, dict):
+            continue
+        try:
+            start = float(seg.get("start"))
+        except (TypeError, ValueError):
+            continue
+        try:
+            end = float(seg.get("end"))
+        except (TypeError, ValueError):
+            end = None
+        if not math.isfinite(start):
+            continue
+        item = {k: v for k, v in seg.items() if isinstance(v, (str, int, float, bool)) or v is None}
+        item["start"], item["end"] = start, (end if end is not None and math.isfinite(end) else None)
+        item["text"] = str(seg.get("text") or "")
+        ws = _clean_word_starts(seg.get("word_starts"))
+        if ws:
+            item["word_starts"] = ws
+        out.append(item)
+    # مقطع بلا نهاية: ينتهي عند بداية التالي (نفس منطق التوليد)
+    for i, item in enumerate(out):
+        if item["end"] is None or item["end"] <= item["start"]:
+            nxt = next((o["start"] for o in out[i + 1:] if o["start"] > item["start"]), None)
+            item["end"] = nxt if nxt is not None else item["start"] + 2.0
+    return out
+
+
+@app.get("/studio/data", tags=["3. Manage Texts"])
+async def studio_data(*, state: AppState = Depends(get_state)):
+    """كل ما يحتاجه الاستوديو في طلب واحد: المقاطع، الصوت، الخلفيات، النصوص وإعداداتها."""
+    segments = await asyncio.to_thread(_studio_read_segments, state)
+    audio = {"available": False, "name": None, "duration": 0.0}
+    if state.audio_file_path and os.path.isfile(state.audio_file_path):
+        try:
+            duration = await asyncio.to_thread(get_media_duration, state.audio_file_path)
+        except FileNotFoundError:
+            duration = 0.0
+        audio = {"available": True, "name": os.path.basename(state.audio_file_path), "duration": duration}
+    media = []
+    for index, media_path in enumerate(state.media_files):
+        if os.path.isfile(media_path):
+            kind = "video" if os.path.splitext(media_path)[1].lower() in _VIDEO_EXT else "image"
+            item = {"index": index, "name": os.path.basename(media_path), "kind": kind}
+            if kind == "video":
+                try:
+                    item["duration"] = await asyncio.to_thread(get_media_duration, media_path)
+                except Exception:
+                    item["duration"] = 0.0
+            media.append(item)
+    plan = state.media_plan if (state.media_plan and len(state.media_plan) == len(media)) else []
+    return JSONResponse(content={
+        "segments": segments,
+        "audio": audio,
+        "media": media,
+        "media_plan": plan,
+        "texts": state.extra_texts,
+        "has_font": bool(state.font_file_path and os.path.isfile(state.font_file_path)),
+    }, headers=_NO_CACHE)
+
+
+class MediaPlanBody(BaseModel):
+    durations: List[float] = Field(..., min_length=1, max_length=200)
+
+
+@app.put("/media/plan", tags=["3. Manage Texts"])
+async def set_media_plan(*, state: AppState = Depends(get_state), body: MediaPlanBody):
+    """مدة ظهور كل خلفية (بالثواني) كما تُضبط من شريط الخلفيات؛ تُستخدم عند التوليد وتتكرر بالتتابع."""
+    if len(body.durations) != len(state.media_files):
+        raise HTTPException(status_code=400, detail="عدد المدد لا يطابق عدد الخلفيات.")
+    if any((not math.isfinite(d)) or d < 0.3 or d > 3600 for d in body.durations):
+        raise HTTPException(status_code=400, detail="مدة الخلفية يجب أن تكون بين 0.3 و3600 ثانية.")
+    state.media_plan = [round(float(d), 2) for d in body.durations]
+    return {"ok": True, "durations": state.media_plan}
+
+
+@app.delete("/media/plan", tags=["3. Manage Texts"])
+async def reset_media_plan(*, state: AppState = Depends(get_state)):
+    state.media_plan = None
+    return {"ok": True}
+
+
+@app.put("/studio/segments", tags=["3. Manage Texts"])
+async def studio_save_segments(*, state: AppState = Depends(get_state), payload: Dict[str, Any] = Body(...)):
+    """حفظ تعديلات النصوص والتوقيت كملف JSON المعتمد للتوليد (الأصلي يبقى كما هو)."""
+    raw = payload.get("segments")
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail="الحقل segments يجب أن يكون قائمة.")
+    if len(raw) > 5000:
+        raise HTTPException(status_code=413, detail="عدد المقاطع كبير جدًا (الحد 5000).")
+    cleaned: List[Dict[str, Any]] = []
+    for seg in raw:
+        if not isinstance(seg, dict):
+            continue
+        try:
+            start, end = float(seg.get("start")), float(seg.get("end"))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(start) and math.isfinite(end)) or start < 0 or end <= start:
+            continue
+        text = str(seg.get("text") or "").strip()[:2000]
+        if not text:
+            continue
+        item = {k: v for k, v in seg.items()
+                if k not in ("start", "end", "text") and isinstance(v, (str, int, float, bool)) or v is None and k not in ("start", "end", "text")}
+        item.update({"start": round(start, 3), "end": round(end, 3), "text": text})
+        ws = _clean_word_starts(seg.get("word_starts"))
+        if ws and len(ws) == len(text.split()):
+            item["word_starts"] = ws
+        cleaned.append(item)
+    cleaned.sort(key=lambda x: x["start"])
+    out_path = os.path.join(state.temp_dir, "studio_segments.json")
+    await asyncio.to_thread(lambda: json.dump(cleaned, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2))
+    state.json_file_path = out_path
+    return {"saved": len(cleaned), "dropped": len(raw) - len(cleaned)}
+
+
+
+def _parse_range(header: Optional[str], size: int):
+    """يحلل Range: bytes=a-b. يرجع None (إرسال كامل) أو (start,end) أو "bad" (غير صالح)."""
+    if not header:
+        return None
+    m = re.match(r"^\s*bytes=(\d*)-(\d*)\s*$", header)
+    if not m or (m.group(1) == "" and m.group(2) == ""):
+        return None
+    a, b = m.groups()
+    if a == "":                      # آخر N بايت
+        length = int(b)
+        if length <= 0:
+            return "bad"
+        return (max(0, size - length), size - 1)
+    start = int(a)
+    end = min(int(b), size - 1) if b else size - 1
+    if start >= size or start > end:
+        return "bad"
+    return (start, end)
+
+
+def _range_file_response(request: Request, path: str, media_type: str):
+    """يخدم ملف مع دعم Range (ضروري للتقديم/التأخير في الصوت والفيديو داخل المتصفح)."""
+    size = os.path.getsize(path)
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+    rng = _parse_range(request.headers.get("range"), size)
+    if rng == "bad":
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+    if rng is None:
+        return FileResponse(path, media_type=media_type, headers=headers)
+    start, end = rng
+
+    def iterator():
+        remaining = end - start + 1
+        with open(path, "rb") as f:
+            f.seek(start)
+            while remaining > 0:
+                chunk = f.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    headers.update({"Content-Range": f"bytes {start}-{end}/{size}", "Content-Length": str(end - start + 1)})
+    return StreamingResponse(iterator(), status_code=206, media_type=media_type, headers=headers)
+
+@app.get("/preview/audio", tags=["3. Manage Texts"])
+async def preview_composition_audio(request: Request, *, state: AppState = Depends(get_state)):
+    """بث الصوت المرفوع لمعاينة التصميم (يدعم التقديم/التأخير في المتصفح)."""
+    path = state.audio_file_path
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="لم يتم رفع ملف صوت.")
+    return _range_file_response(request, path, mimetypes.guess_type(path)[0] or "audio/mpeg")
+
+
+class TextContentUpdate(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+
+
+@app.put("/texts/{text_id}/content", tags=["3. Manage Texts"])
+async def update_text_content(*, state: AppState = Depends(get_state), text_id: int, body: TextContentUpdate):
+    """تعديل محتوى نص إضافي (النص الرئيسي يأتي من مقاطع JSON)."""
+    if text_id == 0:
+        raise HTTPException(status_code=400, detail="النص الرئيسي يُعدَّل من مقاطع JSON.")
+    item = next((t for t in state.extra_texts if t["id"] == text_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail=f"Text with id {text_id} not found.")
+    item["text"] = body.text
+    return item
+
+
+@app.post("/studio/text_overlays", tags=["4. Generate Video"])
+async def upload_text_overlays(*, state: AppState = Depends(get_state), meta: str = Form(...), files: List[UploadFile] = File(default=[])):
+    """يستقبل صور النصوص (PNG مقصوصة) التي رسمها الاستوديو في المتصفح تمامًا كما تظهر في المعاينة."""
+    if state.generation_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="لا يمكن تحديث صور النصوص أثناء التوليد.")
+    try:
+        info = json.loads(meta)
+        width, height = int(info["width"]), int(info["height"])
+        items = info["items"]
+        assert 64 <= width <= 8192 and 64 <= height <= 8192 and isinstance(items, list) and len(items) <= 3000
+    except Exception:
+        raise HTTPException(status_code=400, detail="بيانات صور النصوص غير صالحة.")
+    by_name = {f.filename: f for f in files}
+    shutil.rmtree(state.overlay_dir, ignore_errors=True)
+    os.makedirs(state.overlay_dir, exist_ok=True)
+    table: Dict[str, Any] = {"width": width, "height": height, "main": {}, "extra": {}}
+    for n, it in enumerate(items):
+        try:
+            kind, key, x, y, fname = it["kind"], str(it["key"]), int(it["x"]), int(it["y"]), it["file"]
+            if kind not in ("main", "extra") or x < 0 or y < 0 or x >= width or y >= height:
+                continue
+            up = by_name.get(fname + ".png") or by_name.get(fname)
+            if up is None:
+                continue
+            data_bytes = await up.read()
+            if not data_bytes or len(data_bytes) > 25 * 1024 * 1024:
+                continue
+            path = os.path.join(state.overlay_dir, f"ov_{n}.png")
+            with open(path, "wb") as fh:
+                fh.write(data_bytes)
+            with Image.open(path) as im:   # تحقق أنها صورة صالحة وضمن حدود الإطار
+                im.verify()
+            with Image.open(path) as im:
+                if x + im.width > width or y + im.height > height:
+                    os.remove(path)
+                    continue
+            table[kind][key] = {"path": path, "x": x, "y": y}
+        except Exception:
+            continue
+    state.text_overlays = table
+    return {"ok": True, "main": len(table["main"]), "extra": len(table["extra"])}
+
+
+@app.post("/generate", tags=["4. Generate Video"])
+async def generate_video_endpoint(*, request: Request, state: AppState = Depends(get_state), 
+    background_tasks: BackgroundTasks,
+    output_filename: str = Form("final_video.mp4", description="اسم ملف الفيديو النهائي"),
+    design: Literal["يوتيوب", "تيك توك"] = Form("يوتيوب"),
+    quality: Literal["SD", "HD", "FullHD", "2K", "4K"] = Form("FullHD"),
+    fps: int = Form(30, ge=1),
+    scale_mode: Literal["fit_center", "center_crop"] = Form("fit_center", description="طريقة تحجيم الوسائط"),
+    video_mode: Literal["loop", "sequence"] = Form("loop", description="طريقة عرض الفيديوهات"),
+    video_clip_duration: int = Form(20, ge=1, description="مدة المقطع بالثواني (لوضع sequence)"),
+    text_effect: Literal["none", "fade", "slide_up", "slide_down", "slide_left", "slide_right"] = Form("none", description="تأثير ظهور النصوص"),
+    text_effect_dur: float = Form(0.4, ge=0.1, le=2.0, description="مدة تأثير النص بالثواني"),
+    image_effect: Literal["none", "zoom_in", "zoom_out", "pan_left", "pan_right"] = Form("none", description="حركة الصور (Ken Burns)"),
+    image_fade: bool = Form(False, description="ظهور/اختفاء تدريجي للصور"),
+    bloom: int = Form(0, ge=0, le=100, description="شدة التوهج (Bloom) على الفيديو كله (0 = بدون)"),
+    use_overlays: bool = Form(False, description="استخدام صور النصوص المرسومة في الاستوديو (مطابقة للمعاينة)"),
+):
+    """
+    بدء عملية توليد الفيديو في الخلفية.
+    """
+    _missing = missing_required_files(state)
+    if _missing:
+        raise HTTPException(status_code=400, detail="ملفات ناقصة: " + "، ".join(_missing) + ". ارفعها أولًا (من الاستوديو: رفع ملفات).")
+    if state.generation_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="لديك عملية توليد قيد التنفيذ بالفعل. انتظر حتى تنتهي.")
+
+    # --- نظام VG: قيود الجودة والطول + خصم النقاط ---
+    vip = read_vip(request) is not None
+    if not vip:
+        if quality not in VG_FREE_QUALITIES:
+            raise HTTPException(status_code=403, detail=f"جودة {quality} متاحة لحسابات VIP فقط. اختر FullHD أو أقل.")
+        fps = min(fps, VG_FREE_MAX_FPS)
+        try:
+            audio_len = await asyncio.to_thread(get_media_duration, state.audio_file_path)
+        except FileNotFoundError:
+            raise HTTPException(status_code=503, detail="ffprobe غير موجود على الخادم.")
+        if audio_len > VG_FREE_MAX_SECONDS:
+            raise HTTPException(status_code=413, detail=f"أقصى طول فيديو في الحساب العادي {VG_FREE_MAX_SECONDS // 60} دقائق. قصّ الصوت أو سجّل دخول VIP.")
+    charge = vg_charge(request, quality)
+
+    output_filename = clean_filename(output_filename.strip(), "final_video.mp4")
+    if not output_filename.lower().endswith(".mp4"):
+        output_filename += ".mp4"
+
+    state.generation_status = {"status": "processing", "message": "Task accepted, preparing to generate...", "filename": output_filename}
+    background_tasks.add_task(do_generate_video, state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration,
+                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade, "bloom": bloom, "use_overlays": use_overlays}, vip, charge)
+    
+    return JSONResponse(
+        status_code=202, 
+        content={
+            "message": "Video generation started in the background.",
+            "output_filename": output_filename,
+            "check_status_url": "/generation-status"
+        }
+    )
+
+@app.get("/videos/{filename}", tags=["5. Get Result"])
+async def get_generated_video(*, state: AppState = Depends(get_state), filename: str):
+    """
+    الحصول على الفيديو النهائي بعد اكتمال عملية التوليد.
+    """
+    safe = os.path.basename(filename)
+    if safe != filename:
+        raise HTTPException(status_code=400, detail="اسم الملف غير صالح.")
+    file_path = os.path.join(state.output_dir, safe)
+    if os.path.isfile(file_path):
+        return FileResponse(path=file_path, media_type='video/mp4', filename=filename)
+    else:
+        return JSONResponse(status_code=404, content={"message": "Video not found. It might still be processing or failed to generate."})
+
+@app.get("/generation-status", tags=["5. Get Result"])
+async def get_generation_status(*, state: AppState = Depends(get_state), ):
+    """
+    الحصول على الحالة الحالية لعملية توليد الفيديو مع منع التخزين المؤقت.
+    """
+    return JSONResponse(
+        content=state.generation_status,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache", "Expires": "0"},
+    )
+
+@app.get("/status", tags=["6. Status & Cleanup"])
+async def get_current_status(*, state: AppState = Depends(get_state), ):
+    """
+    الحصول على الحالة الحالية للإعدادات والملفات التي تم تحميلها.
+    """
+    return {
+        "json_file_path": state.json_file_path,
+        "audio_file_path": state.audio_file_path,
+        "font_file_path": state.font_file_path,
+        "media_files_count": len(state.media_files),
+        "media_files": state.media_files,
+        "texts_count": len(state.extra_texts),
+        "texts": state.extra_texts
+    }
+
+@app.post("/cleanup", tags=["6. Status & Cleanup"])
+async def cleanup_state(*, state: AppState = Depends(get_state)):
+    """
+    إعادة تعيين جلسة المستخدم الحالي وحذف ملفاته المؤقتة (لا يمس بقية المستخدمين).
+    """
+    if state.busy():
+        raise HTTPException(status_code=409, detail="لا يمكن إعادة الضبط أثناء توليد فيديو أو تفريغ صوت.")
+    SESSIONS.pop(state.sid, None)
+    await asyncio.to_thread(state.destroy)
+    return {"message": "Your session has been reset."}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    host = os.getenv("HOST", "127.0.0.1")   # على السيرفر: HOST=0.0.0.0 (الـ Dockerfile يضبطها)
+    port = _env_int("PORT", 8010)
+    url = f"http://127.0.0.1:{port}/"
+    print("=" * 58)
+    print("تم تشغيل أداة توليد الفيديو")
+    print(f"الرابط: {url}  (host={host})")
+    print("=" * 58)
+    if os.getenv("OPEN_BROWSER", "0") == "1":
+        import threading, webbrowser
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host=host, port=port, proxy_headers=True, forwarded_allow_ips="*")
