@@ -36,9 +36,9 @@ print('models ready')"
 # موديل القرآن المحوَّل (إن نجح التحويل)
 COPY --from=quran /out/ /opt/models/
 
-COPY main.py asr.py transcript_filter.py index.html studio.html mobile.html vg.js tiktok_vip.js ARQURAN.TXT ./
-# هوية الموقع (القمر) + العلامة المائية للحساب المجاني
-COPY watermark.png favicon.ico apple-touch-icon.png icon-192.png icon-512.png og-image.png ./
+COPY main.py asr.py transcript_filter.py index.html studio.html mobile.html vg.js tiktok_vip.js guide.js ARQURAN.TXT ./
 
-RUN mkdir -p /data
+# مجلد لقطات شرح التطبيق (اختياري): ضع صور 1..7 بجوار main.py في مجلد guide وأضف السطر التالي
+# COPY guide/ ./guide/
+RUN mkdir -p /data /app/guide
 CMD ["python", "main.py"]
