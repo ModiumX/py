@@ -492,6 +492,39 @@ async def auth_and_session(request: Request, call_next):
     return response
 
 
+# --- الخطوط الجاهزة: مجلد fonts بجوار main.py (أي ملف TTF/OTF يوضع فيه يظهر تلقائيًا في قائمة الاختيار) ---
+FONTS_DIR = os.path.join(APP_DIR, "fonts")
+DEFAULT_FONT_NAME = os.getenv("DEFAULT_FONT", "Amiri-Bold.ttf").strip()
+
+
+def list_bundled_fonts() -> List[str]:
+    try:
+        names = [n for n in os.listdir(FONTS_DIR) if n.lower().endswith((".ttf", ".otf")) and os.path.isfile(os.path.join(FONTS_DIR, n))]
+    except OSError:
+        return []
+    return sorted(names, key=lambda n: n.lower())
+
+
+def bundled_font_path(name: Optional[str]) -> Optional[str]:
+    """مسار خط جاهز بالاسم (يجب أن يكون موجودًا فعلًا في المجلد، ولا يقبل مسارات)."""
+    if not name or name not in list_bundled_fonts():
+        return None
+    return os.path.join(FONTS_DIR, name)
+
+
+def default_font_path() -> Optional[str]:
+    p = bundled_font_path(DEFAULT_FONT_NAME)
+    if p:
+        return p
+    names = list_bundled_fonts()
+    return os.path.join(FONTS_DIR, names[0]) if names else None
+
+
+def font_label(name: str) -> str:
+    base = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", os.path.splitext(name)[0])
+    return re.sub(r"[-_]+", " ", base).strip()
+
+
 # --- حالة كل مستخدم (جلسة مستقلة بدل المتغيرات العامة المشتركة) ---
 class AppState:
     def __init__(self, sid: str):
@@ -503,7 +536,7 @@ class AppState:
         self.output_dir = os.path.join(self.root, "videos")
         self.json_file_path: Optional[str] = None
         self.audio_file_path: Optional[str] = None
-        self.font_file_path: Optional[str] = None
+        self.font_file_path: Optional[str] = default_font_path()   # خط جاهز افتراضي (يمكن استبداله بالرفع أو بالاختيار)
         self.media_files: List[str] = []
         self.media_plan: Optional[List[float]] = None   # مدة كل خلفية بالثواني (من شريط الخلفيات)؛ None = تلقائي
         self.extra_texts: List[Dict[str, Any]] = []
@@ -2212,6 +2245,44 @@ async def upload_font_file(*, state: AppState = Depends(get_state), file: Upload
         
     state.font_file_path = temp_path
     return JSONResponse(content={"message": "Global font file uploaded successfully", "path": temp_path})
+
+class FontSelect(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    text_id: Optional[int] = None   # بدون text_id = الخط الافتراضي العام لكل النصوص
+
+
+@app.get("/fonts/list", tags=["1. Upload Files"])
+async def fonts_list(*, state: AppState = Depends(get_state)):
+    """الخطوط الجاهزة + الخط المستخدم حاليًا (عام ولكل نص). الخط المرفوع يدويًا يظهر باسم مرفوع."""
+    def current(path: Optional[str]) -> str:
+        if not path:
+            return ""
+        if os.path.dirname(os.path.abspath(path)) == os.path.abspath(FONTS_DIR):
+            return os.path.basename(path)
+        return "__uploaded__"
+    return JSONResponse(content={
+        "fonts": [{"file": n, "label": font_label(n)} for n in list_bundled_fonts()],
+        "default": os.path.basename(default_font_path() or ""),
+        "global": current(state.font_file_path),
+        "texts": {str(t["id"]): current(t.get("font_path_specific")) for t in state.extra_texts},
+    }, headers=_NO_CACHE)
+
+
+@app.post("/fonts/select", tags=["1. Upload Files"])
+async def fonts_select(*, state: AppState = Depends(get_state), body: FontSelect):
+    """اختيار خط جاهز: للكل (بدون text_id) أو لنص واحد."""
+    path = bundled_font_path(body.name)
+    if not path:
+        raise HTTPException(status_code=404, detail="هذا الخط غير موجود في قائمة الخطوط.")
+    if body.text_id is None:
+        state.font_file_path = path
+        return {"message": "تم اختيار الخط الافتراضي.", "name": body.name}
+    item = next((t for t in state.extra_texts if t["id"] == body.text_id), None)
+    if item is None:
+        raise HTTPException(status_code=404, detail="النص المطلوب غير موجود.")
+    item["font_path_specific"] = path
+    return {"message": "تم تطبيق الخط على النص.", "name": body.name, "text_id": body.text_id}
+
 
 @app.post("/upload/media", tags=["1. Upload Files"])
 async def upload_media_files(*, state: AppState = Depends(get_state), files: List[UploadFile] = File(..., description="ملفات الوسائط (صور أو فيديوهات) للخلفية")):

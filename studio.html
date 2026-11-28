@@ -287,7 +287,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
         <button class="btn" data-up="audio">🔊 ملف الصوت فقط</button>
         <button class="btn" data-up="json">📄 ملف JSON (النصوص والتوقيت)</button>
         <button class="btn" data-up="media">🖼 خلفيات (صور أو فيديوهات)</button>
-        <button class="btn" data-up="font">🔤 الخط الافتراضي (TTF/OTF)</button>
+        <button class="btn" data-up="font">➕ إضافة خط (TTF/OTF)</button>
       </div>
     </div>
     <button class="btn" id="btnSettings">⚙ <span class="t">الإعدادات</span></button>
@@ -438,9 +438,13 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
       <input type="range" id="px" min="0" max="100" value="50">
       <div class="fmt-head"><label class="lbl">رأسي (أعلى ⟷ أسفل)</label><strong id="yV">90%</strong></div>
       <input type="range" id="py" min="0" max="100" value="90">
+      <label class="lbl">🔤 خط هذا النص</label>
+      <select id="fontSel" aria-label="خط هذا النص"></select>
+      <label class="lbl">الخط الافتراضي لكل النصوص</label>
+      <select id="fontGlobalSel" aria-label="الخط الافتراضي لكل النصوص"></select>
       <div class="row" style="margin-top:10px">
         <button class="btn" id="centerBtn">توسيط</button>
-        <button class="btn" id="fontBtn">🔤 خط لهذا النص</button>
+        <button class="btn" id="fontBtn" title="ارفع ملف خط TTF/OTF من جهازك لهذا النص">➕ إضافة خط لهذا النص</button>
         <button class="btn" id="fontResetBtn" title="العودة للخط الافتراضي">↺ الخط الافتراضي</button>
       </div>
       <p class="hint" style="margin-bottom:0">التعديلات تُحفظ تلقائيًا. المعاينة تقريبية وتحافظ على نسبة الأبعاد والأحجام.</p>
@@ -1296,7 +1300,7 @@ function renderTextChips() {
 function selectText(id) {
   S.selText = Number(id);
   Object.entries(layerNodes).forEach(([k, n]) => n.classList.toggle('sel', Number(k) === S.selText));
-  renderTextChips(); syncStyleControls();
+  renderTextChips(); syncStyleControls(); fontsRender();
 }
 function syncStyleControls() {
   const t = textById(S.selText); if (!t) return;
@@ -1382,15 +1386,52 @@ $('delTextBtn').addEventListener('click', async () => {
   try { await api(`/texts/${t.id}`, { method: 'DELETE' }); S.texts = S.texts.filter(x => x.id !== t.id); S.selText = 0; renderTextChips(); syncStyleControls(); renderStage(); toast('تم حذف النص.'); }
   catch (e) { toast('تعذر الحذف: ' + e.message, true); }
 });
+/* ====================== الخطوط الجاهزة (قائمة اختيار) ====================== */
+const FONTS = { list: [], g: '', t: {} };
+const UPL = '__uploaded__';
+function fontOptions(sel, current, withInherit) {
+  const o = [];
+  if (withInherit) o.push(['', '↺ نفس الخط الافتراضي']);
+  FONTS.list.forEach(f => o.push([f.file, f.label]));
+  if (current === UPL) o.push([UPL, '📎 خط مرفوع من جهازك']);
+  sel.innerHTML = o.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+  sel.value = o.some(([v]) => v === current) ? current : (withInherit ? '' : (o[0] ? o[0][0] : ''));
+}
+function fontsRender() {
+  const gs = $('fontGlobalSel'), ts = $('fontSel'); if (!gs || !ts) return;
+  fontOptions(gs, FONTS.g, false);
+  fontOptions(ts, FONTS.t[String(S.selText)] || '', true);
+}
+async function fontsRefresh() {
+  try { const d = await api('/fonts/list'); FONTS.list = d.fonts || []; FONTS.g = d.global || ''; FONTS.t = d.texts || {}; fontsRender(); } catch (_) {}
+}
+$('fontSel').addEventListener('change', async () => {
+  const v = $('fontSel').value, id = S.selText;
+  try {
+    if (v === UPL) return;
+    if (v === '') await api(`/texts/${id}/font`, { method: 'DELETE' });
+    else await api('/fonts/select', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: v, text_id: id }) });
+    await loadFont(id); renderStage(); await fontsRefresh(); toast('تم تغيير خط النص ✓');
+  } catch (e) { toast('تعذر تغيير الخط: ' + e.message, true); }
+});
+$('fontGlobalSel').addEventListener('change', async () => {
+  const v = $('fontGlobalSel').value; if (!v || v === UPL) return;
+  try {
+    await api('/fonts/select', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: v }) });
+    await Promise.all(S.texts.map(t => loadFont(t.id))); renderStage(); await fontsRefresh(); toast('تم تغيير الخط الافتراضي ✓');
+  } catch (e) { toast('تعذر تغيير الخط: ' + e.message, true); }
+});
+fontsRefresh();
+
 $('fontBtn').addEventListener('click', () => $('fTextFont').click());
 $('fTextFont').addEventListener('change', async () => {
   const f = $('fTextFont').files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f);
-  try { await api(`/texts/${S.selText}/font`, { method: 'POST', body: fd }); await loadFont(S.selText); renderStage(); chip('تم تطبيق الخط ✓', 'ok'); toast('تم تطبيق الخط على هذا النص.'); }
+  try { await api(`/texts/${S.selText}/font`, { method: 'POST', body: fd }); await loadFont(S.selText); renderStage(); fontsRefresh(); chip('تم تطبيق الخط ✓', 'ok'); toast('تم تطبيق الخط على هذا النص.'); }
   catch (e) { toast('فشل رفع الخط: ' + e.message, true); }
   $('fTextFont').value = '';
 });
 $('fontResetBtn').addEventListener('click', async () => {
-  try { await api(`/texts/${S.selText}/font`, { method: 'DELETE' }); await loadFont(S.selText); renderStage(); toast('عاد النص للخط الافتراضي.'); }
+  try { await api(`/texts/${S.selText}/font`, { method: 'DELETE' }); await loadFont(S.selText); renderStage(); fontsRefresh(); toast('عاد النص للخط الافتراضي.'); }
   catch (e) { toast('تعذر إرجاع الخط: ' + e.message, true); }
 });
 
@@ -1422,7 +1463,7 @@ $('fAudio').addEventListener('change', async () => {
 });
 $('fJson').addEventListener('change', () => upload('/upload/json', 'fJson'));
 $('fMedia').addEventListener('change', () => upload('/upload/media', 'fMedia', 'files', true));
-$('fFont').addEventListener('change', () => upload('/upload/font', 'fFont'));
+$('fFont').addEventListener('change', async () => { await upload('/upload/font', 'fFont'); fontsRefresh(); });
 
 /* ====================== حالة الملفات المطلوبة للتوليد ====================== */
 const FILE_DEFS = [
