@@ -451,6 +451,7 @@ class AppState:
         self.audio_file_path: Optional[str] = None
         self.font_file_path: Optional[str] = None
         self.media_files: List[str] = []
+        self.media_plan: Optional[List[float]] = None   # مدة كل خلفية بالثواني (من شريط الخلفيات)؛ None = تلقائي
         self.extra_texts: List[Dict[str, Any]] = []
         self.next_extra_text_id: int = 1
         # صور النصوص المرسومة في المتصفح (الاستوديو) لتطابق المعاينة تمامًا؛ تُستخدم بدل رسم PIL عند الطلب
@@ -1387,7 +1388,16 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         "text_effect": text_effect, "text_dur": tfx_dur, "image_effect": image_effect,
         "image_fade": image_fade, "bg_kind": media_mode, "bloom": bloom,
     }
-    if media_mode == 'images':
+    plan = state.media_plan if (state.media_plan and len(state.media_plan) == num_media) else None
+    if media_mode == 'images' and plan:
+        spans_, t_, k_ = [], 0.0, 0
+        while t_ < audio_duration - 1e-6 and k_ < 2000:
+            e_ = min(t_ + plan[k_ % num_media], audio_duration)
+            last_ = e_ >= audio_duration - 1e-6
+            spans_.append((t_, (min(e_ + IMAGE_XFADE, audio_duration) if (image_fade and not last_) else e_), k_ % num_media))
+            t_, k_ = e_, k_ + 1
+        ctx["spans"] = spans_
+    elif media_mode == 'images':
         if num_media == 1:
             ctx["spans"] = [(0.0, audio_duration, 0)]
         else:
@@ -1404,7 +1414,16 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
             except Exception:
                 d = 0.0
             durs.append(d if d > 0.5 else 10.0)
-        ctx["video_items"] = build_video_items(video_mode, durs, float(video_clip_duration), audio_duration)
+        if plan:
+            items_, t_, k_ = [], 0.0, 0
+            while t_ < audio_duration - 1e-6 and k_ < 2000:
+                i_ = k_ % num_media
+                items_.append((i_, t_, min(t_ + plan[i_], audio_duration), durs[i_]))
+                t_ += plan[i_]
+                k_ += 1
+            ctx["video_items"] = items_
+        else:
+            ctx["video_items"] = build_video_items(video_mode, durs, float(video_clip_duration), audio_duration)
 
     no_cut: List = []
     if text_effect != "none":
@@ -1875,6 +1894,7 @@ async def upload_audio_file(
             raise HTTPException(status_code=400, detail=f"تعذر استخراج الصوت من الفيديو (قد لا يحتوي على صوت): {exc}")
         if use_video_as_background:
             state.media_files = [temp_path]
+            state.media_plan = None
             video_added = True
         final_audio = audio_path
     else:
@@ -1921,6 +1941,7 @@ async def upload_media_files(*, state: AppState = Depends(get_state), files: Lis
         raise HTTPException(status_code=400, detail="Upload images and videos separately; do not mix both in one generation.")
 
     state.media_files = []
+    state.media_plan = None
     for file in files:
         safe_name = clean_filename(file.filename, "media")
         temp_path = os.path.join(state.temp_dir, safe_name)
@@ -1982,6 +2003,7 @@ def fetch_from_pexels(*, state: AppState = Depends(get_state),
             downloaded_files.append(file_path)
         
         state.media_files.extend(downloaded_files)
+        state.media_plan = None
         return JSONResponse(content={"message": f"Successfully fetched and added {len(downloaded_files)} files from Pexels.", "new_files": downloaded_files})
 
     except requests.exceptions.RequestException as e:
@@ -2215,14 +2237,43 @@ async def studio_data(*, state: AppState = Depends(get_state)):
     for index, media_path in enumerate(state.media_files):
         if os.path.isfile(media_path):
             kind = "video" if os.path.splitext(media_path)[1].lower() in _VIDEO_EXT else "image"
-            media.append({"index": index, "name": os.path.basename(media_path), "kind": kind})
+            item = {"index": index, "name": os.path.basename(media_path), "kind": kind}
+            if kind == "video":
+                try:
+                    item["duration"] = await asyncio.to_thread(get_media_duration, media_path)
+                except Exception:
+                    item["duration"] = 0.0
+            media.append(item)
+    plan = state.media_plan if (state.media_plan and len(state.media_plan) == len(media)) else []
     return JSONResponse(content={
         "segments": segments,
         "audio": audio,
         "media": media,
+        "media_plan": plan,
         "texts": state.extra_texts,
         "has_font": bool(state.font_file_path and os.path.isfile(state.font_file_path)),
     }, headers=_NO_CACHE)
+
+
+class MediaPlanBody(BaseModel):
+    durations: List[float] = Field(..., min_length=1, max_length=200)
+
+
+@app.put("/media/plan", tags=["3. Manage Texts"])
+async def set_media_plan(*, state: AppState = Depends(get_state), body: MediaPlanBody):
+    """مدة ظهور كل خلفية (بالثواني) كما تُضبط من شريط الخلفيات؛ تُستخدم عند التوليد وتتكرر بالتتابع."""
+    if len(body.durations) != len(state.media_files):
+        raise HTTPException(status_code=400, detail="عدد المدد لا يطابق عدد الخلفيات.")
+    if any((not math.isfinite(d)) or d < 0.3 or d > 3600 for d in body.durations):
+        raise HTTPException(status_code=400, detail="مدة الخلفية يجب أن تكون بين 0.3 و3600 ثانية.")
+    state.media_plan = [round(float(d), 2) for d in body.durations]
+    return {"ok": True, "durations": state.media_plan}
+
+
+@app.delete("/media/plan", tags=["3. Manage Texts"])
+async def reset_media_plan(*, state: AppState = Depends(get_state)):
+    state.media_plan = None
+    return {"ok": True}
 
 
 @app.put("/studio/segments", tags=["3. Manage Texts"])
