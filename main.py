@@ -19,11 +19,12 @@ import hmac
 import hashlib
 import heapq
 import threading
+import html as _html
 from contextlib import asynccontextmanager
 from typing import List, Optional, Dict, Any, Literal
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Query, Depends, Request, Body
-from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse, StreamingResponse, Response
+from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse, StreamingResponse, Response, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -93,6 +94,46 @@ VG_TZ_OFFSET = _env_int("VG_TZ_OFFSET_HOURS", 2) * 3600
 VG_VIP_DAYS = 30
 UID_COOKIE = "vg_uid"
 VIP_COOKIE = "vg_vip"
+
+# ---------------------------------------------------------------------------
+# علامة مائية للحساب المجاني + هوية الموقع (القمر) + VIP عبر تيك توك
+#   ملفات القمر توضع بجوار main.py: watermark.png / favicon.ico / apple-touch-icon.png /
+#   icon-192.png / icon-512.png / og-image.png
+#   VG_WATERMARK_POS=tr          مكان العلامة: tr أعلى يمين | tl أعلى يسار | br أسفل يمين | bl أسفل يسار
+#   VG_WATERMARK_OPACITY=0.75    شفافية العلامة (0.1 – 1)
+#   VG_TT_MIN_FOLLOWERS=10000    أقل عدد متابعين لدخول VIP عبر تيك توك
+#   VG_TT_TEST_ACCOUNTS=db00r    حسابات اختبار تتخطى شرط المتابعين (يبقى التحقق من البايو مطلوبًا)
+#   VG_TT_BLOCKLIST=a,b          حسابات تيك توك ممنوعة من VIP
+#   VG_TT_PROXY=http://...       بروكسي اختياري لقراءة صفحة تيك توك لو حجب سيرفرك
+# ---------------------------------------------------------------------------
+VG_WATERMARK_FILE = os.path.join(APP_DIR, "watermark.png")
+VG_WATERMARK_POS = os.getenv("VG_WATERMARK_POS", "tr").strip().lower()
+try:
+    VG_WATERMARK_OPACITY = max(0.1, min(1.0, float(os.getenv("VG_WATERMARK_OPACITY", "0.75"))))
+except ValueError:
+    VG_WATERMARK_OPACITY = 0.75
+
+
+def _csv_set(name: str, default: str = "") -> set:
+    return {x.strip().lower().lstrip("@") for x in os.getenv(name, default).split(",") if x.strip()}
+
+
+VG_TT_MIN_FOLLOWERS = _env_int("VG_TT_MIN_FOLLOWERS", 10000)
+VG_TT_TEST_ACCOUNTS = _csv_set("VG_TT_TEST_ACCOUNTS", "db00r")
+VG_TT_BLOCKLIST = _csv_set("VG_TT_BLOCKLIST")
+VG_TT_PROXY = os.getenv("VG_TT_PROXY", "").strip()
+VG_TT_CODE_WINDOW = 15 * 60          # مدة صلاحية كود التحقق (يُقبل الكود الحالي والسابق)
+SITE_NAME = "Video Generator"
+
+# ملفات هوية الموقع: مسار -> (اسم الملف، نوعه). تُخدَّم بدون كلمة مرور ليراها زوّار الروابط المشاركة.
+_SITE_ASSETS = {
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
+    "/og-image.png": ("og-image.png", "image/png"),
+}
+_PUBLIC_PATHS = {"/health", "/manifest.webmanifest", *_SITE_ASSETS.keys()}
 
 
 def _load_vip_users() -> Dict[str, str]:
@@ -278,11 +319,21 @@ def read_vip(request: Request) -> Optional[str]:
         if not secrets.compare_digest(sig, _sign(payload)):
             return None
         user, _, exp = payload.rpartition("|")
-        if int(exp) < time.time() or user not in VIP_USERS:
+        if int(exp) < time.time():
+            return None
+        if user.startswith("tt:"):            # VIP عبر تيك توك (موقَّع داخل الكوكي نفسه)
+            return None if user[3:] in VG_TT_BLOCKLIST else user
+        if user not in VIP_USERS:
             return None
         return user
     except Exception:
         return None
+
+
+def vip_display(user: Optional[str]) -> Optional[str]:
+    if user and user.startswith("tt:"):
+        return "@" + user[3:]
+    return user
 
 
 def vg_info(request: Request) -> Dict[str, Any]:
@@ -290,7 +341,8 @@ def vg_info(request: Request) -> Dict[str, Any]:
     vip = user is not None
     return {
         "vip": vip,
-        "user": user,
+        "user": vip_display(user),
+        "tiktok": {"min_followers": VG_TT_MIN_FOLLOWERS},
         "daily": VG_DAILY_POINTS,
         "remaining": VG_DAILY_POINTS if vip else CREDITS.remaining(client_keys(request), VG_DAILY_POINTS),
         "costs": VG_COSTS,
@@ -355,6 +407,8 @@ async def lifespan(_app: FastAPI):
     os.makedirs(SESSIONS_DIR, exist_ok=True)
     if not APP_PASSWORD:
         print("⚠️  تحذير: APP_PASSWORD غير مضبوط — الأداة مفتوحة لأي شخص يصل للرابط!")
+    if not os.path.isfile(VG_WATERMARK_FILE):
+        print("⚠️  تحذير: watermark.png غير موجود بجوار main.py — فيديوهات الحساب المجاني ستخرج بدون علامة مائية!")
 
     async def purge_loop():
         while True:
@@ -400,7 +454,7 @@ if _origins:
 @app.middleware("http")
 async def auth_and_session(request: Request, call_next):
     """1) حماية بكلمة مرور (Basic Auth)  2) تعريف كل زائر بجلسة مستقلة عبر كوكي."""
-    if APP_PASSWORD and request.url.path != "/health":
+    if APP_PASSWORD and request.url.path not in _PUBLIC_PATHS:
         ok = False
         header = request.headers.get("authorization", "")
         if header.lower().startswith("basic "):
@@ -547,11 +601,54 @@ _HOME_NO_CACHE = {
 }
 
 
-def _html_page(name: str) -> FileResponse:
+def _base_url(request: Request) -> str:
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{'https' if _is_https(request) else 'http'}://{host.split(',')[0].strip()}"
+
+
+def _inject_site_meta(page: str, request: Request) -> str:
+    """يحقن أيقونة الموقع (القمر) وبطاقة المشاركة (og:image) بروابط مطلقة في <head> الصفحة."""
+    base = _base_url(request)
+    m = re.search(r"<title>(.*?)</title>", page, re.S | re.I)
+    title = _html.escape((m.group(1).strip() if m else SITE_NAME), quote=True)
+    tags = "\n".join([
+        f'<link rel="icon" href="{base}/favicon.ico" sizes="any">',
+        f'<link rel="icon" type="image/png" sizes="192x192" href="{base}/icon-192.png">',
+        f'<link rel="apple-touch-icon" href="{base}/apple-touch-icon.png">',
+        f'<link rel="manifest" href="{base}/manifest.webmanifest">',
+        '<meta property="og:type" content="website">',
+        f'<meta property="og:site_name" content="{_html.escape(SITE_NAME, quote=True)}">',
+        f'<meta property="og:title" content="{title}">',
+        f'<meta property="og:image" content="{base}/og-image.png">',
+        '<meta property="og:image:type" content="image/png">',
+        '<meta property="og:image:width" content="1200">',
+        '<meta property="og:image:height" content="630">',
+        '<meta name="twitter:card" content="summary_large_image">',
+        f'<meta name="twitter:title" content="{title}">',
+        f'<meta name="twitter:image" content="{base}/og-image.png">',
+    ])
+    return re.sub(r"</head>", tags + "\n</head>", page, count=1, flags=re.I)
+
+
+def _html_page(name: str, request: Optional[Request] = None, headers: Optional[Dict[str, str]] = None):
     html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
     if not os.path.isfile(html_path):
         raise HTTPException(status_code=404, detail=f"ملف {name} غير موجود بجوار ملف Python.")
-    return FileResponse(html_path, media_type="text/html", headers=_HOME_NO_CACHE)
+    hdrs = headers if headers is not None else _HOME_NO_CACHE
+    if request is None:
+        return FileResponse(html_path, media_type="text/html", headers=hdrs)
+    with open(html_path, "r", encoding="utf-8") as f:
+        page = f.read()
+    return HTMLResponse(_inject_site_meta(page, request), headers=hdrs)
+
+
+def _make_asset_handler(fname: str, mime: str):
+    async def _handler():
+        path = os.path.join(APP_DIR, fname)
+        if not os.path.isfile(path):
+            raise HTTPException(status_code=404, detail=f"ملف {fname} غير موجود بجوار main.py.")
+        return FileResponse(path, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+    return _handler
 
 
 _MOBILE_UA = re.compile(r"Android|iPhone|iPad|iPod|Windows Phone|webOS|BlackBerry|Opera Mini|IEMobile|Mobile", re.I)
@@ -566,7 +663,7 @@ async def home(request: Request):
         ch_mobile = request.headers.get("sec-ch-ua-mobile", "").strip() == "?1"
         is_mobile = ch_mobile or bool(_MOBILE_UA.search(request.headers.get("user-agent", "")))
         view = "mobile" if is_mobile else "desktop"
-    resp = _html_page("mobile.html" if view == "mobile" else "studio.html")
+    resp = _html_page("mobile.html" if view == "mobile" else "studio.html", request)
     resp.headers["Vary"] = "User-Agent, Sec-CH-UA-Mobile"
     resp.headers["Accept-CH"] = "Sec-CH-UA-Mobile"
     resp.delete_cookie("view_pref")   # تنظيف الكوكي القديم الذي كان يثبّت صفحة الويب على الهاتف
@@ -574,15 +671,15 @@ async def home(request: Request):
 
 
 @app.get("/m", include_in_schema=False)
-async def mobile_home():
+async def mobile_home(request: Request):
     """صفحة الهاتف مباشرةً."""
-    return _html_page("mobile.html")
+    return _html_page("mobile.html", request)
 
 
 @app.get("/classic", include_in_schema=False)
-async def classic_home():
+async def classic_home(request: Request):
     """الواجهة القديمة بتبويباتها (للرجوع إليها عند الحاجة)."""
-    return _html_page("index.html")
+    return _html_page("index.html", request)
 
 
 @app.get("/version", tags=["6. Status & Cleanup"])
@@ -608,6 +705,14 @@ async def vg_script():
     path = os.path.join(APP_DIR, "vg.js")
     if not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="ملف vg.js غير موجود بجوار main.py.")
+    return FileResponse(path, media_type="application/javascript", headers=_HOME_NO_CACHE)
+
+
+@app.get("/tiktok_vip.js", include_in_schema=False)
+async def tiktok_vip_script():
+    path = os.path.join(APP_DIR, "tiktok_vip.js")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="ملف tiktok_vip.js غير موجود بجوار main.py.")
     return FileResponse(path, media_type="application/javascript", headers=_HOME_NO_CACHE)
 
 
@@ -642,6 +747,159 @@ async def vg_logout():
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(VIP_COOKIE)
     return resp
+
+
+# ---------------------------------------------------------------------------
+# VIP عبر تيك توك: يوزر التيك توك + كود داخل البايو (إثبات ملكية الحساب) + حد أدنى للمتابعين
+# ---------------------------------------------------------------------------
+_TT_USER_RE = re.compile(r"^[A-Za-z0-9_.]{2,24}$")
+_TT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+          "Chrome/124.0.0.0 Safari/537.36")
+_tt_hits: Dict[str, List[float]] = {}
+
+
+class TikTokBody(BaseModel):
+    username: str = Field(..., max_length=120)
+
+
+def tt_clean_username(raw: str) -> Optional[str]:
+    """يقبل @user أو user أو رابط الحساب، ويرجع اليوزر بحروف صغيرة أو None."""
+    u = (raw or "").strip()
+    m = re.search(r"tiktok\.com/@([A-Za-z0-9_.]+)", u, re.I)
+    if m:
+        u = m.group(1)
+    u = u.lstrip("@").strip()
+    return u.lower() if _TT_USER_RE.match(u) else None
+
+
+def tt_code(uid: str, username: str, bucket: int) -> str:
+    """كود تحقق بدون تخزين: مشتق من جهاز المستخدم + اليوزر + نافذة زمنية (لا يمكن تخمينه بدون VG_SECRET)."""
+    return "VG-" + _sign(f"tt|{uid}|{username}|{bucket}")[:6].upper()
+
+
+def tt_valid_codes(uid: str, username: str) -> List[str]:
+    b = int(time.time() // VG_TT_CODE_WINDOW)
+    return [tt_code(uid, username, b), tt_code(uid, username, b - 1)]
+
+
+def tt_parse_profile(page: str) -> Dict[str, Any]:
+    """يستخرج البايو وعدد المتابعين من صفحة بروفايل تيك توك. يرفع LookupError لو الحساب غير موجود."""
+    m = re.search(r'<script[^>]+id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>', page, re.S)
+    if m:
+        try:
+            detail = json.loads(m.group(1)).get("__DEFAULT_SCOPE__", {}).get("webapp.user-detail", {})
+        except ValueError:
+            detail = {}
+        info = detail.get("userInfo") or {}
+        user = info.get("user") or {}
+        if user:
+            stats = info.get("stats") or {}
+            v2 = info.get("statsV2") or {}
+            fol = stats.get("followerCount", v2.get("followerCount"))
+            if fol is not None:
+                return {"bio": str(user.get("signature") or ""), "followers": int(fol),
+                        "unique_id": str(user.get("uniqueId") or "")}
+        if detail.get("statusCode") not in (None, 0):
+            raise LookupError("not_found")
+    sig = re.search(r'"signature":"((?:[^"\\]|\\.)*)"', page)
+    fol = re.search(r'"followerCount":(\d+)', page)
+    uid_ = re.search(r'"uniqueId":"([^"]+)"', page)
+    if sig and fol:
+        try:
+            bio = json.loads('"' + sig.group(1) + '"')
+        except ValueError:
+            bio = sig.group(1)
+        return {"bio": bio, "followers": int(fol.group(1)), "unique_id": uid_.group(1) if uid_ else ""}
+    raise RuntimeError("parse_failed")
+
+
+def tt_fetch_profile(username: str) -> Dict[str, Any]:
+    proxies = {"http": VG_TT_PROXY, "https": VG_TT_PROXY} if VG_TT_PROXY else None
+    r = requests.get(f"https://www.tiktok.com/@{username}", timeout=15, proxies=proxies,
+                     headers={"User-Agent": _TT_UA, "Accept-Language": "en-US,en;q=0.9",
+                              "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"})
+    if r.status_code == 404:
+        raise LookupError("not_found")
+    if r.status_code != 200:
+        raise RuntimeError(f"http_{r.status_code}")
+    return tt_parse_profile(r.text)
+
+
+def _tt_rate_limit(request: Request, per_ip: int = 20) -> None:
+    ip, now = client_ip(request), time.time()
+    hits = [t for t in _tt_hits.get(ip, []) if now - t < 600]
+    if len(hits) >= per_ip:
+        _tt_hits[ip] = hits
+        raise HTTPException(status_code=429, detail="محاولات كثيرة. حاول بعد عدة دقائق.")
+    hits.append(now)
+    _tt_hits[ip] = hits
+
+
+@app.post("/auth/tiktok/start", tags=["7. VG Credits"])
+async def tt_start(request: Request, body: TikTokBody):
+    """الخطوة 1: المستخدم يكتب يوزر تيك توك فيحصل على كود يضعه في البايو."""
+    user = tt_clean_username(body.username)
+    if not user:
+        raise HTTPException(status_code=400, detail="اكتب يوزر تيك توك صحيح (حروف إنجليزية وأرقام و _ و . فقط).")
+    if user in VG_TT_BLOCKLIST:
+        raise HTTPException(status_code=403, detail="هذا الحساب غير مسموح له بالتسجيل.")
+    _tt_rate_limit(request)
+    return JSONResponse({"ok": True, "username": user, "code": tt_valid_codes(request.state.uid, user)[0],
+                         "min_followers": VG_TT_MIN_FOLLOWERS, "minutes": VG_TT_CODE_WINDOW // 60},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/auth/tiktok/verify", tags=["7. VG Credits"])
+async def tt_verify(request: Request, body: TikTokBody):
+    """الخطوة 2: نقرأ بروفايل تيك توك، نتأكد أن الكود في البايو، ثم نفحص عدد المتابعين، ثم نفعّل VIP."""
+    user = tt_clean_username(body.username)
+    if not user:
+        raise HTTPException(status_code=400, detail="اكتب يوزر تيك توك صحيح.")
+    if user in VG_TT_BLOCKLIST:
+        raise HTTPException(status_code=403, detail="هذا الحساب غير مسموح له بالتسجيل.")
+    _tt_rate_limit(request, per_ip=12)
+    uid = request.state.uid
+    try:
+        prof = await asyncio.to_thread(tt_fetch_profile, user)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="لم نجد حساب تيك توك بهذا اليوزر (أو الحساب غير متاح للعامة).")
+    except Exception as exc:
+        print(f"[tiktok] تعذر قراءة @{user}: {type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=503, detail="تعذر قراءة حساب تيك توك الآن. انتظر دقيقة وحاول مرة أخرى.")
+    if prof.get("unique_id") and prof["unique_id"].lower() != user:
+        raise HTTPException(status_code=400, detail="اليوزر الذي ظهر من تيك توك لا يطابق ما كتبته. تأكد من كتابته بدقة.")
+
+    bio = (prof.get("bio") or "").upper()
+    if not any(code in bio for code in tt_valid_codes(uid, user)):
+        raise HTTPException(status_code=400, detail="لم نجد الكود في البايو (السيرة الذاتية). تأكد أنك حفظته في حسابك ثم أعد المحاولة (قد يتأخر التحديث دقيقة).")
+
+    followers = int(prof.get("followers", 0))
+    if user not in VG_TT_TEST_ACCOUNTS and followers < VG_TT_MIN_FOLLOWERS:
+        raise HTTPException(status_code=403, detail=(
+            f"تم التحقق أنك صاحب الحساب ✓ لكن VIP يتطلب {VG_TT_MIN_FOLLOWERS:,} متابع على الأقل "
+            f"(حسابك {followers:,}). التسجيل والاستخدام مجاني لكل الحسابات هنا: يمكنك المتابعة بالحساب المجاني."))
+
+    resp = JSONResponse({"ok": True, "user": "@" + user, "followers": followers})
+    resp.set_cookie(VIP_COOKIE, make_vip_token("tt:" + user), httponly=True, samesite="lax",
+                    secure=_is_https(request), max_age=VG_VIP_DAYS * 86400)
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# هوية الموقع: أيقونة القمر + صورة المشاركة + manifest
+# ---------------------------------------------------------------------------
+for _path, (_fname, _mime) in _SITE_ASSETS.items():
+    app.add_api_route(_path, _make_asset_handler(_fname, _mime), methods=["GET"], include_in_schema=False)
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+async def site_manifest():
+    return JSONResponse({
+        "name": SITE_NAME, "short_name": "VG", "start_url": "/", "display": "standalone", "lang": "ar", "dir": "rtl",
+        "background_color": "#0b0d12", "theme_color": "#0b0d12",
+        "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                  {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"}],
+    }, media_type="application/manifest+json", headers={"Cache-Control": "public, max-age=86400"})
 
 
 # --- نماذج Pydantic للتحقق من صحة المدخلات ---
@@ -1176,6 +1434,18 @@ def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[
         parts.append(f"[bl_a][bl_c]blend=all_mode=screen:all_opacity={opacity:.3f},format=yuv420p[bloomed]")
         cur = "[bloomed]"
 
+    # ---- علامة مائية (القمر) للحساب المجاني: آخر طبقة فوق كل شيء وبعد التوهج ----
+    wm = c.get("watermark")
+    if wm:
+        widx = add_input(wm)
+        wm_h = max(24, int(min(w, h) * 0.13))
+        mg = max(8, int(min(w, h) * 0.025))
+        wx = f"{mg}" if VG_WATERMARK_POS in ("tl", "bl") else f"main_w-overlay_w-{mg}"
+        wy = f"{mg}" if VG_WATERMARK_POS in ("tl", "tr") else f"main_h-overlay_h-{mg}"
+        parts.append(f"[{widx}:v]format=rgba,scale=-1:{wm_h},colorchannelmixer=aa={VG_WATERMARK_OPACITY:.2f}[wm]")
+        parts.append(f"{cur}[wm]overlay=x={wx}:y={wy}[wmk]")
+        cur = "[wmk]"
+
     nf = f1 - f0
     return ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "1", "-nostats",
             *inputs, "-filter_complex", ";".join(parts), "-map", cur, "-frames:v", str(nf),
@@ -1183,7 +1453,7 @@ def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[
             "-pix_fmt", "yuv420p", "-r", str(fps), "-f", "matroska", out_path]
 
 
-async def _do_generate_video_impl(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int, fx: Optional[Dict[str, Any]] = None):
+async def _do_generate_video_impl(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int, fx: Optional[Dict[str, Any]] = None, vip: bool = False):
     """الدالة الفعلية لتوليد الفيديو، تعمل في الخلفية."""
     _missing = missing_required_files(state)
     if _missing:
@@ -1387,6 +1657,8 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         "segs": seg_items, "extras": extra_items, "x264": x264_params(width, height),
         "text_effect": text_effect, "text_dur": tfx_dur, "image_effect": image_effect,
         "image_fade": image_fade, "bg_kind": media_mode, "bloom": bloom,
+        # الحساب المجاني فقط: علامة القمر المائية (VIP بدون علامة)
+        "watermark": (VG_WATERMARK_FILE if (not vip and os.path.isfile(VG_WATERMARK_FILE)) else None),
     }
     plan = state.media_plan if (state.media_plan and len(state.media_plan) == num_media) else None
     if media_mode == 'images' and plan:
@@ -1530,7 +1802,7 @@ async def do_generate_video(state: "AppState", output_filename: str, design: str
                 "progress": 0,
             }
         async with JOB_GATE.slot(vip):
-            await _do_generate_video_impl(state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration, fx)
+            await _do_generate_video_impl(state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration, fx, vip)
     except Exception as exc:
         import traceback
         traceback.print_exc()
@@ -2164,11 +2436,8 @@ _VIDEO_EXT = (".mp4", ".mov", ".mkv", ".webm", ".avi")
 
 
 @app.get("/studio", include_in_schema=False)
-async def studio_page():
-    html_path = os.path.join(APP_DIR, "studio.html")
-    if not os.path.isfile(html_path):
-        raise HTTPException(status_code=404, detail="ملف studio.html غير موجود بجوار main.py.")
-    return FileResponse(html_path, media_type="text/html", headers=_NO_CACHE)
+async def studio_page(request: Request):
+    return _html_page("studio.html", request, _NO_CACHE)
 
 
 def _clean_word_starts(v: Any) -> Optional[List[float]]:

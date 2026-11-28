@@ -5,7 +5,7 @@
 (function(){try{var q=new URLSearchParams(location.search);if(q.get('view')==='desktop')return;
 var touch=(navigator.maxTouchPoints||0)>0&&matchMedia('(pointer:coarse)').matches,small=Math.min(screen.width,screen.height)<=820;
 var ua=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-if((touch&&small)||(ua&&touch))location.replace('/m');}catch(e){}})();</script>
+if((touch&&small)||(ua&&touch)){window.__vgNoReset=true;location.replace('/m');}}catch(e){}})();</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#171a23">
@@ -1171,7 +1171,14 @@ async function saveSegments() {
   S.saving = false;
 }
 function flushSave() { if (!S.dirty) return; try { fetch('/studio/segments', { method:'PUT', keepalive:true, headers:{'Content-Type':'application/json'}, body: JSON.stringify({ segments: S.segments.map(({_id, _sel, ...r}) => r) }) }); } catch (_) {} }
-window.addEventListener('beforeunload', flushSave);
+/* مغادرة الصفحة = "إعادة تعيين الكل" تلقائيًا: نمسح جلسة المستخدم وملفاته على الخادم (نفس زر إعادة التعيين).
+   pagehide يسبق visibilitychange، فنوقف الحفظ التلقائي أولًا حتى لا يعيد إنشاء الجلسة بعد مسحها. */
+window.addEventListener('pagehide', () => {
+  if (window.__vgNoReset) return;
+  S.dirty = false;
+  try { fetch('/cleanup', { method: 'POST', keepalive: true, credentials: 'same-origin' }); } catch (_) {}
+});
+window.addEventListener('pageshow', e => { if (e.persisted && !window.__vgNoReset) location.reload(); });   // رجوع من ذاكرة المتصفح = صفحة فارغة
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });   // الموبايل لا يطلق beforeunload دائمًا
 
 /* ====================== عمليات المقاطع ====================== */
@@ -1870,6 +1877,7 @@ loadAsrModels().then(pollAsr);
 })();
 </script>
 <script src="/vg.js"></script>
+<script src="/tiktok_vip.js"></script>
 <script>window.VG && VG.cbs.push(function(){ try { window.__aiCost && window.__aiCost(); } catch (e) {} });</script>
 </body>
 </html>

@@ -120,6 +120,7 @@ a{color:var(--a)}video.out{width:100%;border-radius:12px;margin-top:10px;max-hei
 <button class="btn g" id="gen" style="width:100%;margin-top:10px">🚀 ابدأ التصدير</button></div></div></div>
 
 <script src="/vg.js"></script>
+<script src="/tiktok_vip.js"></script>
 <script>
 const $=i=>document.getElementById(i),S={segs:[],texts:[],media:[],plan:[],au:{},sel:0,si:-1,t:0,design:'تيك توك',fonts:{},hasFont:false},DUR=()=>Math.max(S.au.duration||0,S.segs.length?S.segs[S.segs.length-1].end:0);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),fm=t=>{t=Math.max(0,t|0);return(t/60|0)+':'+String(t%60).padStart(2,'0')},cl=(v,a,b)=>Math.min(b,Math.max(a,v)),vib=()=>navigator.vibrate&&navigator.vibrate(12);
@@ -461,4 +462,9 @@ load().catch(e=>toast(e.message,1));
 if(window.VG){const upd=c=>{const b=$('gen');if(!b||busy)return;if(c.vip){b.textContent='🚀 ابدأ التصدير (VIP)';return}const cost=c.costs[$('q').value]||0;
  b.textContent=c.remaining<cost?'⚠️ نقاطك لا تكفي ('+c.remaining+' من '+cost+')':'🚀 ابدأ التصدير — '+cost+' نقطة'};
  VG.cbs.push(upd);$('q').addEventListener('change',()=>VG.c&&upd(VG.c));if(VG.c)upd(VG.c)}
+</script>
+<script>
+/* مغادرة الصفحة = "إعادة تعيين الكل" تلقائيًا: نمسح جلسة المستخدم وملفاته على الخادم */
+addEventListener('pagehide',function(){if(window.__vgNoReset)return;try{fetch('/cleanup',{method:'POST',keepalive:true,credentials:'same-origin'})}catch(_){}});
+addEventListener('pageshow',function(e){if(e.persisted&&!window.__vgNoReset)location.reload()});
 </script></body></html>
