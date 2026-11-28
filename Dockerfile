@@ -36,7 +36,9 @@ print('models ready')"
 # موديل القرآن المحوَّل (إن نجح التحويل)
 COPY --from=quran /out/ /opt/models/
 
-COPY main.py asr.py transcript_filter.py index.html studio.html mobile.html vg.js ARQURAN.TXT ./
+COPY main.py asr.py transcript_filter.py index.html studio.html mobile.html vg.js tiktok_vip.js ARQURAN.TXT ./
+# هوية الموقع (القمر) + العلامة المائية للحساب المجاني
+COPY watermark.png favicon.ico apple-touch-icon.png icon-192.png icon-512.png og-image.png ./
 
 RUN mkdir -p /data
 CMD ["python", "main.py"]
