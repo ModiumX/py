@@ -716,6 +716,24 @@ async def tiktok_vip_script():
     return FileResponse(path, media_type="application/javascript", headers=_HOME_NO_CACHE)
 
 
+@app.get("/guide.js", include_in_schema=False)
+async def guide_script():
+    path = os.path.join(APP_DIR, "guide.js")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="ملف guide.js غير موجود بجوار main.py.")
+    return FileResponse(path, media_type="application/javascript", headers=_HOME_NO_CACHE)
+
+
+@app.get("/guide-img/{n}", include_in_schema=False)
+async def guide_image(n: int):
+    """لقطات شرح التطبيق: ضع صور باسم 1 .. 6 (png/jpg/webp) داخل مجلد guide بجوار main.py."""
+    for ext, mime in (("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("webp", "image/webp")):
+        path = os.path.join(APP_DIR, "guide", f"{int(n)}.{ext}")
+        if os.path.isfile(path):
+            return FileResponse(path, media_type=mime, headers={"Cache-Control": "public, max-age=300"})
+    raise HTTPException(status_code=404, detail="لا توجد لقطة لهذه الخطوة.")
+
+
 @app.get("/credits", tags=["7. VG Credits"])
 async def vg_credits(request: Request):
     """رصيد النقاط الحالي، الجودات المسموحة، التكاليف، وحالة الطابور."""
