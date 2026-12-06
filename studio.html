@@ -1408,7 +1408,7 @@ function fontsRender() {
   fontOptions(ts, FONTS.t[String(S.selText)] || '', true);
 }
 async function fontsRefresh() {
-  try { const d = await api('/fonts/list'); FONTS.list = d.fonts || []; FONTS.g = d.global || ''; FONTS.t = d.texts || {}; FONTS.msg = d.dir_exists === false ? '⚠️ مجلد fonts غير موجود بجوار main.py' : '⚠️ مجلد fonts فاضي (ضع ملفات TTF/OTF)'; } catch (_) { FONTS.list = []; FONTS.msg = '⚠️ main.py قديم: استبدله وأعد تشغيل السيرفر'; } fontsRender();
+  try { const d = await api('/fonts/list'); FONTS.list = d.fonts || []; FONTS.g = d.global || ''; FONTS.t = d.texts || {}; FONTS.msg = d.dir_exists === false ? '⚠️ مكان الخطوط غير موجود' : '⚠️ لا توجد خطوط (ضع ملفات TTF/OTF بجوار main.py)'; } catch (_) { FONTS.list = []; FONTS.msg = '⚠️ main.py قديم: استبدله وأعد تشغيل السيرفر'; } fontsRender();
 }
 $('fontSel').addEventListener('change', async () => {
   const v = $('fontSel').value, id = S.selText;

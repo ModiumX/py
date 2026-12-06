@@ -39,6 +39,8 @@ print('models ready')"
 COPY --from=quran /out/ /opt/models/
 
 COPY main.py asr.py transcript_filter.py index.html studio.html mobile.html vg.js tiktok_vip.js guide.js ARQURAN.TXT ./
+# الخطوط جنب main.py مباشرة (بدون فولدر)
+COPY *.ttf ./
 
 # مجلد لقطات شرح التطبيق (اختياري): ضع صور 1..7 بجوار main.py في مجلد guide وأضف السطر التالي
 # COPY guide/ ./guide/

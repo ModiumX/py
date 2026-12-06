@@ -502,8 +502,10 @@ async def auth_and_session(request: Request, call_next):
 
 # --- الخطوط الجاهزة: مجلد fonts بجوار main.py (أي ملف TTF/OTF يوضع فيه يظهر تلقائيًا في قائمة الاختيار) ---
 def fonts_dir() -> str:
-    """يدوّر على مجلد الخطوط: بجوار main.py، أو في مجلد التشغيل، أو /app، أو FONTS_DIR من البيئة (أول مكان فيه خطوط)."""
-    cands = [os.getenv("FONTS_DIR", "").strip(), os.path.join(APP_DIR, "fonts"), os.path.join(APP_DIR, "Fonts"),
+    """يدوّر على الخطوط (TTF/OTF): جنب main.py مباشرة، أو في مجلد التشغيل، أو /app، أو FONTS_DIR (أول مكان فيه خطوط)."""
+    # الخطوط تُقرأ مباشرة من جنب main.py (بدون فولدر)؛ ولو فيه فولدر fonts يُستخدم كبديل
+    cands = [os.getenv("FONTS_DIR", "").strip(), APP_DIR, os.getcwd(), "/app",
+             os.path.join(APP_DIR, "fonts"), os.path.join(APP_DIR, "Fonts"),
              os.path.join(os.getcwd(), "fonts"), "/app/fonts"]
     first_existing = ""
     for c in cands:
@@ -515,7 +517,7 @@ def fonts_dir() -> str:
                 return c
         except OSError:
             pass
-    return first_existing or os.path.join(APP_DIR, "fonts")
+    return first_existing or APP_DIR
 
 
 DEFAULT_FONT_NAME = os.getenv("DEFAULT_FONT", "Amiri-Bold.ttf").strip()
