@@ -34,6 +34,11 @@ if APP_DIR not in sys.path:
 import transcript_filter
 import asr
 
+try:
+    import yt_dlp
+except Exception:  # yt-dlp غير مثبت: باقي الأداة تشتغل عادي وزر يوتيوب يبلّغ بالخطأ
+    yt_dlp = None
+
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
 import arabic_reshaper
 from bidi.algorithm import get_display
@@ -58,6 +63,9 @@ MAX_SESSIONS = _env_int("MAX_SESSIONS", 50)
 FFMPEG_PRESET = os.getenv("FFMPEG_PRESET", "veryfast")
 FFMPEG_THREADS = _env_int("FFMPEG_THREADS", 0)             # 0 = تلقائي
 ENABLE_DOCS = os.getenv("ENABLE_DOCS", "0") == "1"
+YT_MAX_MINUTES = _env_int("YT_MAX_MINUTES", 60)            # أقصى طول فيديو يوتيوب يُسمح باستيراده
+YT_COOKIES_FILE = os.getenv("YT_COOKIES_FILE", "").strip()  # (اختياري) ملف cookies.txt لو يوتيوب طلب تسجيل الدخول
+YT_MAX_HEIGHT = _env_int("YT_MAX_HEIGHT", 720)             # أعلى جودة لفيديو الخلفية المستورد
 MAX_ASR_MINUTES = _env_int("MAX_ASR_MINUTES", 20)          # أقصى طول صوت للتفريغ التلقائي
 ASR_CPU_THREADS = _env_int("ASR_CPU_THREADS", 0)           # 0 = تلقائي
 MODELS_DIR = os.path.abspath(os.getenv("MODELS_DIR", os.path.join(DATA_DIR, "models")))
@@ -405,6 +413,7 @@ async def lifespan(_app: FastAPI):
     # تنظيف أي بقايا من تشغيل سابق، ثم تشغيل منظف الجلسات الخاملة.
     shutil.rmtree(SESSIONS_DIR, ignore_errors=True)
     os.makedirs(SESSIONS_DIR, exist_ok=True)
+    os.makedirs(fonts_dir(), exist_ok=True)   # ينشئ فولدر fonts تلقائيًا لو مش موجود
     if not APP_PASSWORD:
         print("⚠️  تحذير: APP_PASSWORD غير مضبوط — الأداة مفتوحة لأي شخص يصل للرابط!")
     if not os.path.isfile(VG_WATERMARK_FILE):
@@ -569,6 +578,8 @@ class AppState:
         self.asr_words: List[Dict[str, Any]] = []
         self.asr_segments: List[Dict[str, Any]] = []
         self.asr_srt_text: str = ""
+        # --- حالة استيراد يوتيوب ---
+        self.yt_status: Dict[str, Any] = {"status": "idle", "message": "", "progress": 0}
         # --- نظام تتبع حالة المهمة ---
         self.generation_status: Dict[str, Any] = {
             "status": "idle",  # idle, processing, completed, failed
@@ -581,7 +592,8 @@ class AppState:
 
     def busy(self) -> bool:
         return (self.generation_status.get("status") == "processing"
-                or self.asr_status.get("status") == "processing")
+                or self.asr_status.get("status") == "processing"
+                or self.yt_status.get("status") == "processing")
 
     def initialize_main_text(self):
         """تهيئة النص الرئيسي كأول عنصر في قائمة النصوص."""
@@ -2247,6 +2259,160 @@ async def upload_audio_file(
         "message": "Audio file uploaded successfully" if not is_video else "تم رفع الفيديو واستخراج الصوت منه",
         "path": final_audio, "from_video": is_video, "video_added_as_background": video_added,
     })
+
+
+# ======================= استيراد من يوتيوب =======================
+YT_HOSTS = ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be")
+
+
+def yt_valid_url(url: str) -> bool:
+    """يقبل روابط يوتيوب فقط (يمنع استخدام السيرفر لتحميل أي رابط آخر)."""
+    from urllib.parse import urlparse
+    try:
+        u = urlparse((url or "").strip())
+    except ValueError:
+        return False
+    return u.scheme in ("http", "https") and (u.hostname or "").lower() in YT_HOSTS
+
+
+def yt_js_runtime_options() -> Dict[str, Any]:
+    """يوتيوب الحديث يحتاج Deno 2.3+ أو Node 22+ عشان yt-dlp يفك التحديات."""
+    for name, minimum in (("deno", (2, 3, 0)), ("node", (22, 0, 0))):
+        path = shutil.which(name)
+        if not path:
+            continue
+        try:
+            out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL)
+            nums = tuple(int(x) for x in re.findall(r"\d+", (out.stdout or out.stderr).splitlines()[0])[:3])
+        except Exception:
+            continue
+        if out.returncode == 0 and nums >= minimum:
+            return {"js_runtimes": {name: {"path": path}}, "remote_components": ["ejs:github"]}
+    return {}
+
+
+def yt_friendly_error(exc: Exception) -> str:
+    text = re.sub(r"\x1b\[[0-9;]*m", "", str(exc))
+    low = text.lower()
+    if "sign in to confirm" in low or "not a bot" in low or "cookies" in low:
+        return "يوتيوب رفض الطلب من السيرفر (تحقق من البوت). ضع ملف cookies.txt وحدّد مساره في متغير YT_COOKIES_FILE ثم أعد تشغيل السيرفر."
+    if "private" in low or "members-only" in low or "members only" in low:
+        return "الفيديو خاص أو للأعضاء فقط."
+    if "unavailable" in low or "not available" in low:
+        return "الفيديو غير متاح (محذوف أو محظور في بلد السيرفر)."
+    if "javascript runtime" in low or "js runtime" in low or "no supported javascript" in low:
+        return "السيرفر يحتاج Deno أو Node 22+ ليقرأ يوتيوب. ثبّته في الـ Dockerfile."
+    if "larger than max-filesize" in low or "max-filesize" in low:
+        return f"حجم الملف أكبر من الحد المسموح ({MAX_UPLOAD_BYTES // (1024*1024)}MB)."
+    return "تعذر التحميل من يوتيوب: " + (text.strip().splitlines()[-1][:300] if text.strip() else "خطأ غير معروف")
+
+
+def run_youtube_import(state: "AppState", url: str, as_background: bool):
+    """تحميل الصوت (أو الفيديو كخلفية) من يوتيوب إلى جلسة المستخدم — يعمل في الخلفية."""
+    st = state.yt_status
+    work = os.path.join(state.temp_dir, "yt_" + uuid.uuid4().hex[:8])
+    os.makedirs(work, exist_ok=True)
+    try:
+        height = max(144, YT_MAX_HEIGHT)
+        if as_background:
+            fmt = (f"bv*[height<={height}][ext=mp4]+ba[ext=m4a]/b[height<={height}][ext=mp4]/"
+                   f"bv*[height<={height}]+ba/b[height<={height}]/b")
+        else:
+            fmt = "ba[ext=m4a]/ba/b"
+
+        def hook(d):
+            if d.get("status") == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                if total:
+                    st["progress"] = min(90, int(d.get("downloaded_bytes", 0) * 90 / total))
+                st["message"] = "جاري التحميل من يوتيوب…"
+            elif d.get("status") == "finished":
+                st["message"] = "اكتمل التحميل… جاري المعالجة"
+
+        opts: Dict[str, Any] = {
+            "format": fmt, "noplaylist": True, "quiet": True, "no_warnings": True, "noprogress": True,
+            "outtmpl": os.path.join(work, "%(id)s.%(ext)s"), "restrictfilenames": True,
+            "max_filesize": MAX_UPLOAD_BYTES, "socket_timeout": 30, "retries": 5, "fragment_retries": 5,
+            "concurrent_fragment_downloads": 4, "progress_hooks": [hook], "merge_output_format": "mp4",
+            "windowsfilenames": True,
+        }
+        opts.update(yt_js_runtime_options())
+        if YT_COOKIES_FILE and os.path.isfile(YT_COOKIES_FILE):
+            cookie_copy = os.path.join(work, "cookies.txt")   # نسخة: yt-dlp بيكتب على الملف
+            shutil.copyfile(YT_COOKIES_FILE, cookie_copy)
+            opts["cookiefile"] = cookie_copy
+
+        st.update({"status": "processing", "progress": 1, "message": "جاري قراءة بيانات الفيديو…"})
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if info.get("_type") == "playlist" and info.get("entries"):
+                info = next(e for e in info["entries"] if e)
+            if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
+                raise RuntimeError("هذا بث مباشر — انتظر حتى ينتهي ثم أعد المحاولة.")
+            dur = float(info.get("duration") or 0)
+            if dur and dur > YT_MAX_MINUTES * 60:
+                raise RuntimeError(f"الفيديو أطول من الحد المسموح ({YT_MAX_MINUTES} دقيقة).")
+            title = info.get("title") or "youtube"
+            st["message"] = "جاري التحميل من يوتيوب…"
+            ydl.process_ie_result(info, download=True)
+            downloaded = [f for f in glob.glob(os.path.join(work, "*"))
+                          if os.path.isfile(f) and not f.endswith((".txt", ".part", ".ytdl"))]
+        if not downloaded:
+            raise RuntimeError("لم يتم العثور على الملف بعد التحميل.")
+        src = max(downloaded, key=os.path.getsize)
+
+        if not shutil.which("ffmpeg"):
+            raise RuntimeError("ffmpeg غير موجود على الخادم.")
+        st.update({"progress": 93, "message": "جاري تجهيز الصوت…"})
+        stem = clean_filename(title.replace("/", "-").replace("\\", "-"), "youtube")
+        stem = os.path.splitext(stem)[0] if stem.lower().endswith((".mp4", ".m4a", ".webm")) else stem
+        audio_path = os.path.join(state.temp_dir, clean_filename(stem + "_صوت.m4a"))
+        extract_audio_from_video(src, audio_path)
+
+        if as_background:
+            video_path = os.path.join(state.temp_dir, clean_filename(stem + ".mp4"))
+            shutil.move(src, video_path)
+            state.media_files = [video_path]
+            state.media_plan = None
+        state.audio_file_path = audio_path
+        # صوت جديد = تفريغ قديم لم يعد صالحًا (نفس سلوك /upload/audio)
+        state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
+        state.asr_status = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
+        st.update({"status": "completed", "progress": 100, "message": "تم الاستيراد ✓", "title": title,
+                   "path": audio_path, "video_added_as_background": bool(as_background)})
+    except Exception as exc:
+        msg = str(exc) if isinstance(exc, RuntimeError) else yt_friendly_error(exc)
+        st.update({"status": "failed", "message": msg, "progress": 0})
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@app.post("/upload/youtube", tags=["1. Upload Files"])
+async def upload_from_youtube(
+    background_tasks: BackgroundTasks,
+    *, state: AppState = Depends(get_state),
+    url: str = Form(..., description="رابط فيديو يوتيوب"),
+    use_video_as_background: bool = Form(False, description="تنزيل الفيديو أيضًا واستخدامه كخلفية"),
+):
+    """بدل رفع الصوت/الفيديو: السيرفر ينزّله من يوتيوب مباشرة (نفس نتيجة /upload/audio)."""
+    if yt_dlp is None:
+        raise HTTPException(status_code=503, detail="مكتبة yt-dlp غير مثبتة على الخادم (pip install -U yt-dlp).")
+    url = (url or "").strip()
+    if not yt_valid_url(url):
+        raise HTTPException(status_code=400, detail="الرابط ليس رابط يوتيوب صالح.")
+    if state.yt_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="الاستيراد من يوتيوب قيد التنفيذ بالفعل.")
+    if state.asr_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="انتظر انتهاء التفريغ الحالي قبل تغيير الصوت.")
+    state.yt_status = {"status": "processing", "progress": 0, "message": "تم قبول الطلب…"}
+    background_tasks.add_task(run_youtube_import, state, url, use_video_as_background)
+    return JSONResponse(status_code=202, content={"message": "بدأ التحميل من يوتيوب.", "check_status_url": "/upload/youtube/status"})
+
+
+@app.get("/upload/youtube/status", tags=["1. Upload Files"])
+async def youtube_import_status(*, state: AppState = Depends(get_state)):
+    return JSONResponse(content=state.yt_status, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
 
 @app.post("/upload/font", tags=["1. Upload Files"])
 async def upload_font_file(*, state: AppState = Depends(get_state), file: UploadFile = File(..., description="ملف الخط الافتراضي (TTF/OTF)")):
