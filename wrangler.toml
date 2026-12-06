@@ -1,0 +1,3 @@
+# Wrangler configuration
+# Set to the current date to avoid a future compatibility date error.
+compatibility_date = "2026-12-06"
