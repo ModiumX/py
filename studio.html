@@ -1381,6 +1381,20 @@ async function addStaticText() {
   } catch (e) { toast('تعذر إضافة النص: ' + e.message, true); }
 }
 $('addTextOk').addEventListener('click', addStaticText);
+// اسم السورة: يُضاف تلقائيًا كنص ثابت أعلى الفيديو بعد الفلترة (يمكن حذفه أو تحريكه كأي نص إضافي)
+async function addSurahTitle(rawName) {
+  try {
+    const names = String(rawName || '').split('+').map(n => n.replace(/^\s*\d+\s*-\s*/, '').replace(/^\s*سورة\s*/, '').trim()).filter(Boolean);
+    if (!names.length) return;
+    const label = names.map(n => 'سورة ' + n).join(' • ');
+    if (S.texts.some(t => !t.is_main && t.text === label)) return;
+    const item = await api('/texts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: label }) });
+    item.font_size = 44; item.y_ratio = 0.12; item.x_ratio = 0.5;
+    await api(`/texts/${item.id}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ font_size: item.font_size, outline_size: item.outline_size, text_hex: item.text_hex, outline_hex: item.outline_hex, glow_size: 0, glow_hex: '#FFFFFF', tashkeel_hex: '', qcf2: false, qcf2_marker: true }) });
+    await api(`/texts/${item.id}/position`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x_ratio: item.x_ratio, y_ratio: item.y_ratio }) });
+    S.texts.push(item); await loadFont(item.id);
+  } catch (e) { toast('تعذر إضافة اسم السورة تلقائيًا: ' + e.message, true); }
+}
 $('newTextInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addStaticText(); } });
 $('extraText').addEventListener('input', () => {
   const t = textById(S.selText); if (!t || Number(t.id) === 0) return; const v = $('extraText').value;
@@ -1593,6 +1607,7 @@ async function filterTranscript() {
     [['تنزيل JSON المصحح', r.json_download_url], ['تنزيل TXT المصحح', r.text_download_url], ['تنزيل تقرير المراجعة', r.report_download_url]].forEach(([l, path]) => { if (path) box.appendChild(link(l, path)); });
     box.style.display = 'block';
     $('filterNote').textContent = 'أصبح ملف JSON المصحح هو الملف المعتمد. أغلق الإعدادات وراجع المقاطع في الاستوديو ثم وَلِّد الفيديو.'; $('filterNote').style.color = 'var(--accent2)';
+    await addSurahTitle(r.surah);
     toast(r.message); await loadAll(false);
   } catch (e) { toast('فشلت فلترة التفريغ: ' + e.message, true); }
   finally { btn.disabled = false; btn.textContent = 'تصحيح التفريغ وتحويله إلى JSON تلقائيًا'; }
@@ -1696,7 +1711,7 @@ async function aRun() {
       }
       fd = new FormData();
       if ($('aRaw').checked) { await api('/transcribe/use-raw', { method: 'POST', body: fd }); }
-      else { fd.append('surah_orders', auto ? '' : orders.join(',')); fd.append('auto_surah', auto ? 'true' : 'false'); aFilterFields(fd); fd.append('use_asr', 'true'); await api('/filter/transcript', { method: 'POST', body: fd }); }
+      else { fd.append('surah_orders', auto ? '' : orders.join(',')); fd.append('auto_surah', auto ? 'true' : 'false'); aFilterFields(fd); fd.append('use_asr', 'true'); const fr = await api('/filter/transcript', { method: 'POST', body: fd }); await addSurahTitle(fr && fr.surah); }
     }
     aProgress(100, 'تم ✓ جاري تحميل المقاطع…');
     await loadAll(false); closeSheet('wizSheet'); aReset(); chip('تمت إضافة الصوت والنصوص ✓', 'ok'); toast('تمت إضافة الصوت والنصوص ✓');
