@@ -426,6 +426,11 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
         <div><label class="lbl">لون التشكيل (الحركات)</label><input type="color" id="thc" value="#ffffff"></div>
         <div><label class="lbl">&nbsp;</label><button class="btn small" id="thReset" type="button">↺ مثل لون النص</button></div>
       </div>
+      <div class="grid2 keep-m">
+        <div><label class="lbl">خط المصحف QCF2</label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="qcf"> تفعيل (خط لكل صفحة)</label></div>
+        <div><label class="lbl">علامة نهاية الآية</label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="qcfm" checked> إظهار</label></div>
+      </div>
+      <div class="note" id="qcfNote" style="font-size:12px;opacity:.8"></div>
       <div class="fmt-head"><label class="lbl">سمك الحواف</label><strong id="osV">3</strong></div>
       <input type="range" id="os" min="0" max="30" value="3">
       <div class="fmt-head"><label class="lbl">قوة التوهج (Glow)</label><strong id="gsV">0</strong></div>
@@ -787,6 +792,7 @@ async function loadAll(keepSel = true) {
   await Promise.all(S.texts.map(t => loadFont(t.id)));
   S.undo = []; S.redo = [];
   refreshAll();
+  if (textById(0) && textById(0).qcf2) qcfWarm();
   wfLoad();
   updateFileStatus(data);
   const msgs = [];
@@ -1312,6 +1318,7 @@ function syncStyleControls() {
   $('tc').value = (t.text_hex || '#ffffff').toLowerCase(); $('oc').value = (t.outline_hex || '#000000').toLowerCase();
   $('thc').value = (t.tashkeel_hex || t.text_hex || '#ffffff').toLowerCase();
   $('os').value = t.outline_size; $('osV').textContent = t.outline_size;
+  $('qcf').checked = !!t.qcf2; $('qcfm').checked = t.qcf2_marker !== false;
   $('gs').value = t.glow_size ?? 0; $('gsV').textContent = t.glow_size ?? 0; $('gc').value = (t.glow_hex || '#FFFFFF').toLowerCase();
   $('px').value = Math.round((t.x_ratio ?? .5) * 100); $('xV').textContent = $('px').value + '%';
   $('py').value = Math.round((t.y_ratio ?? .5) * 100); $('yV').textContent = $('py').value + '%';
@@ -1323,7 +1330,7 @@ const styleTimers = {};
 function debounced(key, fn, ms = 350) { clearTimeout(styleTimers[key]); styleTimers[key] = setTimeout(fn, ms); }
 async function saveTextSettings(id) {
   const t = textById(id); if (!t) return;
-  try { await api(`/texts/${id}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ font_size: Math.max(1, Math.round(t.font_size)), outline_size: Math.round(t.outline_size), text_hex: t.text_hex, outline_hex: t.outline_hex, glow_size: Math.round(t.glow_size || 0), glow_hex: (t.glow_hex || '#FFFFFF'), tashkeel_hex: (t.tashkeel_hex || '') }) }); chip('تم حفظ التنسيق ✓', 'ok'); }
+  try { await api(`/texts/${id}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ font_size: Math.max(1, Math.round(t.font_size)), outline_size: Math.round(t.outline_size), text_hex: t.text_hex, outline_hex: t.outline_hex, glow_size: Math.round(t.glow_size || 0), glow_hex: (t.glow_hex || '#FFFFFF'), tashkeel_hex: (t.tashkeel_hex || ''), qcf2: !!t.qcf2, qcf2_marker: t.qcf2_marker !== false }) }); chip('تم حفظ التنسيق ✓', 'ok'); }
   catch (e) { chip('فشل حفظ التنسيق: ' + e.message, 'err'); }
 }
 async function saveTextPos(id) {
@@ -1732,6 +1739,100 @@ function setGenBusy(b) {
   $('genProgress').style.display = b ? 'block' : 'none';
   if (b) $('genResult').style.display = 'none'; else $('genBtnLabel').textContent = 'توليد الفيديو';
 }
+/* ====================== خط المصحف QCF2 ======================
+   لكل صفحة خط (p1..p604) وكل كلمة كود جلايف. السيرفر يحوّل نص المقطع إلى كلمات {p,g,m}
+   (بالترتيب حتى تُحل التكرارات)، والمتصفح يحمّل خط كل صفحة ويرسم الكلمات من اليمين لليسار. */
+const QCF = { status: null, runs: new Map(), fonts: new Map(), warm: null };
+async function qcfStatus() {
+  if (QCF.status) return QCF.status;
+  try { QCF.status = await api('/qcf2/status'); } catch (e) { QCF.status = { available: false, fonts: 0, error: e.message }; }
+  return QCF.status;
+}
+async function qcfResolve(texts) {   // يخزّن النتائج حسب النص (null = غير موجود في المصحف)
+  const need = [...new Set(texts.map(String))].filter(t => t.trim() && !QCF.runs.has(t));
+  if (!need.length) return;
+  try {
+    const r = await api('/qcf2/resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ texts: texts.map(String) }) });
+    texts.forEach((t, i) => { t = String(t); if (!QCF.runs.has(t) || (QCF.runs.get(t) === null && r.items[i])) QCF.runs.set(t, r.items[i] || null); });
+  } catch (e) { need.forEach(t => QCF.runs.set(t, null)); }
+}
+function qcfWarm() {   // يحلّ كل مقاطع الفيديو بالترتيب (يُستدعى عند التفعيل/التحميل/التعديل)
+  clearTimeout(QCF.warm);
+  QCF.warm = setTimeout(async () => {
+    const main = textById(0); if (!main || !main.qcf2) return;
+    QCF.runs.clear();
+    await qcfResolve(S.segments.map(sg => sg.text));
+    renderStage();
+  }, 400);
+}
+function qcfFont(page) {   // FontFace لكل صفحة (يُحمَّل مرة واحدة)
+  if (!QCF.fonts.has(page)) {
+    const name = 'QCF2_p' + page;
+    QCF.fonts.set(page, (async () => {
+      try { const f = new FontFace(name, `url("/qcf2/font/${page}")`); await f.load(); document.fonts.add(f); return name; }
+      catch (_) { return ''; }
+    })());
+  }
+  return QCF.fonts.get(page);
+}
+async function qcfRunsFor(text, item) {
+  const st = await qcfStatus(); if (!st.available || !st.fonts) return null;
+  const key = String(text);
+  if (!QCF.runs.has(key)) await qcfResolve([key]);
+  let words = QCF.runs.get(key); if (!words) return null;
+  if (item.qcf2_marker === false) words = words.filter(w => !w.m);
+  const names = await Promise.all([...new Set(words.map(w => w.p))].map(async p => [p, await qcfFont(p)]));
+  const fam = Object.fromEntries(names);
+  if (words.some(w => !fam[w.p])) return null;   // خط صفحة ناقص: نرجع للرسم العادي
+  return words.map(w => ({ ...w, fam: fam[w.p] }));
+}
+async function renderQcfBitmap(words, item, W, H, k) {
+  const size = Math.max(1, Number(item.font_size) || 40) * k, o = Math.max(0, Number(item.outline_size) || 0) * k, g = Math.max(0, Number(item.glow_size) || 0) * k;
+  const textHex = item.text_hex || '#FFFFFF', outHex = item.outline_hex || '#000000', glowHex = item.glow_hex || '#FFFFFF';
+  const Wk = W * k, Hk = H * k, gap = size * 0.28, lh = size * 1.5, maxW = Wk * 0.94;
+  const mctx = document.createElement('canvas').getContext('2d');
+  const fontOf = w => `${size}px "${w.fam}"`;
+  const meas = w => { mctx.font = fontOf(w); const m = mctx.measureText(w.g); return { w: m.width, l: m.actualBoundingBoxLeft, r: m.actualBoundingBoxRight, a: m.actualBoundingBoxAscent, d: m.actualBoundingBoxDescent }; };
+  const ms = words.map(w => ({ ...w, ...(() => { const m = meas(w); return { mw: m.w, mb: m }; })() }));
+  const lines = []; let cur = [], cw0 = 0;
+  ms.forEach(w => { const add = cur.length ? w.mw + gap : w.mw; if (cur.length && cw0 + add > maxW) { lines.push({ ws: cur, w: cw0 }); cur = [w]; cw0 = w.mw; } else { cur.push(w); cw0 += add; } });
+  if (cur.length) lines.push({ ws: cur, w: cw0 });
+  const cx = (item.x_ratio ?? 0.5) * Wk, cy = (item.y_ratio ?? 0.5) * Hk, top0 = cy - lh * lines.length / 2;
+  // مواضع الكلمات (الكلمة الأولى عند اليمين) + حدود الصورة
+  const pad = Math.ceil(o + 1.6 * g + 4); let L = Infinity, T = Infinity, R = -Infinity, B = -Infinity; const pl = [];
+  lines.forEach((ln, i) => {
+    let right = cx + ln.w / 2; const base = top0 + i * lh + lh / 2;
+    ln.ws.forEach(w => { const x = right - w.mw; pl.push({ w, x, y: base }); L = Math.min(L, x - w.mb.l); R = Math.max(R, x + w.mb.r); T = Math.min(T, base - w.mb.a); B = Math.max(B, base + w.mb.d); right -= w.mw + gap; });
+  });
+  if (!isFinite(L)) return null;
+  const ox = Math.max(0, Math.floor(L - pad)), oy = Math.max(0, Math.floor(T - pad));
+  const cw = Math.min(Math.floor(Wk), Math.ceil(R + pad)) - ox, ch = Math.min(Math.floor(Hk), Math.ceil(B + pad)) - oy;
+  if (cw <= 0 || ch <= 0) return null;
+  const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+  const ctx = cv.getContext('2d'); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round'; ctx.direction = 'ltr';
+  const each = fn => pl.forEach(p => { ctx.font = fontOf(p.w); fn(p.w.g, p.x - ox, p.y - oy); });
+  if (g > 0) {   // التوهج: الظل فقط مرتين (نفس منطق النص العادي)
+    const BIG = 20000; ctx.save(); ctx.shadowColor = glowHex; ctx.shadowBlur = g; ctx.shadowOffsetX = BIG; ctx.lineWidth = o * 2; ctx.strokeStyle = outHex; ctx.fillStyle = textHex;
+    for (let n = 0; n < 2; n++) each((t, x, y) => { if (o > 0) ctx.strokeText(t, x - BIG, y); ctx.fillText(t, x - BIG, y); });
+    ctx.restore();
+  }
+  if (o > 0) { ctx.lineWidth = o * 2; ctx.strokeStyle = outHex; each((t, x, y) => ctx.strokeText(t, x, y)); }
+  ctx.fillStyle = textHex; each((t, x, y) => ctx.fillText(t, x, y));
+  return { canvas: cv, x: ox, y: oy };
+}
+$('qcf').addEventListener('change', async () => {
+  const t = textById(S.selText); if (!t) return;
+  t.qcf2 = $('qcf').checked;
+  if (t.qcf2) {
+    const st = await qcfStatus();
+    if (!st.available) { t.qcf2 = false; $('qcf').checked = false; $('qcfNote').textContent = 'خطوط QCF2 غير جاهزة على السيرفر: ' + (st.error || ''); renderStage(); return; }
+    $('qcfNote').textContent = st.fonts < (st.pages || 604) ? `تنبيه: المتوفر ${st.fonts} خط من ${st.pages || 604}؛ المقاطع التي صفحتها ناقصة تُرسم بالخط العادي.` : 'خط المصحف QCF2 مفعّل — يُطابَق نص كل مقطع بالمصحف؛ ما لا يطابق يُرسم بالخط العادي.';
+    qcfWarm();
+  } else { $('qcfNote').textContent = ''; }
+  syncStyleControls(); renderStage(); debounced('set' + t.id, () => saveTextSettings(t.id));
+});
+$('qcfm').addEventListener('change', () => { const t = textById(S.selText); if (!t) return; t.qcf2_marker = $('qcfm').checked; renderStage(); debounced('set' + t.id, () => saveTextSettings(t.id)); });
+
 /* ====================== رسم النصوص كما في المعاينة (Canvas) ======================
    الفيديو النهائي يستخدم صور النصوص التي يرسمها المتصفح هنا بنفس الخط والالتفاف والتشكيل والحواف والتوهج،
    فيطابق ما تراه أثناء التحرير. السيرفر يركّبها فقط على الخلفية. */
@@ -1746,6 +1847,7 @@ function wrapTextLines(ctx, text, maxW) {
 }
 async function renderTextBitmap(text, item, W, H, k) {
   /* يرسم النص بالمقاييس الحقيقية للفيديو ثم يكبّرها/يصغّرها بالمعامل k (k=1 للفيديو النهائي، وأقل للمعاينة) */
+  if (item.qcf2) { const qw = await qcfRunsFor(text, item); if (qw) return renderQcfBitmap(qw, item, W, H, k); }   // خط المصحف QCF2
   const size = Math.max(1, Number(item.font_size) || 40) * k, o = Math.max(0, Number(item.outline_size) || 0) * k, g = Math.max(0, Number(item.glow_size) || 0) * k;
   const textHex = item.text_hex || '#FFFFFF', outHex = item.outline_hex || '#000000', glowHex = item.glow_hex || '#FFFFFF';
   const th = item.tashkeel_hex && item.tashkeel_hex.toLowerCase() !== textHex.toLowerCase() ? item.tashkeel_hex : '';

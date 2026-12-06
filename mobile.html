@@ -106,6 +106,7 @@ a{color:var(--a)}video.out{width:100%;border-radius:12px;margin-top:10px;max-hei
 <label class="l">✨ توهج الفيديو كله (Bloom) <b id="blv">0</b></label><input type="range" id="bl" min="0" max="100" value="0">
 <div class="row"><div><label class="l">لون النص</label><input type="color" id="tc"></div><div><label class="l">لون الحواف</label><input type="color" id="oc"></div></div>
 <div class="row"><div><label class="l">لون التشكيل</label><input type="color" id="thc"></div><div><label class="l">&nbsp;</label><button class="btn sm" id="thr" type="button">↺ مثل النص</button></div></div>
+<div class="row"><div><label class="l">خط المصحف QCF2</label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="qcf"> تفعيل</label></div><div><label class="l">علامة نهاية الآية</label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="qcfm" checked> إظهار</label></div></div><div id="qcfNote" style="font-size:12px;opacity:.8"></div>
 <label class="l">🔤 خط هذا النص</label><select id="fsel"></select><label class="l">الخط الافتراضي لكل النصوص</label><select id="fgsel"></select><div class="row" style="margin-top:10px"><button class="btn" id="fa">➕ إضافة خط لكل النصوص</button><button class="btn" id="fo">➕ إضافة خط لهذا النص</button></div><input type="file" id="ff" accept=".ttf,.otf" hidden>
 <div class="hint" style="color:var(--m);font-size:12px;margin-top:6px">💡 تقدر تسحب النص بإصبعك داخل المعاينة لتغيير مكانه.</div>
 <label class="l">الموضع الرأسي</label><input type="range" id="py" min="0" max="100"><label class="l">الموضع الأفقي</label><input type="range" id="px" min="0" max="100"></div></div></div>
@@ -135,7 +136,7 @@ document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{close();open(b.d
 document.querySelectorAll('[data-x]').forEach(b=>b.onclick=()=>{if(!busy)close()});
 document.querySelectorAll('.sh').forEach(s=>s.onclick=e=>{if(e.target===s&&!busy)close()});
 /* load */
-async function load(){const d=await api('/studio/data');S.segs=(d.segments||[]).map((s,i,a)=>({...s,end:s.end??(a[i+1]?a[i+1].start:s.start+2)}));S.texts=d.texts||[];S.media=d.media||[];S.plan=d.media_plan||[];S.au=d.audio||{};S.hasFont=!!d.has_font;S.si=-1;
+async function load(){const d=await api('/studio/data');S.segs=(d.segments||[]).map((s,i,a)=>({...s,end:s.end??(a[i+1]?a[i+1].start:s.start+2)}));S.texts=d.texts||[];S.media=d.media||[];S.plan=d.media_plan||[];S.au=d.audio||{};S.hasFont=!!d.has_font;S.si=-1;if((S.texts.find(x=>+x.id===0)||{}).qcf2)qcfWarm();
  if(!S.texts.find(t=>+t.id===0))S.texts.unshift({id:0,x_ratio:.5,y_ratio:.5,font_size:40,outline_size:2,text_hex:'#FFFFFF',outline_hex:'#000000'});
  if(S.au.available){aud.src='/preview/audio?v='+Date.now();aud.load()}else aud.removeAttribute('src');
  $('empty').style.display=S.au.available||S.segs.length?'none':'flex';bgUI();stage();tlUI();frame();$('mi').textContent=S.media.length?'الخلفيات الحالية: '+S.media.length+' ('+(S.media[0].kind==='video'?'فيديو':'صور')+')':'لا توجد خلفية بعد.';
@@ -146,7 +147,7 @@ function bgShow(i){if(i===S.bgi)return;S.bgi=i;const b=$('bg');b.innerHTML='';co
 function bgSync(t){if(!S.media.length)return;const tl=S.tl||bgTL(),b=tl.find(x=>t>=x.s&&t<x.e)||tl[0];bgShow(b?b.i:0)}
 async function loadFonts(){for(const t of S.texts){try{const f=new FontFace('F'+t.id,'url(/preview/font/'+t.id+'?v='+Date.now()+')');await f.load();document.fonts.add(f);S.fonts[t.id]='"F'+t.id+'", '}catch(_){delete S.fonts[t.id]}}stage()}
 const MK=/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF]+/g;
-function mk(n,txt,t){const th=t&&t.tashkeel_hex,tc=(t&&t.text_hex)||'#FFFFFF';n.textContent=txt;if(!th||th.toLowerCase()===String(tc).toLowerCase()){n.style.color=tc;return}n.style.color=th;const b=document.createElement('span');b.style.cssText="position:absolute;left:0;top:0;right:0;bottom:0;padding:inherit;pointer-events:none;text-shadow:none;color:"+tc;b.textContent=String(txt).replace(MK,'');n.appendChild(b)}
+function mk(n,txt,t){const th=t&&t.tashkeel_hex,tc=(t&&t.text_hex)||'#FFFFFF';n.textContent=txt;if(t&&t.qcf2)qcfDom(n,txt,t);if(!th||th.toLowerCase()===String(tc).toLowerCase()){n.style.color=tc;return}n.style.color=th;const b=document.createElement('span');b.style.cssText="position:absolute;left:0;top:0;right:0;bottom:0;padding:inherit;pointer-events:none;text-shadow:none;color:"+tc;b.textContent=String(txt).replace(MK,'');n.appendChild(b)}
 const ffam=id=>(S.fonts[id]||'')+'Cairo,"Noto Naskh Arabic","Traditional Arabic",Tahoma,sans-serif',W={SD:480,HD:720,FullHD:1080,'2K':1440,'4K':2160};
 function stage(){const s=$('stage');s.className=S.design==='يوتيوب'?'h':'v';const sh=W[$('q').value]||1080,ow=S.design==='يوتيوب'?sh*16/9:sh,k=(s.clientWidth||300)/ow,L=$('lay');
  S.texts.forEach(t=>{let n=L.querySelector('[data-id="'+t.id+'"]');if(!n){n=document.createElement('div');n.className='tl';n.dataset.id=t.id;L.appendChild(n)}
@@ -260,10 +261,10 @@ $('svS').onclick=async()=>{S.segs=S.segs.filter(s=>s.text&&s.end>s.start).sort((
 $('addT').onclick=async()=>{const t=prompt('اكتب النص الإضافي:');if(!t)return;try{const r=await api('/texts',J('POST',{text:t}));S.texts.push(r);S.sel=r.id;segUI();stage()}catch(e){toast(e.message,1)}};
 /* style */
 function styUI(){const s=$('tsel');s.innerHTML='';S.texts.forEach(t=>{const o=document.createElement('option');o.value=t.id;o.textContent=+t.id?'نص: '+(t.text||'').slice(0,18):'النص الرئيسي (القرآن)';s.appendChild(o)});s.value=S.sel;pick();fontsUI()}
-function pick(){S.sel=$('tsel').value||0;const t=cur();$('fs').value=t.font_size;$('fsv').textContent=t.font_size;$('os').value=t.outline_size;$('gs').value=t.glow_size??0;$('gc').value=(t.glow_hex||'#FFFFFF').toLowerCase();$('tc').value=t.text_hex;$('oc').value=t.outline_hex;$('thc').value=(t.tashkeel_hex||t.text_hex||'#FFFFFF').toLowerCase();$('px').value=(t.x_ratio??.5)*100;$('py').value=(t.y_ratio??.5)*100;stage()}
+function pick(){S.sel=$('tsel').value||0;const t=cur();$('fs').value=t.font_size;$('fsv').textContent=t.font_size;$('os').value=t.outline_size;$('gs').value=t.glow_size??0;$('gc').value=(t.glow_hex||'#FFFFFF').toLowerCase();$('tc').value=t.text_hex;$('oc').value=t.outline_hex;$('thc').value=(t.tashkeel_hex||t.text_hex||'#FFFFFF').toLowerCase();$('qcf').checked=!!t.qcf2;$('qcfm').checked=t.qcf2_marker!==false;$('px').value=(t.x_ratio??.5)*100;$('py').value=(t.y_ratio??.5)*100;stage()}
 $('tsel').onchange=()=>{pick();fontsUI()};let sv=0;
 function chg(){const t=cur();t.font_size=+$('fs').value;t.outline_size=+$('os').value;t.glow_size=+$('gs').value;t.glow_hex=$('gc').value.toUpperCase();t.text_hex=$('tc').value.toUpperCase();t.outline_hex=$('oc').value.toUpperCase();if(!t.tashkeel_hex)$('thc').value=$('tc').value;t.x_ratio=$('px').value/100;t.y_ratio=$('py').value/100;$('fsv').textContent=t.font_size;stage();
- clearTimeout(sv);sv=setTimeout(async()=>{try{await api('/texts/'+t.id+'/settings',J('PUT',{font_size:t.font_size,outline_size:t.outline_size,text_hex:t.text_hex,outline_hex:t.outline_hex,glow_size:t.glow_size||0,glow_hex:t.glow_hex||'#FFFFFF',tashkeel_hex:t.tashkeel_hex||''}));await api('/texts/'+t.id+'/position',J('PUT',{x_ratio:t.x_ratio,y_ratio:t.y_ratio}))}catch(e){toast(e.message,1)}},500)}
+ clearTimeout(sv);sv=setTimeout(async()=>{try{await api('/texts/'+t.id+'/settings',J('PUT',{font_size:t.font_size,outline_size:t.outline_size,text_hex:t.text_hex,outline_hex:t.outline_hex,glow_size:t.glow_size||0,glow_hex:t.glow_hex||'#FFFFFF',tashkeel_hex:t.tashkeel_hex||'',qcf2:!!t.qcf2,qcf2_marker:t.qcf2_marker!==false}));await api('/texts/'+t.id+'/position',J('PUT',{x_ratio:t.x_ratio,y_ratio:t.y_ratio}))}catch(e){toast(e.message,1)}},500)}
 ['fs','os','gs','gc','tc','oc','px','py'].forEach(i=>$(i).oninput=chg);
 $('thc').oninput=()=>{cur().tashkeel_hex=$('thc').value.toUpperCase();chg()};
 $('thr').onclick=()=>{cur().tashkeel_hex='';$('thc').value=$('tc').value;chg()};
@@ -344,8 +345,95 @@ function wrapTextLines(ctx, text, maxW) {
   });
   return out.length ? out : [''];
 }
+/* ====================== خط المصحف QCF2 ======================
+   لكل صفحة خط (p1..p604) وكل كلمة كود جلايف. السيرفر يحوّل نص المقطع إلى كلمات {p,g,m} بالترتيب. */
+const QCF = { status: null, runs: new Map(), fonts: new Map(), warm: null };
+async function qcfStatus() {
+  if (QCF.status) return QCF.status;
+  try { QCF.status = await api('/qcf2/status'); } catch (e) { QCF.status = { available: false, fonts: 0, error: e.message }; }
+  return QCF.status;
+}
+async function qcfResolve(texts) {
+  const need = [...new Set(texts.map(String))].filter(t => t.trim() && !QCF.runs.has(t));
+  if (!need.length) return;
+  try {
+    const r = await api('/qcf2/resolve', J('POST', { texts: texts.map(String) }));
+    texts.forEach((t, i) => { t = String(t); if (!QCF.runs.has(t) || (QCF.runs.get(t) === null && r.items[i])) QCF.runs.set(t, r.items[i] || null); });
+  } catch (e) { need.forEach(t => QCF.runs.set(t, null)); }
+}
+function qcfWarm() {
+  clearTimeout(QCF.warm);
+  QCF.warm = setTimeout(async () => { const m = S.texts.find(x => +x.id === 0); if (!m || !m.qcf2) return; QCF.runs.clear(); await qcfResolve(S.segs.map(sg => sg.text)); stage(); }, 400);
+}
+function qcfFont(page) {
+  if (!QCF.fonts.has(page)) {
+    const name = 'QCF2_p' + page;
+    QCF.fonts.set(page, (async () => { try { const f = new FontFace(name, `url("/qcf2/font/${page}")`); await f.load(); document.fonts.add(f); return name; } catch (_) { return ''; } })());
+  }
+  return QCF.fonts.get(page);
+}
+async function qcfRunsFor(text, item) {
+  const st = await qcfStatus(); if (!st.available || !st.fonts) return null;
+  const key = String(text); if (!QCF.runs.has(key)) await qcfResolve([key]);
+  let words = QCF.runs.get(key); if (!words) return null;
+  if (item.qcf2_marker === false) words = words.filter(w => !w.m);
+  const fam = Object.fromEntries(await Promise.all([...new Set(words.map(w => w.p))].map(async p => [p, await qcfFont(p)])));
+  if (words.some(w => !fam[w.p])) return null;
+  return words.map(w => ({ ...w, fam: fam[w.p] }));
+}
+async function qcfDom(n, txt, t) {   // معاينة الهاتف: كل كلمة <span> بخط صفحتها
+  const key = String(txt); n.dataset.q = key;
+  const words = await qcfRunsFor(key, t); if (!words || n.dataset.q !== key) return;
+  n.textContent = '';
+  words.forEach((w, i) => { const sp = document.createElement('span'); sp.style.fontFamily = `"${w.fam}"`; sp.textContent = w.g; n.appendChild(sp); if (i < words.length - 1) n.appendChild(document.createTextNode(' ')); });
+}
+async function renderQcfBitmap(words, item, W, H, k) {
+  const size = Math.max(1, Number(item.font_size) || 40) * k, o = Math.max(0, Number(item.outline_size) || 0) * k, g = Math.max(0, Number(item.glow_size) || 0) * k;
+  const textHex = item.text_hex || '#FFFFFF', outHex = item.outline_hex || '#000000', glowHex = item.glow_hex || '#FFFFFF';
+  const Wk = W * k, Hk = H * k, gap = size * 0.28, lh = size * 1.5, maxW = Wk * 0.94;
+  const mctx = document.createElement('canvas').getContext('2d');
+  const fontOf = w => `${size}px "${w.fam}"`;
+  const ms = words.map(w => { mctx.font = fontOf(w); const m = mctx.measureText(w.g); return { ...w, mw: m.width, mb: { l: m.actualBoundingBoxLeft, r: m.actualBoundingBoxRight, a: m.actualBoundingBoxAscent, d: m.actualBoundingBoxDescent } }; });
+  const lines = []; let cur = [], cw0 = 0;
+  ms.forEach(w => { const add = cur.length ? w.mw + gap : w.mw; if (cur.length && cw0 + add > maxW) { lines.push({ ws: cur, w: cw0 }); cur = [w]; cw0 = w.mw; } else { cur.push(w); cw0 += add; } });
+  if (cur.length) lines.push({ ws: cur, w: cw0 });
+  const cx = (item.x_ratio ?? 0.5) * Wk, cy = (item.y_ratio ?? 0.5) * Hk, top0 = cy - lh * lines.length / 2;
+  const pad = Math.ceil(o + 1.6 * g + 4); let L = Infinity, T = Infinity, R = -Infinity, B = -Infinity; const pl = [];
+  lines.forEach((ln, i) => {
+    let right = cx + ln.w / 2; const base = top0 + i * lh + lh / 2;
+    ln.ws.forEach(w => { const x = right - w.mw; pl.push({ w, x, y: base }); L = Math.min(L, x - w.mb.l); R = Math.max(R, x + w.mb.r); T = Math.min(T, base - w.mb.a); B = Math.max(B, base + w.mb.d); right -= w.mw + gap; });
+  });
+  if (!isFinite(L)) return null;
+  const ox = Math.max(0, Math.floor(L - pad)), oy = Math.max(0, Math.floor(T - pad));
+  const cw = Math.min(Math.floor(Wk), Math.ceil(R + pad)) - ox, ch = Math.min(Math.floor(Hk), Math.ceil(B + pad)) - oy;
+  if (cw <= 0 || ch <= 0) return null;
+  const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+  const ctx = cv.getContext('2d'); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round'; ctx.direction = 'ltr';
+  const each = fn => pl.forEach(p => { ctx.font = fontOf(p.w); fn(p.w.g, p.x - ox, p.y - oy); });
+  if (g > 0) {
+    const BIG = 20000; ctx.save(); ctx.shadowColor = glowHex; ctx.shadowBlur = g; ctx.shadowOffsetX = BIG; ctx.lineWidth = o * 2; ctx.strokeStyle = outHex; ctx.fillStyle = textHex;
+    for (let n = 0; n < 2; n++) each((t, x, y) => { if (o > 0) ctx.strokeText(t, x - BIG, y); ctx.fillText(t, x - BIG, y); });
+    ctx.restore();
+  }
+  if (o > 0) { ctx.lineWidth = o * 2; ctx.strokeStyle = outHex; each((t, x, y) => ctx.strokeText(t, x, y)); }
+  ctx.fillStyle = textHex; each((t, x, y) => ctx.fillText(t, x, y));
+  return { canvas: cv, x: ox, y: oy };
+}
+$('qcf').onchange = async () => {
+  const t = cur(); t.qcf2 = $('qcf').checked;
+  if (t.qcf2) {
+    const st = await qcfStatus();
+    if (!st.available) { t.qcf2 = false; $('qcf').checked = false; $('qcfNote').textContent = 'خطوط QCF2 غير جاهزة على السيرفر: ' + (st.error || ''); chg(); return; }
+    $('qcfNote').textContent = st.fonts < (st.pages || 604) ? `تنبيه: المتوفر ${st.fonts} خط من ${st.pages || 604}؛ الصفحات الناقصة تُرسم بالخط العادي.` : 'خط المصحف مفعّل — المقاطع التي لا تطابق المصحف تُرسم بالخط العادي.';
+    qcfWarm();
+  } else { $('qcfNote').textContent = ''; }
+  chg();
+};
+$('qcfm').onchange = () => { cur().qcf2_marker = $('qcfm').checked; chg(); };
+
 async function renderTextBitmap(text, item, W, H, k) {
   /* يرسم النص بالمقاييس الحقيقية للفيديو ثم يكبّرها/يصغّرها بالمعامل k (k=1 للفيديو النهائي، وأقل للمعاينة) */
+  if (item.qcf2) { const qw = await qcfRunsFor(text, item); if (qw) return renderQcfBitmap(qw, item, W, H, k); }   // خط المصحف QCF2
   const size = Math.max(1, Number(item.font_size) || 40) * k, o = Math.max(0, Number(item.outline_size) || 0) * k, g = Math.max(0, Number(item.glow_size) || 0) * k;
   const textHex = item.text_hex || '#FFFFFF', outHex = item.outline_hex || '#000000', glowHex = item.glow_hex || '#FFFFFF';
   const th = item.tashkeel_hex && item.tashkeel_hex.toLowerCase() !== textHex.toLowerCase() ? item.tashkeel_hex : '';

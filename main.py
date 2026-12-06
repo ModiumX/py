@@ -42,6 +42,11 @@ except Exception:  # yt-dlp غير مثبت: باقي الأداة تشتغل ع
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
 import arabic_reshaper
 from bidi.algorithm import get_display
+try:    # خطوط المصحف QCF2 (اختيارية: لو غاب الملف أو البيانات يستمر كل شيء كالمعتاد)
+    import qcf2
+except Exception as _qcf_exc:
+    print("[QCF2] الوحدة غير متاحة:", _qcf_exc)
+    qcf2 = None
 
 # ===========================================================================
 # إعدادات الخادم (كلها من متغيرات البيئة حتى لا تحتاج تعديل الكود على السيرفر)
@@ -612,6 +617,8 @@ class AppState:
                 "glow_size": 0,
                 "glow_hex": "#FFFFFF",
                 "tashkeel_hex": "",
+                "qcf2": False,          # خط المصحف QCF2 (كل صفحة بخطها وكل كلمة بجلايف)
+                "qcf2_marker": True,    # إظهار علامة نهاية الآية مع QCF2
                 "font_path_specific": ""
             }
             self.extra_texts.insert(0, main_text_config)
@@ -993,6 +1000,9 @@ class TextSettingsUpdate(BaseModel):
     glow_hex: Optional[str] = Field(None, pattern=r'^#[0-9a-fA-F]{6}$', description="لون التوهج بصيغة HEX")
     # لون التشكيل (الحركات): اختياري؛ إن لم يُحدد أو كان فارغًا يأخذ لون النص نفسه
     tashkeel_hex: Optional[str] = Field(None, pattern=r'^(#[0-9a-fA-F]{6})?$', description="لون التشكيل بصيغة HEX (فارغ = نفس لون النص)")
+    # خط المصحف QCF2: اختياري حتى تظل الواجهات القديمة تعمل
+    qcf2: Optional[bool] = Field(None, description="استخدام خطوط QCF2 (مجمع الملك فهد) لرسم الآيات")
+    qcf2_marker: Optional[bool] = Field(None, description="إظهار علامة نهاية الآية مع QCF2")
 
 class TextPositionUpdate(BaseModel):
     x_ratio: float = Field(..., ge=0, le=1, description="الموقع الأفقي النسبي (بين 0.0 و 1.0)")
@@ -1686,6 +1696,14 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
 
     seg_items = []
     try:
+        # خط المصحف QCF2: نحوّل كل المقاطع (بالترتيب) إلى كلمات جلايف مرة واحدة
+        qcf_runs = None
+        if qcf2 is not None and main_text_settings.get('qcf2'):
+            _q = await asyncio.to_thread(qcf2.get_qcf2)
+            if _q is not None:
+                qcf_runs = await asyncio.to_thread(_q.resolve_sequence, [str(sg.get("text", "")) for sg in data])
+            else:
+                print("[QCF2] غير متاح، سيُستخدم الخط العادي:", qcf2.last_error())
         for i, segment in enumerate(data):
             png = os.path.join(run_temp_dir, f"main_text_{i}.png")
             main_font_to_use = main_text_settings['font_path_specific'] or run_font_path
@@ -1695,6 +1713,19 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
                 seg_items.append({"start": min(segment['start'], audio_duration), "end": min(segment['end'], audio_duration),
                                   "png": png, "x": ov_pos[0], "y": ov_pos[1]})
                 continue
+            _runs = qcf_runs[i] if qcf_runs else None
+            if _runs:
+                if main_text_settings.get('qcf2_marker') is False:
+                    _runs = [w for w in _runs if not w.get('m')]
+                try:
+                    await asyncio.to_thread(qcf2.create_qcf2_image, _runs, png, width, height, main_text_settings['font_size'], main_text_settings['outline_size'], main_text_settings['text_hex'], main_text_settings['outline_hex'], main_text_settings['x_ratio'], main_text_settings['y_ratio'], main_text_settings.get('glow_size', 0), main_text_settings.get('glow_hex', '#FFFFFF'))
+                    pos = await asyncio.to_thread(crop_text_png, png)
+                    if pos:
+                        seg_items.append({"start": min(segment['start'], audio_duration), "end": min(segment['end'], audio_duration),
+                                          "png": png, "x": pos[0], "y": pos[1]})
+                    continue
+                except Exception as _qe:    # خط صفحة ناقص مثلًا: نرجع للرسم العادي لهذا المقطع
+                    print(f"[QCF2] تعذر رسم المقطع {i}: {_qe}")
             await asyncio.to_thread(create_text_image, segment["text"], png, width, height, main_text_settings['font_size'], main_text_settings['outline_size'], main_text_settings['text_hex'], main_text_settings['outline_hex'], main_text_settings['x_ratio'], main_text_settings['y_ratio'], main_font_to_use, main_text_settings.get('glow_size', 0), main_text_settings.get('glow_hex', '#FFFFFF'), main_text_settings.get('tashkeel_hex', ''))
             pos = await asyncio.to_thread(crop_text_png, png)
             if pos:
@@ -2603,6 +2634,51 @@ async def preview_composition_font(*, state: AppState = Depends(get_state), text
     extension = os.path.splitext(font_path)[1].lower()
     media_type = "font/otf" if extension == ".otf" else "font/ttf"
     return FileResponse(font_path, media_type=media_type)
+
+
+# ---------------------------------------------------------------------------
+# خطوط المصحف QCF2: حالة الخطوط + تقديم خط الصفحة + تحويل نص المقطع إلى كلمات جلايف
+# ---------------------------------------------------------------------------
+class QcfResolveBody(BaseModel):
+    texts: List[str] = Field(..., max_length=3000, description="نصوص المقاطع بالترتيب")
+
+
+async def _qcf_index():
+    if qcf2 is None:
+        return None
+    return await asyncio.to_thread(qcf2.get_qcf2)
+
+
+@app.get("/qcf2/status", tags=["3. Manage Texts"])
+async def qcf2_status():
+    """هل خطوط QCF2 وبيانات الكلمات جاهزة على السيرفر؟"""
+    q = await _qcf_index()
+    if q is None:
+        return {"available": False, "fonts": 0, "pages": 604,
+                "error": (qcf2.last_error() if qcf2 is not None else "وحدة qcf2.py غير موجودة")}
+    n = await asyncio.to_thread(q.fonts_ready)
+    return {"available": True, "pages": q.pages, "fonts": n, "complete": n >= q.pages,
+            "ayat_aligned": q.aligned_ayat, "ayat_total": q.aligned_ayat + q.fallback_ayat}
+
+
+@app.get("/qcf2/font/{page}", tags=["3. Manage Texts"])
+async def qcf2_font(page: int):
+    """خط صفحة المصحف (1..604) للمتصفح."""
+    q = await _qcf_index()
+    path = q.font_path(page) if q is not None else None
+    if not path:
+        raise HTTPException(status_code=404, detail=f"خط QCF2 للصفحة {page} غير موجود على السيرفر.")
+    return FileResponse(path, media_type="font/ttf", headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+@app.post("/qcf2/resolve", tags=["3. Manage Texts"])
+async def qcf2_resolve(body: QcfResolveBody):
+    """يحوّل نصوص المقاطع (بالترتيب) إلى كلمات QCF2: [{p: صفحة, g: جلايف, m: 1 لعلامة نهاية الآية}] أو null لو لم يُعثر على النص في المصحف."""
+    q = await _qcf_index()
+    if q is None:
+        raise HTTPException(status_code=503, detail="خطوط QCF2 غير متاحة: " + str(qcf2.last_error() if qcf2 is not None else "وحدة qcf2.py غير موجودة"))
+    items = await asyncio.to_thread(q.resolve_sequence, [str(t) for t in body.texts])
+    return {"items": items}
 
 
 @app.get("/texts", tags=["3. Manage Texts"])
