@@ -44,10 +44,12 @@ def main() -> int:
         if not name.lower().endswith(".ttf"):
             continue
         stem = os.path.splitext(os.path.basename(name))[0]
-        nums = re.findall(r"\d+", stem)
-        if not nums:
+        # أسماء مجمع الملك فهد: QCF2001.ttf ... QCF2604.ttf (البادئة QCF2 فيها رقم 2 لازم يتشال)،
+        # وQCF2BSML.ttf خط البسملة (غير مستخدم هنا) فيتخطّى.
+        m = re.fullmatch(r"(?i)qcf2?[_\-]?(\d{1,3})", stem) or re.fullmatch(r"(?i)p0*(\d{1,3})", stem)
+        if not m:
             continue
-        page = int(nums[-1])
+        page = int(m.group(1))
         if not 1 <= page <= 604 or page in seen:
             continue
         seen.add(page)
