@@ -9,9 +9,28 @@ import zipfile
 
 URL = os.getenv("QCF2_URL", "https://github.com/ModiumX/py/releases/download/1/default.zip")
 OUT = os.getenv("QCF2_FONTS_DIR", "/app/qcf2")
+QPC_URL = os.getenv("QPC_URL", "https://github.com/ModiumX/py/releases/download/1/qpc-v2_json.zip")
+APP = os.path.dirname(os.path.abspath(__file__))
+
+
+def fetch_qpc() -> None:
+    """لو qpc-v2_json.zip / qpc-v2.json مش موجودين جنب main.py ينزّله من QPC_URL."""
+    for n in ("qpc-v2.json", "qpc-v2_json.zip"):
+        if os.path.isfile(os.path.join(APP, n)):
+            print(f"QPC: {n} موجود، لا حاجة للتنزيل")
+            return
+    try:
+        req = urllib.request.Request(QPC_URL, headers={"User-Agent": "Mozilla/5.0"})
+        data = urllib.request.urlopen(req, timeout=180).read()
+        with open(os.path.join(APP, "qpc-v2_json.zip"), "wb") as fh:
+            fh.write(data)
+        print(f"QPC: تم تنزيل qpc-v2_json.zip ({len(data)} بايت)")
+    except Exception as exc:
+        print(f"WARN: تعذر تنزيل qpc-v2_json.zip من {QPC_URL}: {exc}")
 
 
 def main() -> int:
+    fetch_qpc()
     os.makedirs(OUT, exist_ok=True)
     try:
         req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0"})
