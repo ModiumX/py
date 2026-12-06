@@ -1290,8 +1290,7 @@ def missing_required_files(state) -> List[str]:
         out.append("ملف الصوت")
     if not state.json_file_path or not os.path.isfile(state.json_file_path):
         out.append("ملف JSON (النصوص والتوقيت)")
-    if not state.media_files:
-        out.append("خلفيات (صور أو فيديوهات)")
+    # الخلفيات اختيارية: بدونها يُستخدم لون أسود
     if not state.font_file_path or not os.path.isfile(state.font_file_path):
         out.append("الخط الافتراضي (TTF/OTF)")
     return out
@@ -1665,6 +1664,10 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
             dest_path = os.path.join(run_temp_dir, os.path.basename(media_file))
             await asyncio.to_thread(shutil.copy, media_file, dest_path)
             run_media_files.append(dest_path)
+        if not run_media_files:    # بدون خلفيات: صورة سوداء بمقاس الفيديو (باقي المسار يتعامل معها كخلفية صورة عادية)
+            _black = os.path.join(run_temp_dir, "black_bg.png")
+            await asyncio.to_thread(lambda: Image.new("RGB", (width, height), (0, 0, 0)).save(_black))
+            run_media_files.append(_black)
     except (FileNotFoundError, TypeError) as e:
         state.generation_status = {"status": "failed", "message": f"Error copying required files to temp directory: {e}", "filename": output_filename}
         return

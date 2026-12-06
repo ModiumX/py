@@ -312,14 +312,16 @@ $('auto').onchange=()=>$('sL').style.display=$('auto').checked?'none':'';
 function surL(){const q=$('sq').value.trim(),k=new Set([...$('ss').selectedOptions].map(o=>o.value));$('ss').innerHTML='';surahs.filter(x=>!q||x.display.includes(q)).forEach(x=>{const o=document.createElement('option');o.value=x.order;o.textContent=x.display;o.selected=k.has(String(x.order));$('ss').appendChild(o)})}
 $('sq').oninput=surL;
 (async()=>{try{const[m,s]=await Promise.all([api('/transcribe/models'),api('/filter/surahs')]);(m.models||[]).forEach(x=>{const o=document.createElement('option');o.value=x.id;o.textContent=x.label;$('mod').appendChild(o)});if(m.default)$('mod').value=m.default;surahs=s.surahs||[];surL()}catch(e){$('msg').textContent='تعذر تحميل الخيارات: '+e.message}})();
-const wprog=(p,t)=>{$('ab').style.display='';$('af2').style.width=p+'%';$('af2').textContent=p+'%';if(t)$('msg').textContent=t};
+let wt0=0;const wph=()=>{wt0=Date.now()},weta=p=>{const el=(Date.now()-wt0)/1000;if(!wt0||p<2||p>=100||el<3)return'';const r=Math.round(el*(100-p)/p);return r>=60?' — متبقي ≈ '+Math.floor(r/60)+'د '+(r%60)+'ث':' — متبقي ≈ '+r+'ث'};
+const wprog=(p,t)=>{$('ab').style.display='';$('af2').style.width=p+'%';$('af2').textContent=p+'%';if(t)$('msg').textContent=t+weta(p)};
+const wup=(url,fd,label)=>new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open('POST',url);wph();x.upload.onprogress=e=>{if(e.lengthComputable)wprog(Math.min(99,Math.round(e.loaded/e.total*100)),label+': '+(e.loaded/1048576).toFixed(1)+' من '+(e.total/1048576).toFixed(1)+' MB')};x.upload.onload=()=>{$('msg').textContent='تم الرفع، جاري المعالجة على السيرفر…'};x.onload=()=>{let d=null;try{d=JSON.parse(x.responseText)}catch(_){}if(x.status>=200&&x.status<300)res(d);else rej(new Error((d&&d.detail)||'خطأ '+x.status))};x.onerror=()=>rej(new Error('انقطع الاتصال أثناء الرفع'));x.send(fd)});
 $('go').onclick=async()=>{if(busy)return;const f=$('af').files[0],m=$('am').value,auto=$('auto').checked,ord=[...$('ss').selectedOptions].map(o=>o.value);
  if(!f&&!S.au.available)return $('msg').textContent='اختر ملف الصوت أو الفيديو أولًا.';
  if(m!=='n'&&!auto&&!ord.length)return $('msg').textContent='اختر سورة أو فعّل الاختيار التلقائي.';
  busy=true;$('go').disabled=true;
- try{let fd=new FormData();if(f){wprog(0,isV(f)?'جاري رفع الفيديو واستخراج الصوت…':'جاري رفع الصوت…');fd.append('file',f);if(isV(f))fd.append('use_video_as_background',$('vb').checked);await api('/upload/audio',{method:'POST',body:fd})}
+ try{let fd=new FormData();if(f){wprog(0,isV(f)?'جاري رفع الفيديو واستخراج الصوت…':'جاري رفع الصوت…');fd.append('file',f);if(isV(f))fd.append('use_video_as_background',$('vb').checked);await wup('/upload/audio',fd,isV(f)?'رفع الفيديو':'رفع الصوت')}
  const flt=fd=>{fd.append('surah_orders',auto?'':ord.join(','));fd.append('auto_surah',auto);fd.append('display_mode','smart');fd.append('merge_parts','true')};
- if(m==='w'){fd=new FormData();fd.append('model',$('mod').value);fd.append('vad',$('vad').checked);await api('/transcribe/start',{method:'POST',body:fd});
+ if(m==='w'){fd=new FormData();fd.append('model',$('mod').value);fd.append('vad',$('vad').checked);await api('/transcribe/start',{method:'POST',body:fd});wph();
   for(;;){await sleep(1500);const s=await api('/transcribe/status');if(s.status==='failed')throw new Error(s.message);wprog(Math.min(s.progress||0,99),s.message);if(s.status==='completed')break}
   fd=new FormData();flt(fd);fd.append('use_asr','true');const r=await api('/filter/transcript',{method:'POST',body:fd});await addSurahTitle(r.surah);if(r.note)toast(r.note)}
  wprog(100,'تم ✓');await load();close();toast('تمت إضافة الصوت والنصوص ✓');$('af').value='';$('vbRow').style.display='none';$('ab').style.display='none';$('msg').textContent=''}
@@ -332,7 +334,7 @@ const _ld=load;load=async function(){const r=await _ld.apply(this,arguments);aiU
 window.VG&&VG.cbs.push(aiUI);$('am').addEventListener('change',aiUI);
 /* export */
 $('ds').querySelectorAll('button').forEach(b=>b.onclick=()=>{S.design=b.dataset.v;$('ds').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));stage()});$('q').onchange=stage;
-const need=()=>[['🎙️ الصوت',S.au.available,'au'],['✏️ النصوص والتوقيت',S.segs.length>0,'au'],['🖼️ الخلفية',S.media.length>0,'bk'],['🔤 الخط (مطلوب للتصدير)',S.hasFont,'st']];
+const need=()=>[['🎙️ الصوت',S.au.available,'au'],['✏️ النصوص والتوقيت',S.segs.length>0,'au'],['🖼️ الخلفية (اختيارية، بدونها سوداء)',true,'bk'],['🔤 الخط (مطلوب للتصدير)',S.hasFont,'st']];
 function ckUI(){const c=$('ck');c.innerHTML='';need().forEach(([n,ok,s])=>{const r=document.createElement('div');r.className='card row';r.innerHTML='<span style="flex:none">'+(ok?'✅':'❌')+'</span><b style="font-weight:600">'+n+'</b>'+(ok?'':'<span style="flex:none;color:var(--a);font-size:13px">إضافة ›</span>');if(!ok)r.onclick=()=>{close();open(s)};c.appendChild(r)});$('gen').disabled=busy||need().some(x=>!x[1])}
 /* ===== رسم النصوص كما في المعاينة (منقول من نسخة سطح المكتب) ===== */
 const MARKS_RE=MK,fontFamily=id=>ffam(id),textById=id=>S.texts.find(t=>+t.id===+id),SIZES={SD:[640,480],HD:[1280,720],FullHD:[1920,1080],'2K':[2560,1440],'4K':[3840,2160]};

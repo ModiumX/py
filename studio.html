@@ -1319,6 +1319,7 @@ function syncStyleControls() {
   $('thc').value = (t.tashkeel_hex || t.text_hex || '#ffffff').toLowerCase();
   $('os').value = t.outline_size; $('osV').textContent = t.outline_size;
   $('qcf').checked = !!t.qcf2; $('qcfm').checked = t.qcf2_marker !== false;
+  $('thc').disabled = $('thReset').disabled = !!t.qcf2; $('thc').title = t.qcf2 ? 'لون التشكيل غير مدعوم مع خط المصحف QCF2' : '';
   $('gs').value = t.glow_size ?? 0; $('gsV').textContent = t.glow_size ?? 0; $('gc').value = (t.glow_hex || '#FFFFFF').toLowerCase();
   $('px').value = Math.round((t.x_ratio ?? .5) * 100); $('xV').textContent = $('px').value + '%';
   $('py').value = Math.round((t.y_ratio ?? .5) * 100); $('yV').textContent = $('py').value + '%';
@@ -1496,11 +1497,11 @@ $('fFont').addEventListener('change', async () => { await upload('/upload/font',
 const FILE_DEFS = [
   ['audio', '🔊 صوت', 'ملف الصوت', 'stAudio', d => d.audio && d.audio.available],
   ['json', '🤖 AI', 'AI (النصوص والتوقيت)', 'stJson', d => (d.segments || []).length > 0],
-  ['media', '🖼 خلفيات', 'خلفيات (صور أو فيديوهات)', null, d => (d.media || []).length > 0],
+  ['media', '🖼 خلفيات (اختيارية)', 'خلفيات (صور أو فيديوهات)', null, d => (d.media || []).length > 0],
   ['font', '🔤 خط', 'الخط الافتراضي (TTF/OTF)', 'stFont', d => !!d.has_font],
 ];
 let lastData = null;
-const missingFiles = () => lastData ? FILE_DEFS.filter(f => !f[4](lastData)).map(f => f[2]) : [];
+const missingFiles = () => lastData ? FILE_DEFS.filter(f => f[0] !== 'media' && !f[4](lastData)).map(f => f[2]) : [];   // الخلفية اختيارية (بدونها تكون سوداء)
 function aiCostText() { const c = window.VG && VG.c; if (!c) return ''; return c.vip ? 'VIP — بدون خصم' : '⭐ يخصم ' + c.costs.ASR + ' نقطة' + (typeof c.remaining === 'number' ? ' (متبقي ' + c.remaining + ')' : ''); }
 function aiCostRefresh() { const t = aiCostText(); ['aCost', 'aiCostLine'].forEach(id => { const e = $(id); if (e) e.textContent = t; }); const st = $('aStart'); if (st && !A.busy) st.textContent = t && !(VG.c && VG.c.vip) ? 'ابدأ — ' + VG.c.costs.ASR + ' نقطة' : 'ابدأ'; if (lastData) updateFileStatus(lastData); }
 function requestUpload(k) { if (k === 'json') { aOpen(); } else if (k === 'audio') { openSheet('settingsSheet', 'files'); } else if (k === 'media') { openSheet('settingsSheet', 'bg'); } else { $(UP_INPUT[k]).click(); } }
@@ -1675,7 +1676,25 @@ async function ytImport(url, asBg) {
     if (st.status === 'completed') return st;
   }
 }
-function aProgress(p, msg) { $('aBar').style.display = ''; $('aFill').style.width = p + '%'; $('aFill').textContent = p + '%'; if (msg) $('aMsg').textContent = msg; }
+const AP = { t0: 0 };   // بداية المرحلة الحالية (لحساب الوقت المتبقي)
+function aPhase() { AP.t0 = Date.now(); }
+function aEta(p) {
+  const el = (Date.now() - AP.t0) / 1000;
+  if (!AP.t0 || p < 2 || p >= 100 || el < 3) return '';
+  const r = Math.round(el * (100 - p) / p);
+  return r >= 60 ? ` — متبقي ≈ ${Math.floor(r / 60)}د ${r % 60}ث` : ` — متبقي ≈ ${r}ث`;
+}
+function aProgress(p, msg) { $('aBar').style.display = ''; $('aFill').style.width = p + '%'; $('aFill').textContent = p + '%'; if (msg) $('aMsg').textContent = msg + aEta(p); }
+function aUpload(url, fd, label) {   // رفع بشريط تقدم حقيقي (fetch لا يعطي تقدم الرفع)
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest(); x.open('POST', url); aPhase();
+    x.upload.onprogress = e => { if (e.lengthComputable) aProgress(Math.min(99, Math.round(e.loaded / e.total * 100)), `${label}: ${(e.loaded / 1048576).toFixed(1)} من ${(e.total / 1048576).toFixed(1)} MB`); };
+    x.upload.onload = () => { $('aMsg').textContent = 'تم الرفع، جاري المعالجة على السيرفر…'; };
+    x.onload = () => { let d = null; try { d = JSON.parse(x.responseText); } catch (_) {} if (x.status >= 200 && x.status < 300) res(d); else rej(new Error((d && d.detail) || ('خطأ ' + x.status))); };
+    x.onerror = () => rej(new Error('انقطع الاتصال أثناء الرفع'));
+    x.send(fd);
+  });
+}
 async function aRun() {
   if (A.busy) return;
   const m = aMode(), audio = $('aAudio').files[0], ytUrl = $('aYt').value.trim();
@@ -1697,11 +1716,11 @@ async function aRun() {
       const isVid = isVideoFile(audio);
       if (isVid) fd.append('use_video_as_background', $('aVidBg').checked ? 'true' : 'false');
       if (isVid) aProgress(0, 'جاري رفع الفيديو واستخراج الصوت…');
-      await api('/upload/audio', { method: 'POST', body: fd });
+      await aUpload('/upload/audio', fd, isVid ? 'رفع الفيديو' : 'رفع الصوت');
     }
     if (m === 'whisper') {
       fd = new FormData(); fd.append('model', $('aModel').value); fd.append('vad', $('aVad').checked ? 'true' : 'false');
-      await api('/transcribe/start', { method: 'POST', body: fd });
+      await api('/transcribe/start', { method: 'POST', body: fd }); aPhase();
       for (;;) {
         await new Promise(r => setTimeout(r, 1500));
         const st = await api('/transcribe/status');
