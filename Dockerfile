@@ -38,7 +38,7 @@ print('models ready')"
 # موديل القرآن المحوَّل (إن نجح التحويل)
 COPY --from=quran /out/ /opt/models/
 
-COPY main.py asr.py transcript_filter.py qcf2.py fetch_qcf2.py index.html studio.html mobile.html vg.js tiktok_vip.js guide.js ARQURAN.TXT qpc-v2_json.zip ./
+COPY main.py asr.py transcript_filter.py qcf2.py fetch_qcf2.py index.html studio.html mobile.html vg.js tiktok_vip.js guide.js ARQURAN.TXT qpc-v2.json ./
 
 # خطوط QCF2 (مجمع الملك فهد): خط لكل صفحة من المصحف، تُنزَّل وقت البناء إلى /app/qcf2 (لا يفشل البناء لو تعذر التنزيل)
 ENV QCF2_FONTS_DIR=/app/qcf2
