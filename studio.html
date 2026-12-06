@@ -284,6 +284,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
       <button class="btn" id="uploadMenuBtn" aria-haspopup="true">⬆ <span class="t">رفع</span></button>
       <div class="menu-pop">
         <button class="btn" data-up="wizard">🤖 AI — تفريغ وفلترة تلقائية</button>
+        <button class="btn" data-up="youtube">▶️ من يوتيوب (لصق لينك)</button>
         <button class="btn" data-up="audio">🔊 ملف الصوت فقط</button>
         <button class="btn" data-up="json">📄 ملف JSON (النصوص والتوقيت)</button>
         <button class="btn" data-up="media">🖼 خلفيات (صور أو فيديوهات)</button>
@@ -635,6 +636,9 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
       <label class="lbl" style="margin-top:0">1) ملف الصوت أو الفيديو</label>
       <div class="hint" id="aHave" style="display:none;color:var(--accent2)">✓ الصوت مرفوع بالفعل — تقدر تضغط «ابدأ» مباشرة أو تختار ملفًا آخر.</div>
       <input type="file" id="aAudio" accept="audio/*,video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v">
+      <div class="hint" style="margin:8px 0 4px">أو الصق رابط يوتيوب وهينزّله السيرفر بدل الرفع:</div>
+      <input type="url" id="aYt" dir="ltr" placeholder="https://www.youtube.com/watch?v=..." style="width:100%">
+      <label class="chk" id="aYtBgRow" style="display:none"><input type="checkbox" id="aYtBg"> تنزيل الفيديو كمان واستخدامه كخلفية</label>
       <label class="chk" id="aVidBgRow" style="display:none"><input type="checkbox" id="aVidBg" checked> إضافة هذا الفيديو كخلفية أيضًا (الصوت يُستخرج منه للتفريغ والفلترة)</label>
       <label class="lbl">2) طريقة الحصول على النص</label>
       <label class="opt on" data-mode="whisper"><input type="radio" name="aMode" value="whisper" checked>
@@ -1387,12 +1391,13 @@ $('delTextBtn').addEventListener('click', async () => {
   catch (e) { toast('تعذر الحذف: ' + e.message, true); }
 });
 /* ====================== الخطوط الجاهزة (قائمة اختيار) ====================== */
-const FONTS = { list: [], g: '', t: {} };
+const FONTS = { list: [], g: '', t: {}, msg: '' };
 const UPL = '__uploaded__';
 function fontOptions(sel, current, withInherit) {
   const o = [];
   if (withInherit) o.push(['', '↺ نفس الخط الافتراضي']);
   FONTS.list.forEach(f => o.push([f.file, f.label]));
+  if (!FONTS.list.length) o.push(['', FONTS.msg || '⚠️ لا توجد خطوط']);
   if (current === UPL) o.push([UPL, '📎 خط مرفوع من جهازك']);
   sel.innerHTML = o.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
   sel.value = o.some(([v]) => v === current) ? current : (withInherit ? '' : (o[0] ? o[0][0] : ''));
@@ -1403,7 +1408,7 @@ function fontsRender() {
   fontOptions(ts, FONTS.t[String(S.selText)] || '', true);
 }
 async function fontsRefresh() {
-  try { const d = await api('/fonts/list'); FONTS.list = d.fonts || []; FONTS.g = d.global || ''; FONTS.t = d.texts || {}; fontsRender(); } catch (_) {}
+  try { const d = await api('/fonts/list'); FONTS.list = d.fonts || []; FONTS.g = d.global || ''; FONTS.t = d.texts || {}; FONTS.msg = d.dir_exists === false ? '⚠️ مجلد fonts غير موجود بجوار main.py' : '⚠️ مجلد fonts فاضي (ضع ملفات TTF/OTF)'; } catch (_) { FONTS.list = []; FONTS.msg = '⚠️ main.py قديم: استبدله وأعد تشغيل السيرفر'; } fontsRender();
 }
 $('fontSel').addEventListener('change', async () => {
   const v = $('fontSel').value, id = S.selText;
@@ -1442,6 +1447,7 @@ document.addEventListener('click', e => { if (!e.target.closest('#uploadMenu')) 
 document.querySelectorAll('[data-up]').forEach(b => b.addEventListener('click', () => {
   $('uploadMenu').classList.remove('open');
   if (b.dataset.up === 'wizard') { aOpen(); return; }
+  if (b.dataset.up === 'youtube') { aOpen(); setTimeout(() => $('aYt').focus(), 150); return; }
   $(UP_INPUT[b.dataset.up]).click();
 }));
 async function upload(endpoint, inputId, field = 'file', multi = false) {
@@ -1619,7 +1625,7 @@ function aRenderSurahs() {
   A.surahs.filter(x => !q || x.display.includes(q) || x.name.includes(q)).forEach(x => { const o = document.createElement('option'); o.value = x.order; o.textContent = x.display; o.selected = keep.has(String(x.order)); sel.appendChild(o); });
 }
 function aReset() {
-  $('aAudio').value = ''; $('aSurahSearch').value = ''; $('aRaw').checked = false; $('aAutoSurah').checked = true; $('aVidBgRow').style.display = 'none'; $('aVidBg').checked = true; $('aKeep').checked = false; $('aMode2').value = 'smart'; $('aMerge').checked = true; $('aAbsorb').checked = false; $('aWaqf').checked = false;
+  $('aAudio').value = ''; $('aYt').value = ''; $('aYtBg').checked = false; $('aYtBgRow').style.display = 'none'; $('aSurahSearch').value = ''; $('aRaw').checked = false; $('aAutoSurah').checked = true; $('aVidBgRow').style.display = 'none'; $('aVidBg').checked = true; $('aKeep').checked = false; $('aMode2').value = 'smart'; $('aMerge').checked = true; $('aAbsorb').checked = false; $('aWaqf').checked = false;
   document.querySelector('input[name=aMode][value=whisper]').checked = true;
   $('aMsg').textContent = ''; $('aBar').style.display = 'none'; $('aFill').style.width = '0'; $('aFill').textContent = '0%';
   $('aStart').disabled = false; A.busy = false; aRenderSurahs(); aSync();
@@ -1636,12 +1642,23 @@ async function aOpen() {
     A.surahs = s.surahs || []; A.loaded = true; aRenderSurahs();
   } catch (e) { $('aMsg').textContent = 'تعذر تحميل الخيارات: ' + e.message; }
 }
+async function ytImport(url, asBg) {
+  const fd = new FormData(); fd.append('url', url); fd.append('use_video_as_background', asBg ? 'true' : 'false');
+  await api('/upload/youtube', { method: 'POST', body: fd });
+  for (;;) {
+    await new Promise(r => setTimeout(r, 1200));
+    const st = await api('/upload/youtube/status');
+    if (st.status === 'failed') throw new Error(st.message || 'فشل التحميل من يوتيوب');
+    aProgress(Math.min(st.progress || 0, 99), st.message);
+    if (st.status === 'completed') return st;
+  }
+}
 function aProgress(p, msg) { $('aBar').style.display = ''; $('aFill').style.width = p + '%'; $('aFill').textContent = p + '%'; if (msg) $('aMsg').textContent = msg; }
 async function aRun() {
   if (A.busy) return;
-  const m = aMode(), audio = $('aAudio').files[0];
+  const m = aMode(), audio = $('aAudio').files[0], ytUrl = $('aYt').value.trim();
   const have = !!(lastData && lastData.audio && lastData.audio.available);
-  if (!audio && !have) { $('aMsg').textContent = 'اختر ملف الصوت أولًا.'; return; }
+  if (!audio && !ytUrl && !have) { $('aMsg').textContent = 'اختر ملف الصوت أو الصق رابط يوتيوب أولًا.'; return; }
   const orders = Array.from($('aSurahs').selectedOptions).map(o => o.value);
   const needFilter = m === 'whisper' && !$('aRaw').checked;
   const auto = $('aAutoSurah').checked;
@@ -1649,7 +1666,10 @@ async function aRun() {
   A.busy = true; $('aStart').disabled = true;
   try {
     let fd = new FormData();
-    if (audio) {
+    if (ytUrl && !audio) {
+      aProgress(0, 'جاري التحميل من يوتيوب…');
+      await ytImport(ytUrl, $('aYtBg').checked);
+    } else if (audio) {
       aProgress(0, 'جاري رفع الصوت…');
         fd.append('file', audio);
       const isVid = isVideoFile(audio);
@@ -1677,6 +1697,7 @@ async function aRun() {
 }
 document.querySelectorAll('input[name=aMode]').forEach(r => r.addEventListener('change', aSync));
 $('aRaw').addEventListener('change', aSync); $('aAutoSurah').addEventListener('change', aSync);
+$('aYt').addEventListener('input', () => { $('aYtBgRow').style.display = $('aYt').value.trim() ? '' : 'none'; });
 $('aAudio').addEventListener('change', () => { $('aVidBgRow').style.display = isVideoFile($('aAudio').files[0]) ? '' : 'none'; }); $('aSurahSearch').addEventListener('input', aRenderSurahs); $('aStart').addEventListener('click', aRun);
 const aClose = () => { if (!A.busy) { closeSheet('wizSheet'); aReset(); } };
 $('aCancel').addEventListener('click', aClose); $('aCancelX').addEventListener('click', aClose);
