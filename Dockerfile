@@ -38,8 +38,8 @@ print('models ready')"
 # موديل القرآن المحوَّل (إن نجح التحويل)
 COPY --from=quran /out/ /opt/models/
 
-# qpc-v2_json.zi[p] بين أقواس عشان لو الملف مش موجود في الريبو البناء ما يفشلش (fetch_qcf2.py هينزّله)
-COPY main.py asr.py transcript_filter.py qcf2.py fetch_qcf2.py index.html studio.html mobile.html vg.js tiktok_vip.js guide.js ARQURAN.TXT qpc-v2_json.zi[p] ./
+# بيانات كلمات المصحف QPC v2 (qcf2.py بيقرأ qpc-v2.json مباشرة)
+COPY main.py asr.py transcript_filter.py qcf2.py fetch_qcf2.py index.html studio.html mobile.html vg.js tiktok_vip.js guide.js ARQURAN.TXT qpc-v2.json ./
 
 # خطوط QCF2 (مجمع الملك فهد): خط لكل صفحة من المصحف، تُنزَّل وقت البناء إلى /app/qcf2 (لا يفشل البناء لو تعذر التنزيل)
 ENV QCF2_FONTS_DIR=/app/qcf2
