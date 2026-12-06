@@ -258,10 +258,11 @@ function segUI(){const L=$('segL');L.innerHTML='';if(!S.segs.length)L.innerHTML=
  i.onchange=async()=>{t.text=i.value;try{await api('/texts/'+t.id+'/content',J('PUT',{text:i.value}));stage()}catch(e){toast(e.message,1)}};
  x.onclick=async()=>{try{await api('/texts/'+t.id,{method:'DELETE'});S.texts=S.texts.filter(z=>z!==t);if(S.sel==t.id)S.sel=0;segUI();stage()}catch(e){toast(e.message,1)}};E.appendChild(c)})}
 $('svS').onclick=async()=>{S.segs=S.segs.filter(s=>s.text&&s.end>s.start).sort((a,b)=>a.start-b.start);sv2=1;await flush();toast('تم الحفظ ✓');S.si=-1;tlUI();segUI()};
+async function addSurahTitle(raw){try{const ns=String(raw||'').split('+').map(n=>n.replace(/^\s*\d+\s*-\s*/,'').replace(/^\s*سورة\s*/,'').trim()).filter(Boolean);if(!ns.length)return;const label=ns.map(n=>'سورة '+n).join(' • ');if(S.texts.some(t=>+t.id&&t.text===label))return;const r=await api('/texts',J('POST',{text:label}));await api('/texts/'+r.id+'/settings',J('PUT',{font_size:44,outline_size:r.outline_size,text_hex:r.text_hex,outline_hex:r.outline_hex,glow_size:0,glow_hex:'#FFFFFF',tashkeel_hex:'',qcf2:false,qcf2_marker:true}));await api('/texts/'+r.id+'/position',J('PUT',{x_ratio:.5,y_ratio:.12}))}catch(e){toast('تعذر إضافة اسم السورة: '+e.message,1)}}
 $('addT').onclick=async()=>{const t=prompt('اكتب النص الإضافي:');if(!t)return;try{const r=await api('/texts',J('POST',{text:t}));S.texts.push(r);S.sel=r.id;segUI();stage()}catch(e){toast(e.message,1)}};
 /* style */
 function styUI(){const s=$('tsel');s.innerHTML='';S.texts.forEach(t=>{const o=document.createElement('option');o.value=t.id;o.textContent=+t.id?'نص: '+(t.text||'').slice(0,18):'النص الرئيسي (القرآن)';s.appendChild(o)});s.value=S.sel;pick();fontsUI()}
-function pick(){S.sel=$('tsel').value||0;const t=cur();$('fs').value=t.font_size;$('fsv').textContent=t.font_size;$('os').value=t.outline_size;$('gs').value=t.glow_size??0;$('gc').value=(t.glow_hex||'#FFFFFF').toLowerCase();$('tc').value=t.text_hex;$('oc').value=t.outline_hex;$('thc').value=(t.tashkeel_hex||t.text_hex||'#FFFFFF').toLowerCase();$('qcf').checked=!!t.qcf2;$('qcfm').checked=t.qcf2_marker!==false;$('px').value=(t.x_ratio??.5)*100;$('py').value=(t.y_ratio??.5)*100;stage()}
+function pick(){S.sel=$('tsel').value||0;const t=cur();$('fs').value=t.font_size;$('fsv').textContent=t.font_size;$('os').value=t.outline_size;$('gs').value=t.glow_size??0;$('gc').value=(t.glow_hex||'#FFFFFF').toLowerCase();$('tc').value=t.text_hex;$('oc').value=t.outline_hex;$('thc').value=(t.tashkeel_hex||t.text_hex||'#FFFFFF').toLowerCase();$('qcf').checked=!!t.qcf2;$('thc').disabled=$('thr').disabled=!!t.qcf2;$('qcfm').checked=t.qcf2_marker!==false;$('px').value=(t.x_ratio??.5)*100;$('py').value=(t.y_ratio??.5)*100;stage()}
 $('tsel').onchange=()=>{pick();fontsUI()};let sv=0;
 function chg(){const t=cur();t.font_size=+$('fs').value;t.outline_size=+$('os').value;t.glow_size=+$('gs').value;t.glow_hex=$('gc').value.toUpperCase();t.text_hex=$('tc').value.toUpperCase();t.outline_hex=$('oc').value.toUpperCase();if(!t.tashkeel_hex)$('thc').value=$('tc').value;t.x_ratio=$('px').value/100;t.y_ratio=$('py').value/100;$('fsv').textContent=t.font_size;stage();
  clearTimeout(sv);sv=setTimeout(async()=>{try{await api('/texts/'+t.id+'/settings',J('PUT',{font_size:t.font_size,outline_size:t.outline_size,text_hex:t.text_hex,outline_hex:t.outline_hex,glow_size:t.glow_size||0,glow_hex:t.glow_hex||'#FFFFFF',tashkeel_hex:t.tashkeel_hex||'',qcf2:!!t.qcf2,qcf2_marker:t.qcf2_marker!==false}));await api('/texts/'+t.id+'/position',J('PUT',{x_ratio:t.x_ratio,y_ratio:t.y_ratio}))}catch(e){toast(e.message,1)}},500)}
@@ -320,7 +321,7 @@ $('go').onclick=async()=>{if(busy)return;const f=$('af').files[0],m=$('am').valu
  const flt=fd=>{fd.append('surah_orders',auto?'':ord.join(','));fd.append('auto_surah',auto);fd.append('display_mode','smart');fd.append('merge_parts','true')};
  if(m==='w'){fd=new FormData();fd.append('model',$('mod').value);fd.append('vad',$('vad').checked);await api('/transcribe/start',{method:'POST',body:fd});
   for(;;){await sleep(1500);const s=await api('/transcribe/status');if(s.status==='failed')throw new Error(s.message);wprog(Math.min(s.progress||0,99),s.message);if(s.status==='completed')break}
-  fd=new FormData();flt(fd);fd.append('use_asr','true');const r=await api('/filter/transcript',{method:'POST',body:fd});if(r.note)toast(r.note)}
+  fd=new FormData();flt(fd);fd.append('use_asr','true');const r=await api('/filter/transcript',{method:'POST',body:fd});await addSurahTitle(r.surah);if(r.note)toast(r.note)}
  wprog(100,'تم ✓');await load();close();toast('تمت إضافة الصوت والنصوص ✓');$('af').value='';$('vbRow').style.display='none';$('ab').style.display='none';$('msg').textContent=''}
  catch(e){$('msg').textContent='خطأ: '+e.message}busy=false;$('go').disabled=false};
 /* AI badge: ✓ لو النصوص جاهزة، وإلا يعرض التكلفة */
@@ -420,7 +421,7 @@ async function renderQcfBitmap(words, item, W, H, k) {
   return { canvas: cv, x: ox, y: oy };
 }
 $('qcf').onchange = async () => {
-  const t = cur(); t.qcf2 = $('qcf').checked;
+  const t = cur(); t.qcf2 = $('qcf').checked; $('thc').disabled = $('thr').disabled = t.qcf2;
   if (t.qcf2) {
     const st = await qcfStatus();
     if (!st.available) { t.qcf2 = false; $('qcf').checked = false; $('qcfNote').textContent = 'خطوط QCF2 غير جاهزة على السيرفر: ' + (st.error || ''); chg(); return; }
