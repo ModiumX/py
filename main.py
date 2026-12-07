@@ -2267,6 +2267,10 @@ async def upload_audio_file(
     temp_path = os.path.join(state.temp_dir, safe_name)
     await save_upload(file, temp_path)
 
+    return await _finish_audio(state, safe_name, temp_path, use_video_as_background)
+
+
+async def _finish_audio(state: "AppState", safe_name: str, temp_path: str, use_video_as_background: bool):
     is_video = safe_name.lower().endswith(VIDEO_EXTS)
     video_added = False
     if is_video:
@@ -2294,6 +2298,44 @@ async def upload_audio_file(
         "message": "Audio file uploaded successfully" if not is_video else "تم رفع الفيديو واستخراج الصوت منه",
         "path": final_audio, "from_video": is_video, "video_added_as_background": video_added,
     })
+
+
+@app.post("/upload/chunk", tags=["1. Upload Files"])
+async def upload_audio_chunk(
+    *, state: AppState = Depends(get_state),
+    upload_id: str = Form(...), index: int = Form(...), total: int = Form(...),
+    filename: str = Form(...), use_video_as_background: bool = Form(False),
+    chunk: UploadFile = File(...),
+):
+    """رفع مجزّأ (أجزاء 4MB) للموبايل: كل جزء يُعاد وحده لو انقطعت الشبكة، والجزء الأخير يجمع الملف ويعالجه."""
+    uid = re.sub(r"[^a-zA-Z0-9]", "", upload_id)[:40] or "u"
+    if total < 1 or total > 4000 or not (0 <= index < total):
+        raise HTTPException(status_code=400, detail="بيانات الرفع غير صحيحة.")
+    part_dir = os.path.join(state.temp_dir, ".parts_" + uid)
+    os.makedirs(part_dir, exist_ok=True)
+    await save_upload(chunk, os.path.join(part_dir, f"{index:06d}"), 16 * 1024 * 1024)
+    if index < total - 1:
+        return JSONResponse(content={"done": False, "index": index})
+    safe_name = clean_filename(filename)
+    temp_path = os.path.join(state.temp_dir, safe_name)
+    size = 0
+    try:
+        with open(temp_path, "wb") as out:
+            for i in range(total):
+                p = os.path.join(part_dir, f"{i:06d}")
+                if not os.path.isfile(p):
+                    raise HTTPException(status_code=409, detail=f"الجزء {i} ناقص، أعد الرفع.")
+                size += os.path.getsize(p)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail=f"الملف أكبر من الحد المسموح ({MAX_UPLOAD_BYTES // (1024*1024)}MB).")
+                with open(p, "rb") as f:
+                    shutil.copyfileobj(f, out, 1024 * 1024)
+    except HTTPException:
+        shutil.rmtree(part_dir, ignore_errors=True)
+        raise
+    result = await _finish_audio(state, safe_name, temp_path, use_video_as_background)
+    shutil.rmtree(part_dir, ignore_errors=True)
+    return result
 
 
 # ======================= استيراد من يوتيوب =======================
