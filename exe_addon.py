@@ -126,7 +126,9 @@ BUTTON = """<form method="post" action="/exe/download" style="position:fixed;lef
 def setup(app, app_dir: str) -> None:
     key = os.getenv("EXE_KEY", "").strip()
     if not key:
+        print("[EXE] الزر مخفي: متغير EXE_KEY غير مضبوط")
         return
+    print("[EXE] الزر مفعّل في صفحة الاستوديو")
     from fastapi import Form, HTTPException
     from fastapi.responses import FileResponse, HTMLResponse
     from starlette.background import BackgroundTask
@@ -144,11 +146,11 @@ def setup(app, app_dir: str) -> None:
     @app.middleware("http")
     async def add_button(request, call_next):
         response = await call_next(request)
-        if request.url.path != "/studio" or response.status_code != 200:
+        if request.url.path not in ("/", "/studio") or response.status_code != 200:
             return response
         body = b"".join([c async for c in response.body_iterator]).decode("utf-8")
         i = body.rfind("</body>")
-        if i >= 0:
+        if i >= 0 and 'id="genStartBtn"' in body:   # صفحة الاستوديو فقط (ليست صفحة الموبايل)
             body = body[:i] + BUTTON + body[i:]
         headers = {k_: v for k_, v in response.headers.items() if k_.lower() not in ("content-length", "content-type", "set-cookie")}
         new = HTMLResponse(body, headers=headers)
