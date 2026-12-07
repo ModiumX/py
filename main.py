@@ -72,6 +72,13 @@ YT_MAX_MINUTES = _env_int("YT_MAX_MINUTES", 60)            # أقصى طول ف�
 YT_COOKIES_FILE = os.getenv("YT_COOKIES_FILE", "").strip()  # (اختياري) ملف cookies.txt لو يوتيوب طلب تسجيل الدخول
 YT_MAX_HEIGHT = _env_int("YT_MAX_HEIGHT", 720)             # أعلى جودة لفيديو الخلفية المستورد
 MAX_ASR_MINUTES = _env_int("MAX_ASR_MINUTES", 20)          # أقصى طول صوت للتفريغ التلقائي
+VIP_MAX_ASR_MINUTES = _env_int("VIP_MAX_ASR_MINUTES", 600)      # 10 ساعات للـ VIP
+VIP_YT_MAX_MINUTES = _env_int("VIP_YT_MAX_MINUTES", 600)
+VIP_MAX_UPLOAD_BYTES = _env_int("VIP_MAX_UPLOAD_MB", 1500) * 1024 * 1024
+ASR_CHUNK_SECONDS = max(120, _env_int("ASR_CHUNK_SECONDS", 600))  # تقسيم الصوت الطويل حتى لا تنفد الرام
+LEAVE_GRACE_SECONDS = _env_int("LEAVE_GRACE_SECONDS", 60)         # مهلة الرجوع قبل المسح
+YT_PROXY = os.getenv("YT_PROXY", "").strip()                      # بروكسي سكني (أقوى حل لرفض يوتيوب)
+YT_COOKIES_B64 = os.getenv("YT_COOKIES_B64", "").strip()          # cookies.txt بترميز base64
 ASR_CPU_THREADS = _env_int("ASR_CPU_THREADS", 0)           # 0 = تلقائي
 MODELS_DIR = os.path.abspath(os.getenv("MODELS_DIR", os.path.join(DATA_DIR, "models")))
 SESSION_COOKIE = "vg_session"
@@ -433,11 +440,28 @@ async def lifespan(_app: FastAPI):
                     SESSIONS.pop(sid, None)
                     await asyncio.to_thread(st.destroy)
 
+    async def leave_loop():
+        expired: List[Any] = []
+        while True:
+            await asyncio.sleep(5)
+            now = time.time()
+            for sid, st in list(SESSIONS.items()):
+                if st.left_at and now - st.left_at >= LEAVE_GRACE_SECONDS:
+                    SESSIONS.pop(sid, None)
+                    expired.append(st)
+            for st in list(expired):
+                st.request_cancel()
+                if not st.busy():          # نمسح الملفات بعد توقف المهام فعلًا
+                    expired.remove(st)
+                    await asyncio.to_thread(st.destroy)
+
     task = asyncio.create_task(purge_loop())
+    leave_task = asyncio.create_task(leave_loop())
     try:
         yield
     finally:
         task.cancel()
+        leave_task.cancel()
 
 
 # --- تهيئة FastAPI ---
@@ -485,6 +509,9 @@ async def auth_and_session(request: Request, call_next):
     if is_new:
         sid = uuid.uuid4().hex
     request.state.sid = sid
+    back = SESSIONS.get(sid)
+    if back is not None and request.method == "GET":
+        back.left_at = None
 
     # معرّف دائم للجهاز (لحساب النقاط اليومية) منفصل عن كوكي الجلسة المؤقت.
     uid = request.cookies.get(UID_COOKIE, "")
@@ -557,11 +584,18 @@ def font_label(name: str) -> str:
 
 
 # --- حالة كل مستخدم (جلسة مستقلة بدل المتغيرات العامة المشتركة) ---
+class JobCancelled(BaseException):
+    """إيقاف بطلب المستخدم (BaseException حتى لا تبتلعه except Exception)."""
+
+
 class AppState:
     def __init__(self, sid: str):
         self.sid = sid
         self.last_seen = time.time()
-        self.root = os.path.join(SESSIONS_DIR, sid)
+        self.left_at: Optional[float] = None      # وقت الخروج من الصفحة
+        self.cancel: set = set()                  # {"gen", "asr", "yt"}
+        self.gen_task: Optional[asyncio.Task] = None
+        self.root = os.path.join(SESSIONS_DIR, sid + "_" + uuid.uuid4().hex[:6])
         self.temp_dir = os.path.join(self.root, "temp")
         self.pexels_temp_dir = os.path.join(self.root, "pexels")
         self.output_dir = os.path.join(self.root, "videos")
@@ -600,6 +634,14 @@ class AppState:
         return (self.generation_status.get("status") == "processing"
                 or self.asr_status.get("status") == "processing"
                 or self.yt_status.get("status") == "processing")
+
+    def request_cancel(self):
+        for kind, status in (("gen", self.generation_status), ("asr", self.asr_status), ("yt", self.yt_status)):
+            if status.get("status") == "processing":
+                self.cancel.add(kind)
+                status["message"] = "جاري الإيقاف…"
+        if "gen" in self.cancel and self.gen_task and not self.gen_task.done():
+            self.gen_task.cancel()      # run_ffmpeg يقتل عملية FFmpeg عند الإلغاء
 
     def initialize_main_text(self):
         """تهيئة النص الرئيسي كأول عنصر في قائمة النصوص."""
@@ -1915,8 +1957,16 @@ async def do_generate_video(state: "AppState", output_filename: str, design: str
                 "filename": output_filename,
                 "progress": 0,
             }
-        async with JOB_GATE.slot(vip):
-            await _do_generate_video_impl(state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration, fx, vip)
+        async def job():
+            async with JOB_GATE.slot(vip):
+                await _do_generate_video_impl(state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration, fx, vip)
+
+        if "gen" in state.cancel:
+            raise asyncio.CancelledError()
+        state.gen_task = asyncio.create_task(job())
+        await state.gen_task
+    except asyncio.CancelledError:
+        state.generation_status = {"status": "failed", "message": "تم إيقاف التصدير.", "filename": output_filename}
     except Exception as exc:
         import traceback
         traceback.print_exc()
@@ -2108,6 +2158,68 @@ async def download_filtered_output(*, state: AppState = Depends(get_state), file
 # ---------------------------------------------------------------------------
 # التفريغ التلقائي للصوت (Whisper) — يغذّي أداة الفلترة مباشرة
 # ---------------------------------------------------------------------------
+def _asr_cut_points(path: str, duration: float) -> List[float]:
+    """حدود التقسيم عند آخر سكتة قبل كل حد، حتى لا تنقطع كلمة."""
+    cuts, pos = [0.0], 0.0
+    while duration - pos > ASR_CHUNK_SECONDS * 1.2:
+        target = pos + ASR_CHUNK_SECONDS
+        res = subprocess.run(["ffmpeg", "-nostdin", "-ss", str(target - 60), "-t", "60", "-i", path, "-vn",
+                              "-af", "silencedetect=noise=-35dB:d=0.35", "-f", "null", "-"],
+                             capture_output=True, text=True, errors="replace")
+        starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", res.stderr)]
+        ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", res.stderr)]
+        pairs = list(zip(starts, ends))
+        pos = target - 60 + sum(pairs[-1]) / 2 if pairs else target
+        cuts.append(pos)
+    return cuts + [duration]
+
+
+def _shift_times(obj: Any, offset: float) -> Any:
+    if isinstance(obj, list):
+        return [_shift_times(x, offset) for x in obj]
+    if isinstance(obj, dict):
+        return {k: (v + offset if k in ("start", "end") and isinstance(v, (int, float)) else _shift_times(v, offset))
+                for k, v in obj.items()}
+    return obj
+
+
+def transcribe_long(state: "AppState", path: str, model_name: str, vad: bool, duration: float, progress):
+    def check():
+        if "asr" in state.cancel:
+            raise JobCancelled()
+
+    def run(src, dur, cb):
+        return asr.transcribe_words(src, model_name, MODELS_DIR, dur, ASR_CPU_THREADS, vad, cb)
+
+    def whole(pct, msg):
+        check()
+        progress(pct, msg)
+
+    check()
+    if duration <= ASR_CHUNK_SECONDS * 1.2:
+        return run(path, duration, whole)
+    cuts = _asr_cut_points(path, duration)
+    words, segments, total = [], [], len(cuts) - 1
+    piece = os.path.join(state.temp_dir, "asr_piece.wav")
+    for i, (a, b) in enumerate(zip(cuts, cuts[1:])):
+        check()
+        subprocess.run(["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-ss", str(a), "-t", str(b - a),
+                        "-i", path, "-vn", "-ac", "1", "-ar", "16000", piece], check=True)
+
+        def part(pct, msg, i=i):
+            check()
+            progress(int((i * 100 + pct) / total), f"الجزء {i + 1} من {total}: {msg}")
+
+        result = run(piece, b - a, part)
+        if any("start" not in w for w in result["words"]):
+            raise RuntimeError("صيغة توقيت الكلمات في asr.py غير متوقعة.")
+        words += _shift_times(result["words"], a)
+        segments += _shift_times(result["segments"], a)
+    if os.path.isfile(piece):
+        os.remove(piece)
+    return {"words": words, "segments": segments}
+
+
 async def run_asr_job(state: "AppState", model_name: str, vad: bool, duration: float, vip: bool = False):
     """يعمل في الخلفية، ويشترك مع توليد الفيديو في نفس الطابور حتى لا تنفد الرام."""
     audio_path = state.audio_file_path
@@ -2122,8 +2234,7 @@ async def run_asr_job(state: "AppState", model_name: str, vad: bool, duration: f
                 state.asr_status = {"status": "processing", "progress": pct, "message": msg}
 
             result = await asyncio.to_thread(
-                asr.transcribe_words, audio_path, model_name, MODELS_DIR, duration,
-                ASR_CPU_THREADS, vad, progress,
+                transcribe_long, state, audio_path, model_name, vad, duration, progress,
             )
         words = result["words"]
         if not words:
@@ -2148,6 +2259,8 @@ async def run_asr_job(state: "AppState", model_name: str, vad: bool, duration: f
             "srt_download_url": f"/filter/download/{srt_name}",
             "words_download_url": f"/filter/download/{json_name}",
         }
+    except JobCancelled:
+        state.asr_status = {"status": "failed", "progress": 0, "message": "تم إيقاف التفريغ."}
     except Exception as exc:
         import traceback
         traceback.print_exc()
@@ -2165,12 +2278,12 @@ async def run_asr_job_charged(state: "AppState", model_name: str, vad: bool, dur
 
 
 @app.get("/transcribe/models", tags=["1. Upload Files"])
-async def transcribe_models():
+async def transcribe_models(request: Request):
     return {
         "available": asr.is_available(),
         "default": asr.DEFAULT_MODEL,
         "models": [{"id": k, "label": v} for k, v in asr.MODELS.items()],
-        "max_minutes": MAX_ASR_MINUTES,
+        "max_minutes": VIP_MAX_ASR_MINUTES if read_vip(request) is not None else MAX_ASR_MINUTES,
     }
 
 
@@ -2197,14 +2310,16 @@ async def transcribe_start(
         raise HTTPException(status_code=503, detail="ffprobe غير موجود على الخادم.")
     if duration <= 0:
         raise HTTPException(status_code=400, detail="تعذر قراءة مدة الصوت. الملف قد يكون تالفًا.")
-    if duration > MAX_ASR_MINUTES * 60:
-        raise HTTPException(status_code=413, detail=f"الصوت أطول من الحد المسموح للتفريغ التلقائي ({MAX_ASR_MINUTES} دقيقة). قسّم الملف.")
+    limit = VIP_MAX_ASR_MINUTES if read_vip(request) is not None else MAX_ASR_MINUTES
+    if duration > limit * 60:
+        raise HTTPException(status_code=413, detail=f"الصوت أطول من الحد المسموح للتفريغ التلقائي ({limit} دقيقة). قسّم الملف.")
 
     vip = read_vip(request) is not None
     if not vip and duration > VG_FREE_MAX_SECONDS:
         raise HTTPException(status_code=413, detail=f"الحد الأقصى للتفريغ في الحساب العادي {VG_FREE_MAX_SECONDS // 60} دقائق. قسّم الملف أو سجّل دخول VIP.")
     charge = vg_charge(request, "ASR")
 
+    state.cancel.discard("asr")
     state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
     state.asr_status = {"status": "processing", "progress": 0, "message": "تم قبول الطلب..."}
     background_tasks.add_task(run_asr_job_charged, state, model, vad, duration, vip, charge)
@@ -2255,6 +2370,7 @@ def extract_audio_from_video(video_path: str, out_path: str):
 
 @app.post("/upload/audio", tags=["1. Upload Files"])
 async def upload_audio_file(
+    request: Request,
     *, state: AppState = Depends(get_state),
     file: UploadFile = File(..., description="ملف الصوت أو الفيديو (يُستخرج صوته)"),
     use_video_as_background: bool = Form(False, description="عند رفع فيديو: إضافته أيضًا كخلفية للفيديو"),
@@ -2265,7 +2381,7 @@ async def upload_audio_file(
     """
     safe_name = clean_filename(file.filename)
     temp_path = os.path.join(state.temp_dir, safe_name)
-    await save_upload(file, temp_path)
+    await save_upload(file, temp_path, VIP_MAX_UPLOAD_BYTES if read_vip(request) is not None else MAX_UPLOAD_BYTES)
 
     return await _finish_audio(state, safe_name, temp_path, use_video_as_background)
 
@@ -2302,6 +2418,7 @@ async def _finish_audio(state: "AppState", safe_name: str, temp_path: str, use_v
 
 @app.post("/upload/chunk", tags=["1. Upload Files"])
 async def upload_audio_chunk(
+    request: Request,
     *, state: AppState = Depends(get_state),
     upload_id: str = Form(...), index: int = Form(...), total: int = Form(...),
     filename: str = Form(...), use_video_as_background: bool = Form(False),
@@ -2326,8 +2443,9 @@ async def upload_audio_chunk(
                 if not os.path.isfile(p):
                     raise HTTPException(status_code=409, detail=f"الجزء {i} ناقص، أعد الرفع.")
                 size += os.path.getsize(p)
-                if size > MAX_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail=f"الملف أكبر من الحد المسموح ({MAX_UPLOAD_BYTES // (1024*1024)}MB).")
+                max_up = VIP_MAX_UPLOAD_BYTES if read_vip(request) is not None else MAX_UPLOAD_BYTES
+                if size > max_up:
+                    raise HTTPException(status_code=413, detail=f"الملف أكبر من الحد المسموح ({max_up // (1024*1024)}MB).")
                 with open(p, "rb") as f:
                     shutil.copyfileobj(f, out, 1024 * 1024)
     except HTTPException:
@@ -2384,7 +2502,7 @@ def yt_friendly_error(exc: Exception) -> str:
     return "تعذر التحميل من يوتيوب: " + (text.strip().splitlines()[-1][:300] if text.strip() else "خطأ غير معروف")
 
 
-def run_youtube_import(state: "AppState", url: str, as_background: bool):
+def run_youtube_import(state: "AppState", url: str, as_background: bool, vip: bool = False):
     """تحميل الصوت (أو الفيديو كخلفية) من يوتيوب إلى جلسة المستخدم — يعمل في الخلفية."""
     st = state.yt_status
     work = os.path.join(state.temp_dir, "yt_" + uuid.uuid4().hex[:8])
@@ -2398,6 +2516,8 @@ def run_youtube_import(state: "AppState", url: str, as_background: bool):
             fmt = "ba[ext=m4a]/ba/b"
 
         def hook(d):
+            if "yt" in state.cancel:
+                raise JobCancelled()
             if d.get("status") == "downloading":
                 total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                 if total:
@@ -2409,7 +2529,7 @@ def run_youtube_import(state: "AppState", url: str, as_background: bool):
         opts: Dict[str, Any] = {
             "format": fmt, "noplaylist": True, "quiet": True, "no_warnings": True, "noprogress": True,
             "outtmpl": os.path.join(work, "%(id)s.%(ext)s"), "restrictfilenames": True,
-            "max_filesize": MAX_UPLOAD_BYTES, "socket_timeout": 30, "retries": 5, "fragment_retries": 5,
+            "max_filesize": VIP_MAX_UPLOAD_BYTES if vip else MAX_UPLOAD_BYTES, "socket_timeout": 30, "retries": 5, "fragment_retries": 5,
             "concurrent_fragment_downloads": 4, "progress_hooks": [hook], "merge_output_format": "mp4",
             "windowsfilenames": True,
         }
@@ -2418,22 +2538,44 @@ def run_youtube_import(state: "AppState", url: str, as_background: bool):
             cookie_copy = os.path.join(work, "cookies.txt")   # نسخة: yt-dlp بيكتب على الملف
             shutil.copyfile(YT_COOKIES_FILE, cookie_copy)
             opts["cookiefile"] = cookie_copy
+        elif YT_COOKIES_B64:
+            cookie_copy = os.path.join(work, "cookies.txt")
+            with open(cookie_copy, "wb") as f:
+                f.write(base64.b64decode(YT_COOKIES_B64))
+            opts["cookiefile"] = cookie_copy
+        if YT_PROXY:
+            opts["proxy"] = YT_PROXY
 
         st.update({"status": "processing", "progress": 1, "message": "جاري قراءة بيانات الفيديو…"})
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if info.get("_type") == "playlist" and info.get("entries"):
-                info = next(e for e in info["entries"] if e)
-            if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
-                raise RuntimeError("هذا بث مباشر — انتظر حتى ينتهي ثم أعد المحاولة.")
-            dur = float(info.get("duration") or 0)
-            if dur and dur > YT_MAX_MINUTES * 60:
-                raise RuntimeError(f"الفيديو أطول من الحد المسموح ({YT_MAX_MINUTES} دقيقة).")
-            title = info.get("title") or "youtube"
-            st["message"] = "جاري التحميل من يوتيوب…"
-            ydl.process_ie_result(info, download=True)
-            downloaded = [f for f in glob.glob(os.path.join(work, "*"))
-                          if os.path.isfile(f) and not f.endswith((".txt", ".part", ".ytdl"))]
+        max_min = VIP_YT_MAX_MINUTES if vip else YT_MAX_MINUTES
+        clients = [None, ["tv"], ["web_safari"], ["mweb"], ["android_vr"]]   # لو رفض يوتيوب نجرّب عميلًا آخر
+        for attempt, client in enumerate(clients):
+            if "yt" in state.cancel:
+                raise JobCancelled()
+            if client:
+                opts["extractor_args"] = {"youtube": {"player_client": client}}
+                st["message"] = f"يوتيوب رفض، محاولة {attempt + 1} من {len(clients)}…"
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                    if info.get("_type") == "playlist" and info.get("entries"):
+                        info = next(e for e in info["entries"] if e)
+                    if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
+                        raise RuntimeError("هذا بث مباشر — انتظر حتى ينتهي ثم أعد المحاولة.")
+                    dur = float(info.get("duration") or 0)
+                    if dur and dur > max_min * 60:
+                        raise RuntimeError(f"الفيديو أطول من الحد المسموح ({max_min} دقيقة).")
+                    title = info.get("title") or "youtube"
+                    st["message"] = "جاري التحميل من يوتيوب…"
+                    ydl.process_ie_result(info, download=True)
+                    downloaded = [f for f in glob.glob(os.path.join(work, "*"))
+                                  if os.path.isfile(f) and not f.endswith((".txt", ".part", ".ytdl"))]
+                break
+            except yt_dlp.utils.DownloadError as exc:
+                low = str(exc).lower()
+                if attempt == len(clients) - 1 or "private" in low or "members" in low:
+                    raise
+                time.sleep(3)
         if not downloaded:
             raise RuntimeError("لم يتم العثور على الملف بعد التحميل.")
         src = max(downloaded, key=os.path.getsize)
@@ -2457,6 +2599,8 @@ def run_youtube_import(state: "AppState", url: str, as_background: bool):
         state.asr_status = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
         st.update({"status": "completed", "progress": 100, "message": "تم الاستيراد ✓", "title": title,
                    "path": audio_path, "video_added_as_background": bool(as_background)})
+    except JobCancelled:
+        st.update({"status": "failed", "message": "تم إيقاف التحميل.", "progress": 0})
     except Exception as exc:
         msg = str(exc) if isinstance(exc, RuntimeError) else yt_friendly_error(exc)
         st.update({"status": "failed", "message": msg, "progress": 0})
@@ -2466,6 +2610,7 @@ def run_youtube_import(state: "AppState", url: str, as_background: bool):
 
 @app.post("/upload/youtube", tags=["1. Upload Files"])
 async def upload_from_youtube(
+    request: Request,
     background_tasks: BackgroundTasks,
     *, state: AppState = Depends(get_state),
     url: str = Form(..., description="رابط فيديو يوتيوب"),
@@ -2481,8 +2626,9 @@ async def upload_from_youtube(
         raise HTTPException(status_code=409, detail="الاستيراد من يوتيوب قيد التنفيذ بالفعل.")
     if state.asr_status.get("status") == "processing":
         raise HTTPException(status_code=409, detail="انتظر انتهاء التفريغ الحالي قبل تغيير الصوت.")
+    state.cancel.discard("yt")
     state.yt_status = {"status": "processing", "progress": 0, "message": "تم قبول الطلب…"}
-    background_tasks.add_task(run_youtube_import, state, url, use_video_as_background)
+    background_tasks.add_task(run_youtube_import, state, url, use_video_as_background, read_vip(request) is not None)
     return JSONResponse(status_code=202, content={"message": "بدأ التحميل من يوتيوب.", "check_status_url": "/upload/youtube/status"})
 
 
@@ -3132,6 +3278,8 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
     if not output_filename.lower().endswith(".mp4"):
         output_filename += ".mp4"
 
+    state.cancel.discard("gen")
+    state.gen_task = None
     state.generation_status = {"status": "processing", "message": "Task accepted, preparing to generate...", "filename": output_filename}
     background_tasks.add_task(do_generate_video, state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration,
                               {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade, "bloom": bloom, "use_overlays": use_overlays}, vip, charge)
@@ -3183,6 +3331,26 @@ async def get_current_status(*, state: AppState = Depends(get_state), ):
         "texts_count": len(state.extra_texts),
         "texts": state.extra_texts
     }
+
+@app.post("/leave", tags=["6. Status & Cleanup"])
+async def leave_page(request: Request):
+    st = SESSIONS.get(request.state.sid)
+    if st is not None:
+        st.left_at = time.time()
+    return Response(status_code=204)
+
+
+@app.get("/jobs", tags=["6. Status & Cleanup"])
+async def jobs_status(*, state: AppState = Depends(get_state)):
+    return JSONResponse(content={"gen": state.generation_status, "asr": state.asr_status, "yt": state.yt_status},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/cancel", tags=["6. Status & Cleanup"])
+async def cancel_jobs(*, state: AppState = Depends(get_state)):
+    state.request_cancel()
+    return {"message": "جاري الإيقاف"}
+
 
 @app.post("/cleanup", tags=["6. Status & Cleanup"])
 async def cleanup_state(*, state: AppState = Depends(get_state)):

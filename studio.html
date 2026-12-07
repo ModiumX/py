@@ -1189,8 +1189,8 @@ function flushSave() { if (!S.dirty) return; try { fetch('/studio/segments', { m
    pagehide يسبق visibilitychange، فنوقف الحفظ التلقائي أولًا حتى لا يعيد إنشاء الجلسة بعد مسحها. */
 window.addEventListener('pagehide', () => {
   if (window.__vgNoReset) return;
-  S.dirty = false;
-  try { fetch('/cleanup', { method: 'POST', keepalive: true, credentials: 'same-origin' }); } catch (_) {}
+  flushSave(); S.dirty = false;
+  try { fetch('/leave', { method: 'POST', keepalive: true, credentials: 'same-origin' }); } catch (_) {}
 });
 window.addEventListener('pageshow', e => { if (e.persisted && !window.__vgNoReset) location.reload(); });   // رجوع من ذاكرة المتصفح = صفحة فارغة
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });   // الموبايل لا يطلق beforeunload دائمًا
@@ -1723,7 +1723,7 @@ async function aRun() {
       await api('/transcribe/start', { method: 'POST', body: fd }); aPhase();
       for (;;) {
         await new Promise(r => setTimeout(r, 1500));
-        const st = await api('/transcribe/status');
+        const st = await api('/transcribe/status').catch(()=>({status:'processing',progress:0,message:'جاري إعادة الاتصال…'}));if(st.status==='idle')throw new Error('انتهت الجلسة');
         if (st.status === 'failed') throw new Error(st.message || 'فشل التفريغ');
         aProgress(Math.min(st.progress || 0, 99), st.message);
         if (st.status === 'completed') break;
@@ -2078,5 +2078,33 @@ loadAsrModels().then(pollAsr);
 <script src="/tiktok_vip.js"></script>
 <script src="/guide.js"></script>
 <script>window.VG && VG.cbs.push(function(){ try { window.__aiCost && window.__aiCost(); } catch (e) {} });</script>
+<script>
+/* شريط المهام: تحذير الخروج + زر الإيقاف */
+(function(){
+ var box=document.createElement('div');box.dir='rtl';
+ box.style.cssText='position:fixed;left:8px;right:8px;top:calc(env(safe-area-inset-top,0px) + 8px);z-index:99999;display:none;gap:8px;align-items:center;background:#3a2a08;color:#fff;border:1px solid #e0a020;border-radius:10px;padding:8px 10px;font-size:13px';
+ var txt=document.createElement('span');txt.style.flex='1';
+ var btn=document.createElement('button');btn.type='button';btn.style.cssText='background:#c0392b;color:#fff;border:0;border-radius:8px;padding:8px 14px';
+ box.append(txt,btn);document.body.appendChild(box);
+ var busy=false,first=true,resumed=false,action=null,names={gen:'تصدير الفيديو',asr:'استخراج النصوص',yt:'التنزيل من يوتيوب'};
+ btn.onclick=function(){if(action)action()};
+ async function tick(){
+  try{var j=await (await fetch('/jobs',{cache:'no-store'})).json();
+   var k=['gen','asr','yt'].find(function(x){return j[x]&&j[x].status==='processing'});
+   busy=!!k;
+   if(first){first=false;resumed=!!(j.asr&&j.asr.status==='processing')}
+   if(k){box.style.display='flex';
+    btn.style.display='';txt.textContent='⚠️ جاري '+names[k]+' ('+(j[k].progress||0)+'%). لو خرجت من الصفحة ومرجعتش خلال دقيقة هيتوقف ويتمسح كل شيء.';
+    btn.textContent='⏹ إيقاف';action=function(){if(confirm('إيقاف العملية؟'))fetch('/cancel',{method:'POST'})}}
+   else if(resumed&&j.asr.status==='completed'){box.style.display='flex';txt.textContent='✅ اكتمل استخراج النصوص.';btn.textContent='إضافة النصوص';
+    action=async function(){var fd=new FormData();fd.append('surah_orders','');fd.append('auto_surah','true');fd.append('use_asr','true');
+     var r=await fetch('/filter/transcript',{method:'POST',body:fd});if(r.ok){window.__vgNoReset=true;location.reload()}else alert('تعذر إضافة النصوص')}}
+   else box.style.display='none';
+  }catch(e){}
+  setTimeout(tick,3000)}
+ tick();
+ addEventListener('beforeunload',function(e){if(busy&&!window.__vgNoReset){e.preventDefault();e.returnValue=''}});
+})();
+</script>
 </body>
 </html>

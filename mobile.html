@@ -388,7 +388,7 @@ $('go').onclick=async()=>{if(busy)return;const f=$('af').files[0],m=$('am').valu
  try{let fd=new FormData();if(f){wprog(0,isV(f)?'جاري رفع الفيديو واستخراج الصوت…':'جاري رفع الصوت…');fd.append('file',f);if(isV(f))fd.append('use_video_as_background',$('vb').checked);await cup(f,isV(f)?$('vb').checked:false,isV(f)?'رفع الفيديو':'رفع الصوت')}
  const flt=fd=>{fd.append('surah_orders',auto?'':ord.join(','));fd.append('auto_surah',auto);fd.append('display_mode','smart');fd.append('merge_parts','true')};
  if(m==='w'){fd=new FormData();fd.append('model',$('mod').value);fd.append('vad',$('vad').checked);await api('/transcribe/start',{method:'POST',body:fd});wph();
-  for(;;){await sleep(1500);const s=await api('/transcribe/status');if(s.status==='failed')throw new Error(s.message);wprog(Math.min(s.progress||0,99),s.message);if(s.status==='completed')break}
+  for(;;){await sleep(1500);const s=await api('/transcribe/status').catch(()=>({status:'processing',progress:0,message:'جاري إعادة الاتصال…'}));if(s.status==='idle')throw new Error('انتهت الجلسة');if(s.status==='failed')throw new Error(s.message);wprog(Math.min(s.progress||0,99),s.message);if(s.status==='completed')break}
   fd=new FormData();flt(fd);fd.append('use_asr','true');const r=await api('/filter/transcript',{method:'POST',body:fd});await addSurahTitle(r.surah);if(r.note)toast(r.note)}
  wprog(100,'تم ✓');await load();close();toast('تمت إضافة الصوت والنصوص ✓');$('af').value='';$('vbRow').style.display='none';$('ab').style.display='none';$('msg').textContent=''}
  catch(e){$('msg').textContent='خطأ: '+e.message}busy=false;$('go').disabled=false};
@@ -631,7 +631,7 @@ if(window.VG){const upd=c=>{const b=$('gen');if(!b||busy)return;if(c.vip){b.text
 <script>
 /* مغادرة الصفحة = "إعادة تعيين الكل" تلقائيًا: نمسح جلسة المستخدم وملفاته على الخادم */
 document.addEventListener('click',function(e){if(e.target&&e.target.type==='file')window.__pick=Date.now()},true);
-addEventListener('pagehide',function(){if(window.__vgNoReset||busy||Date.now()-(window.__pick||0)<180000)return;try{fetch('/cleanup',{method:'POST',keepalive:true,credentials:'same-origin'})}catch(_){}});
+addEventListener('pagehide',function(){if(window.__vgNoReset||Date.now()-(window.__pick||0)<180000)return;try{fetch('/leave',{method:'POST',keepalive:true,credentials:'same-origin'})}catch(_){}});
 addEventListener('pageshow',function(e){if(e.persisted&&!window.__vgNoReset)location.reload()});
 </script><script>
 /* قائمة ⋮ + ملء الشاشة + إخفاء شاشة التنسيق أثناء التعديل */
@@ -651,4 +651,32 @@ const pk=$('pk');pk.onpointerdown=e=>{e.preventDefault();peek(1)};pk.onpointerup
 {const b=document.body,l=()=>$('fitb').textContent=b.classList.contains('fill')?'🔳 المعاينة: ملء العرض':'🔲 المعاينة: ملاءمة الإطار';
 try{if(localStorage.getItem('fillMode')==='0')b.classList.remove('fill')}catch(_){}l();
 $('fitb').onclick=()=>{b.classList.toggle('fill');try{localStorage.setItem('fillMode',b.classList.contains('fill')?'1':'0')}catch(_){}l();stage();tlUI()}}
-</script></body></html>
+</script><script>
+/* شريط المهام: تحذير الخروج + زر الإيقاف */
+(function(){
+ var box=document.createElement('div');box.dir='rtl';
+ box.style.cssText='position:fixed;left:8px;right:8px;top:calc(env(safe-area-inset-top,0px) + 8px);z-index:99999;display:none;gap:8px;align-items:center;background:#3a2a08;color:#fff;border:1px solid #e0a020;border-radius:10px;padding:8px 10px;font-size:13px';
+ var txt=document.createElement('span');txt.style.flex='1';
+ var btn=document.createElement('button');btn.type='button';btn.style.cssText='background:#c0392b;color:#fff;border:0;border-radius:8px;padding:8px 14px';
+ box.append(txt,btn);document.body.appendChild(box);
+ var busy=false,first=true,resumed=false,action=null,names={gen:'تصدير الفيديو',asr:'استخراج النصوص',yt:'التنزيل من يوتيوب'};
+ btn.onclick=function(){if(action)action()};
+ async function tick(){
+  try{var j=await (await fetch('/jobs',{cache:'no-store'})).json();
+   var k=['gen','asr','yt'].find(function(x){return j[x]&&j[x].status==='processing'});
+   busy=!!k;
+   if(first){first=false;resumed=!!(j.asr&&j.asr.status==='processing')}
+   if(k){box.style.display='flex';
+    btn.style.display='';txt.textContent='⚠️ جاري '+names[k]+' ('+(j[k].progress||0)+'%). لو خرجت من الصفحة ومرجعتش خلال دقيقة هيتوقف ويتمسح كل شيء.';
+    btn.textContent='⏹ إيقاف';action=function(){if(confirm('إيقاف العملية؟'))fetch('/cancel',{method:'POST'})}}
+   else if(resumed&&j.asr.status==='completed'){box.style.display='flex';txt.textContent='✅ اكتمل استخراج النصوص.';btn.textContent='إضافة النصوص';
+    action=async function(){var fd=new FormData();fd.append('surah_orders','');fd.append('auto_surah','true');fd.append('use_asr','true');
+     var r=await fetch('/filter/transcript',{method:'POST',body:fd});if(r.ok){window.__vgNoReset=true;location.reload()}else alert('تعذر إضافة النصوص')}}
+   else box.style.display='none';
+  }catch(e){}
+  setTimeout(tick,3000)}
+ tick();
+ addEventListener('beforeunload',function(e){if(busy&&!window.__vgNoReset){e.preventDefault();e.returnValue=''}});
+})();
+</script>
+</body></html>
