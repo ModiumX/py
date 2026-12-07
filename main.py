@@ -3364,6 +3364,14 @@ async def cleanup_state(*, state: AppState = Depends(get_state)):
     return {"message": "Your session has been reset."}
 
 
+# إضافة اختيارية: زر تحويل المشروع إلى exe (لو ملف exe_addon.py موجود)
+try:
+    import exe_addon
+    exe_addon.setup(app, APP_DIR)
+except ImportError:
+    pass
+
+
 if __name__ == "__main__":
     import uvicorn
 
