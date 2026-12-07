@@ -1,6 +1,6 @@
 <!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
-<meta name="theme-color" content="#0b0d12"><title>استوديو الموبايل</title>
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#0b0d12"><title>استوديو الموبايل</title>
 <style>
 :root{--bg:#0b0d12;--p:#161a23;--p2:#1f2430;--t:#f2f4f8;--m:#8d97ab;--a:#2de2a6;--d:#ff5d6c;--r:16px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -90,8 +90,36 @@ nav{display:flex;overflow-x:auto;scrollbar-width:none;background:#10131a;padding
 nav button{flex:1 0 62px;min-height:56px;font-size:11px;gap:3px;padding:6px 0}nav button i{font-size:24px}
 .sc{max-height:88dvh}.sb{overflow-x:hidden}.row{flex-wrap:wrap}.row>*{flex:1 1 100px}
 input[type=file]{width:100%}
-</style></head><body><div id="app">
-<header><b>🎬 استوديو الموبايل</b><div class="hr"><span id="vgSlot"></span><button class="btn g sm" data-s="ex">تصدير ⬆</button></div></header>
+<style>
+/* ===== v3: معاينة كبيرة + تايم لاين صغير + قائمة ⋮ ===== */
+header{display:none}
+#app{padding-top:0}
+#stageWrap{padding:calc(env(safe-area-inset-top) + 2px) 6px 4px}#stage{border-radius:10px}
+#mn{position:fixed;top:calc(env(safe-area-inset-top) + 8px);right:10px;z-index:6;width:40px;height:40px;border-radius:50%;border:0;background:#000a;color:#fff;font-size:22px;font-weight:700;backdrop-filter:blur(6px)}
+#mm{display:none;position:fixed;top:calc(env(safe-area-inset-top) + 56px);right:10px;z-index:7;flex-direction:column;gap:8px;background:var(--p);border-radius:16px;padding:10px;min-width:230px;max-width:80vw;box-shadow:0 8px 30px #000b}
+#mm.o{display:flex}#mm .btn{text-align:start;display:flex;align-items:center;gap:8px;min-height:46px}#vgSlot:empty{display:none}#vgSlot{max-width:100%}
+#tools{padding:0 10px 4px}#tools .ic{width:38px;height:38px;font-size:19px}#tools .zm .ic{width:34px;height:34px}#play{width:48px;height:48px;font-size:19px}
+#tlw{height:124px;border-radius:14px 14px 0 0}
+#rl{height:18px}#rl i{top:3px;font-size:10px}
+#trk{height:38px}.blk{top:3px;height:32px;font-size:11px;padding:5px 8px;border-radius:9px}
+#atk{height:28px;margin-top:2px}#aba,#wv{top:2px;height:26px}#aba{font-size:9px;border-radius:8px;padding:1px 5px}
+#mtk{height:32px;margin-top:2px}.mb{top:2px;height:28px;border-radius:8px;font-size:10px;padding:2px 5px}
+.hd{width:22px}.hd.l{left:-11px}.hd.r{right:-11px}.mb .mh{width:22px;right:-11px}
+#selbar:not(.on){display:none}#selbar.on{padding:6px 10px}.tb{min-height:46px;padding:5px 4px}.tb i{font-size:19px}
+nav button{min-height:50px;padding:4px 0}nav button i{font-size:22px}
+/* شاشة التنسيق: لا تحجب المعاينة، وتختفي أثناء التعديل */
+#st{background:transparent;pointer-events:none}#st .sc{pointer-events:auto;max-height:44dvh;transition:opacity .12s}
+#st.peek .sc{opacity:0}
+<style>
+/* ===== v4: الفيديو بعرض الشاشة كلها، ويمتد تحت أدوات التحكم ===== */
+body.fill #stageWrap{position:relative;overflow:visible;padding:0}
+body.fill #stage.v{position:absolute;top:0;left:50%;transform:translateX(-50%);width:min(100%,calc(100dvh*.7));height:auto;max-height:none;max-width:none;aspect-ratio:9/16;border-radius:0}
+body.fill #tools,body.fill #selbar,body.fill #tlw,body.fill nav{position:relative;z-index:2}
+body.fill #tools{background:linear-gradient(transparent,#0b0d12bb 60%)}
+body.fill #tools .ic{background:#000a}body.fill #tm{text-shadow:0 1px 4px #000}
+</style></head><body class="fill"><div id="app">
+<button id="mn" aria-label="القائمة">⋮</button>
+<div id="mm"><span id="vgSlot"></span><button class="btn g" data-s="ex">🚀 تصدير الفيديو</button><button class="btn" id="fitb">🔳 المعاينة: ملء العرض</button><button class="btn" id="fsb">⛶ ملء الشاشة</button><div style="font-size:11px;color:var(--m);padding:0 4px">«ملء الشاشة» يخفي شريط المتصفح وأزرار الهاتف.</div></div>
 <div id="stageWrap"><div id="stage" class="v"><div id="bg"></div><div id="lay"></div><div id="empty">اضغط «🎙️ صوت» لإضافة صوت أو فيديو<br>وتبدأ المونتاج</div></div></div>
 <div id="tools"><span id="tm">0:00 / 0:00</span><div class="mid"><button class="ic" id="undo" disabled>↶</button><button id="play">▶</button><button class="ic" id="redo" disabled>↷</button></div><div class="zm"><button class="ic" id="zo">－</button><button class="ic" id="zi">＋</button></div></div>
 <div id="tlw"><div id="tw"><div id="ti"><div id="rl"></div><div id="trk"></div><div id="atk"><div id="aba"></div><canvas id="wv"></canvas></div><div id="mtk"></div></div></div><div id="ph"></div></div>
@@ -123,7 +151,7 @@ input[type=file]{width:100%}
 <label class="l">أو ابحث في Pexels</label><input type="text" id="pq" placeholder="مثال: nature"><div class="row" style="margin-top:8px"><button class="btn" id="pv">🎞️ فيديوهات</button><button class="btn" id="pp">📷 صور</button></div><div id="mi" class="hint" style="margin-top:10px;color:var(--m);font-size:13px"></div>
 <div class="hint" style="margin-top:8px;color:var(--m);font-size:12px">💡 شريط الخلفيات تحت شريط النصوص: اسحب المقبض الأصفر لتحديد مدة كل خلفية.</div><button class="btn" id="mAuto" style="width:100%;margin-top:10px">↺ توقيت الخلفيات تلقائي</button></div></div></div>
 
-<div class="sh" id="st"><div class="sc"><h3>🎨 التنسيق <button class="btn sm" data-x>✕</button></h3><div class="sb">
+<div class="sh" id="st"><div class="sc"><h3>🎨 التنسيق <div style="display:flex;gap:8px"><button class="btn sm" id="pk" type="button">👁 معاينة</button><button class="btn sm" data-x>✕</button></div></h3><div class="sb">
 <label class="l">النص المراد تنسيقه</label><select id="tsel"></select>
 <label class="l">حجم الخط <b id="fsv"></b></label><input type="range" id="fs" min="10" max="200">
 <label class="l">سمك الحواف</label><input type="range" id="os" min="0" max="20">
@@ -229,7 +257,7 @@ function atkUI(){const p=$('tw').clientWidth/2,D=DUR(),a=$('aba');if(!S.au.avail
  a.style.display='';a.style.left=p+'px';a.style.width=Math.max(20,(S.au.duration||D)*PPS)+'px';a.textContent='🔊 '+(S.au.name||'');wfL=-1e9;wfDraw()}
 function wfDraw(force){const cv=$('wv'),tw=$('tw'),W=tw.clientWidth;if(!S.wf||!S.au.available||!W){cv.style.display='none';return}
  const sl=tw.scrollLeft;if(!force&&Math.abs(sl-(wfL+W))<W*.6&&cv.style.display!=='none'&&cv.dataset.p==PPS)return;
- const L=Math.max(0,sl-W),CW=W*3,H=44,dpr=Math.min(3,window.devicePixelRatio||1),p=W/2,D=S.au.duration||DUR();wfL=L;cv.dataset.p=PPS;
+ const L=Math.max(0,sl-W),CW=W*3,H=26,dpr=Math.min(3,window.devicePixelRatio||1),p=W/2,D=S.au.duration||DUR();wfL=L;cv.dataset.p=PPS;
  cv.width=CW*dpr;cv.height=H*dpr;cv.style.width=CW+'px';cv.style.height=H+'px';cv.style.left=L+'px';cv.style.display='';
  const x=cv.getContext('2d');x.scale(dpr,dpr);x.fillStyle='#5b9dff';const pk=S.wf,mid=H/2;
  for(let i=0;i<CW;i++){const t=(L+i-p)/PPS;if(t<0||t>D)continue;const a=Math.floor(t*WF),b=Math.max(a+1,Math.floor((t+1/PPS)*WF));let v=0;for(let j=a;j<b&&j<pk.length;j++)if(pk[j]>v)v=pk[j];const h=Math.max(1,v*(H-6));x.fillRect(i,mid-h/2,1,h)}}
@@ -605,4 +633,22 @@ if(window.VG){const upd=c=>{const b=$('gen');if(!b||busy)return;if(c.vip){b.text
 document.addEventListener('click',function(e){if(e.target&&e.target.type==='file')window.__pick=Date.now()},true);
 addEventListener('pagehide',function(){if(window.__vgNoReset||busy||Date.now()-(window.__pick||0)<180000)return;try{fetch('/cleanup',{method:'POST',keepalive:true,credentials:'same-origin'})}catch(_){}});
 addEventListener('pageshow',function(e){if(e.persisted&&!window.__vgNoReset)location.reload()});
+</script><script>
+/* قائمة ⋮ + ملء الشاشة + إخفاء شاشة التنسيق أثناء التعديل */
+const mm=$('mm');$('mn').onclick=e=>{e.stopPropagation();mm.classList.toggle('o')};
+mm.querySelectorAll('.btn').forEach(b=>b.addEventListener('click',()=>mm.classList.remove('o')));
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('#mm,#mn'))mm.classList.remove('o')});
+const fsOn=()=>document.fullscreenElement||document.webkitFullscreenElement,fsLbl=()=>$('fsb').textContent=fsOn()?'⤡ إلغاء ملء الشاشة':'⛶ ملء الشاشة';
+['fullscreenchange','webkitfullscreenchange'].forEach(ev=>document.addEventListener(ev,fsLbl));
+$('fsb').onclick=async()=>{try{if(fsOn()){await(document.exitFullscreen||document.webkitExitFullscreen).call(document)}else{const e=document.documentElement,f=e.requestFullscreen||e.webkitRequestFullscreen;if(!f)throw 0;await f.call(e,{navigationUI:'hide'})}}catch(_){toast('المتصفح لا يدعم ملء الشاشة. على iPhone: مشاركة ← إضافة إلى الشاشة الرئيسية',1)}};
+{const st=$('st');let t=0;const peek=on=>{clearTimeout(t);if(on)st.classList.add('peek');else t=setTimeout(()=>st.classList.remove('peek'),700)};
+st.addEventListener('input',()=>{peek(1);peek(0)});
+st.addEventListener('pointerdown',e=>{if(e.target.matches('input[type=range]'))peek(1)});
+['pointerup','pointercancel','touchend'].forEach(ev=>st.addEventListener(ev,()=>{if(st.classList.contains('peek'))peek(0)}));
+const pk=$('pk');pk.onpointerdown=e=>{e.preventDefault();peek(1)};pk.onpointerup=pk.onpointerleave=pk.onpointercancel=()=>peek(0)}
+</script><script>
+/* تبديل: ملء العرض (الافتراضي) / ملاءمة كاملة للإطار */
+{const b=document.body,l=()=>$('fitb').textContent=b.classList.contains('fill')?'🔳 المعاينة: ملء العرض':'🔲 المعاينة: ملاءمة الإطار';
+try{if(localStorage.getItem('fillMode')==='0')b.classList.remove('fill')}catch(_){}l();
+$('fitb').onclick=()=>{b.classList.toggle('fill');try{localStorage.setItem('fillMode',b.classList.contains('fill')?'1':'0')}catch(_){}l();stage();tlUI()}}
 </script></body></html>
