@@ -43,6 +43,7 @@ os.environ.update({
     "FFMPEG_PRESET": "medium" if cores >= 8 else "veryfast",
     "MAX_CONCURRENT_JOBS": "1", "MAX_UPLOAD_MB": "2000", "VIP_MAX_UPLOAD_MB": "4000",
     "VIP_USERS": "owner:owner",
+    "QCF2_FONTS_DIR": os.path.join(base, "_internal", "qcf2"),
 })
 os.environ["PATH"] = os.path.join(base, "bin") + os.pathsep + os.environ.get("PATH", "")
 print(f"CPU: {cores} | RAM: {ram:.1f} GB")
@@ -69,7 +70,7 @@ tar -xf tools\uv.zip -C tools || goto fail
 tar -xf tools\deno.zip -C tools || goto fail
 tar -xf tools\ffmpeg.zip -C tools || goto fail
 echo [2/5] Preparing Python...
-tools\uv.exe venv --python 3.11 tools\venv || goto fail
+tools\uv.exe venv --python 3.12 tools\venv || goto fail
 echo [3/5] Installing libraries...
 tools\uv.exe pip install --python tools\venv\Scripts\python.exe pyinstaller fastapi uvicorn python-multipart requests pillow numpy arabic-reshaper python-bidi faster-whisper "yt-dlp[default]" fonttools || goto fail
 if exist app\requirements.txt tools\uv.exe pip install --python tools\venv\Scripts\python.exe -r app\requirements.txt || goto fail
