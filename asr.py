@@ -7,6 +7,7 @@
 import gc
 import os
 import subprocess
+from bisect import bisect_left
 from typing import Callable, Dict, List, Optional
 
 # موديلات محلية (محوّلة أثناء البناء) تُعرض فقط إن وُجدت فعلًا
@@ -187,10 +188,13 @@ def words_to_json_segments(words: List[Dict], segments: List[Dict], words_per_se
                 "word_starts": [round(float(w["start"]), 3) for w in chunk],
             })
     else:
+        starts = [w["start"] for w in words]   # مرتبة زمنيًا
         for seg in segments:
             item = {"start": seg["start"], "end": seg["end"], "text": seg["text"],
                     "surah": "غير محدد", "ayah": None}
-            inside = [w for w in words if seg["start"] - 0.02 <= w["start"] < seg["end"] - 0.001]
+            # بحث ثنائي بدل المرور على كل الكلمات لكل مقطع (مهم للملفات الطويلة)
+            lo = bisect_left(starts, seg["start"] - 0.02)
+            inside = words[lo:bisect_left(starts, seg["end"] - 0.001, lo)]
             if len(inside) == len(seg["text"].split()):
                 item["word_starts"] = [round(float(w["start"]), 3) for w in inside]
             out.append(item)
