@@ -285,9 +285,12 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
 .ai-msg.user{background:#2c46b033;border-color:#4f8cff55;color:#cfe0ff}
 .ai-msg.err{background:#e5534b1a;border-color:#e5534b66;color:#ffb4ae}
 .ai-msg.warn{background:#f0b42918;border-color:#f0b42955;color:#f0d28a}
+#aiqO{counter-reset:res;max-height:45dvh;overflow-y:auto;margin-bottom:6px}
+#aiqO .ai-card::before{counter-increment:res;content:"رقم " counter(res);font-weight:700;color:var(--accent)}
+#aiqO button,#aiqO .ai-times,#aiqStopBtn{display:none!important}
 .bt-box{border:1px solid #4f8cff55;border-radius:12px;background:linear-gradient(180deg,#4f8cff12,transparent);padding:10px;margin-bottom:12px}
 .bt-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.bt-log{max-height:220px;min-height:48px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
+.bt-log{max-height:45dvh;min-height:180px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
 .bt-msg{padding:8px 11px;border-radius:10px;font-size:13px;line-height:1.7;background:var(--panel2);border:1px solid var(--line);white-space:pre-wrap}
 .bt-msg.user{background:#2c46b033;border-color:#4f8cff55;color:#cfe0ff;align-self:flex-start}
 .bt-msg.err{background:#e5534b1a;border-color:#e5534b66;color:#ffb4ae}
@@ -2606,7 +2609,7 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
       <div class="bt-box">
         <div class="bt-head"><strong>🤖 botta</strong><span class="chip ok" id="btMode">⚡ سريع</span></div>
         <div class="bt-log" id="btLog"></div>
-        <div class="ai-sug" id="btSug">
+        <div class="ai-sug" id="btSug" hidden>
           <button type="button" data-t="قصّر المقاطع 4 كلمات">قصّر المقاطع</button>
           <button type="button" data-t="حسّن التكرار">حسّن التكرار</button>
           <button type="button" data-t="كبّر الخط">كبّر الخط</button>
@@ -2618,6 +2621,7 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
           <button class="btn primary" id="btSend" type="button">إرسال</button>
         </div>
       </div>
+      <div hidden>
       <textarea id="aiqQ" rows="2" placeholder="اكتب ما تبحث عنه، مثلًا: طلع آيات العذاب وقولي من كام لكام"></textarea>
       <div class="ai-sug" id="aiqSug">
         <button type="button" data-q="آيات العذاب">آيات العذاب</button>
@@ -2641,6 +2645,7 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
         <button class="btn small good" id="aiqCleanRep" type="button">✨ تحسين التكرار</button>
         <button class="btn small" id="aiqSyncRep" type="button">🔄 مزامنة التكرار</button>
         <button class="btn small" id="aiqVerifyFix" type="button">🔎 فحص النقص والآيات</button>
+      </div>
       </div>
       <div class="ai-player" id="aiqPlayerBox">
         <div class="row" style="justify-content:space-between">
@@ -2886,6 +2891,34 @@ function suggest(raw){
   if(!hints.length) SUGG.slice(0,4).forEach(x=>hints.push(x[0]));
   return [...new Set(hints)].slice(0,4);
 }
+/* التحكم في النتائج والملاحظات بالكلام */
+const ORD={اول:1,اولي:1,تاني:2,تانيه:2,تالت:3,تالته:3,رابع:4,رابعه:4,خامس:5,خامسه:5};
+function cardCmd(raw){
+  const n=norm(raw); let m;
+  const C=(args)=>A('حاضر.',{name:'card',args});
+  if((m=n.match(/عدد النت\S+\D*(\d+)/))) return C({set:'aiqN',value:+m[1]});
+  if((m=n.match(/(?:اقصي|اطول) مده\D*(\d+)/))) return C({set:'aiqM',value:+m[1]});
+  if(/(وقف|اقفل).{0,10}(المعاينه|النتيجه|السماع)/.test(n)) return C({stop:1});
+  if(/(نزل|حمل).{0,10}(كل|النتايج|النتائج)/.test(n)) return C({top:'📦'});
+  if(/(طبق|نفذ).{0,10}(كل|الاصلاحات|التصحيحات)/.test(n)) return C({top:'✨'});
+  if(!/(نتيجه|ملاحظه|تصحيح|رقم)/.test(n)) return null;
+  const word=n.split(' ').map(w=>w.replace(/^ال/,'')).find(w=>ORD[w]);
+  const no=(m=n.match(/(?:نتيجه|ملاحظه|تصحيح|رقم)\s*(\d+)/))?+m[1]:word?ORD[word]:null;
+  if(!no) return null;
+  const range=n.match(/من\s*(\d+(?:\.\d+)?)\s*(?:الي|ل|لحد)\s*(\d+(?:\.\d+)?)/);
+  const btn=/(قص|اعتمد)/.test(n)?'✂':/(استبعد|احذف|امسح|شيل|تجاهل)/.test(n)?'✕|تجاهل':/(طبق|صحح|صلح|ضيف|اضف)/.test(n)?'➕':/(وسع|حواليها)/.test(n)?'↺':/(شغل|سمع)/.test(n)?'▶':null;
+  return (btn||range)?C({no,btn,range:range&&[+range[1],+range[2]]}):null;
+}
+function runCard(a){
+  if(a.set){$(a.set).value=a.value; return 'ظبطتها على '+a.value;}
+  if(a.stop){$('aiqStopBtn').click(); return 'وقفت المعاينة';}
+  const find=(root,p)=>[...root.querySelectorAll('button')].find(b=>new RegExp('^('+p+')').test(b.textContent));
+  if(a.top){const b=find($('aiqO'),a.top); if(!b||b.disabled) throw new Error('مفيش حاجة جاهزة لده'); b.click(); return 'تمام';}
+  const c=$('aiqO').querySelectorAll('.ai-card')[a.no-1]; if(!c) throw new Error('مفيش رقم '+a.no);
+  if(a.range) c.querySelectorAll('.ai-times input').forEach((x,i)=>{x.value=a.range[i]; x.dispatchEvent(new Event('change'));});
+  if(!a.btn) return 'عدلت التوقيت';
+  const b=find(c,a.btn); if(!b||b.disabled) throw new Error('الأمر ده مش متاح للرقم ده'); b.click(); return 'تمام';
+}
 /* تصحيح الغلط الإملائي في كلمات الأوامر */
 const VOCAB='صحح صلح افحص راجع الايات النقص التكرار حسن زامن قصر المقاطع المقطع مقطع كلمات احذف امسح ادمج قسم اختار كبر صغر الخط النص لون اصفر احمر ابيض اسود اخضر ازرق جوده الفيديو فيديو ولد شغل وقف تراجع مساعده'.split(' ');
 const same=w=>w.replace(/[ذظ]/g,'ز').replace(/ض/g,'د').replace(/ث/g,'ت').replace(/(.)\1+/g,'$1');
@@ -2971,6 +3004,8 @@ function rules(raw){
 const DANGER={delete_segment:'حذف مقطع',generate_video:'توليد الفيديو (قد يستهلك رصيدك)',restore_original:'العودة للتسجيل الأصلي (ستفقد التعديلات)'};
 const clickAi=(id,msg)=>{const b=$(id); if(!b) throw new Error('الزر غير متاح'); b.click(); return msg;};
 const LOCAL={
+  press,
+  card:runCard,
   audit:()=>clickAi('aiqA','بدأت المراجعة، النتائج تظهر تحت 👇'),
   verify_fix:()=>clickAi('aiqVerifyFix','بدأت الفحص، النتائج تظهر تحت 👇'),
   restore_original:()=>clickAi('aiqR','برجّع الأصل…'),
@@ -2986,11 +3021,32 @@ async function runActions(actions){
     }catch(e){add('bot err','✗ '+(e&&e.message?e.message:'تعذر التنفيذ'));}
   }
 }
+/* أي زر في الاستوديو بالاسم: «افتح ...» أو «اضغط ...» */
+const clean2=s=>norm(s).replace(/[^\u0621-\u064a0-9a-z ]/g,' ').split(/\s+/).filter(Boolean).map(w=>w.replace(/^ال/,''));
+function buttonCmd(raw){
+  const m=norm(raw).match(/^(?:افتح|اضغط|دوس)(?:\s+(?:على|علي))?(?:\s+زر)?\s+(.+)/); if(!m) return null;
+  const want=clean2(m[1]); if(!want.length) return null;
+  const hits=[...document.querySelectorAll('button')].filter(b=>!b.closest('.bt-box'))
+    .map(b=>({b,w:clean2(b.textContent+' '+(b.getAttribute('aria-label')||'')+' '+(b.title||''))}))
+    .filter(x=>want.every(w=>x.w.some(v=>v.includes(w))))
+    .sort((a,b)=>a.w.length-b.w.length);
+  if(!hits.length) return null;
+  return A('حاضر.',{name:'press',args:{el:hits[0].b}});
+}
+function press(a){
+  const b=a.el, label=b.textContent.trim()||b.title;
+  if(b.disabled) throw new Error('«'+label+'» مش متاح دلوقتي');
+  if(/(حذف|مسح|توليد|ولد|استعاده|الاصل|تصفير)/.test(norm(label))&&!confirm('أنفذ «'+label+'»؟')) return 'ماشي، سبتها';
+  b.click(); return 'ضغطت «'+label+'»';
+}
+const SEARCH=/(^|\s)((ال)?ايات|ايه عن|(طلع|هات|دور)(لي|ليا)?|(و)?ابحث|(ال)?بحث)(\s|$)/;
+/* النتايج والمعاينة تظهر جوه المحادثة نفسها */
+inp.parentElement.before($('aiqPlayerBox'),$('aiqO'));
 async function handle(text){
   add('user',text); hist.push({role:'user',content:text});
   let mem={}; try{mem=JSON.parse(localStorage.getItem('bottaMem'))||{};}catch(_){}
-  let plan=mem.riddle?null:(rules(text)||rules(fixTypos(text)));
-  if(!plan&&!mem.riddle&&/(^|\s)(ايات|ايه عن|طلع|هات|دور|ابحث)(\s|$)/.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
+  let plan=mem.riddle?null:(cardCmd(text)||rules(text)||buttonCmd(text)||rules(fixTypos(text)));
+  if(!plan&&!mem.riddle&&SEARCH.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
   if(!plan){
     try{
       const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,memory:mem})});
@@ -3013,7 +3069,7 @@ sendB.addEventListener('click',send);
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault(); send();}});
 $('btSug').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{inp.value=b.dataset.t; send();}));
 add('bot','أهلًا، أنا botta 👋 قولّي عايز تعمل إيه في الاستديو. اكتب «مساعدة» لو عايز تشوف الأوامر.');
-modeChip.textContent='🧒 botta'; modeChip.className='chip ok';
+modeChip.textContent='🧒 botta v2'; modeChip.className='chip ok';
 })();
 </script>
 </body>
