@@ -7,13 +7,20 @@ LLM_URL = os.getenv("BOTTA_LLM_URL", "").rstrip("/")   # عنوان llama.cpp، 
 PROMPT = "انت botta، طفل مصري عنده 10 سنين. رد بالعامية المصرية في جملة او اتنين. لو مش عارف قول مش عارف."
 
 
+# أمثلة تساعد النموذج الصغير يقلد الأسلوب
+EXAMPLES = [("عامل ايه النهارده", "الحمد لله تمام! وانت عامل ايه؟"),
+            ("بتحب الأكل ايه", "أنا برنامج مش باكل، بس شكل الكشري حلو! وانت بتحب ايه؟"),
+            ("ايه عاصمة اليابان", "طوكيو!")]
+
+
 def ask_llm(text, name, history):
     """رد من النموذج المحلي، أو None لو مش متاح."""
     if not LLM_URL:
         return None
     system = PROMPT + (f" اسم صاحبك {name}." if name else "")
-    msgs = [{"role": "system", "content": system}, *history, {"role": "user", "content": text[:300]}]
-    body = json.dumps({"messages": msgs, "max_tokens": 80, "temperature": 0.4,
+    shots = [{"role": r, "content": c} for q, a in EXAMPLES for r, c in (("user", q), ("assistant", a))]
+    msgs = [{"role": "system", "content": system}, *shots, *history, {"role": "user", "content": text[:300]}]
+    body = json.dumps({"messages": msgs, "max_tokens": 80, "temperature": 0.2,
                        "repeat_penalty": 1.15}).encode()
     try:
         req = urllib.request.Request(LLM_URL + "/chat/completions", body, {"Content-Type": "application/json"})
@@ -50,6 +57,12 @@ def clean(text):
     text = re.sub(r"[^\w\s]", " ", text)
     text = text.translate(str.maketrans("أإآىة", "ااايه"))
     return " ".join(text.split())
+
+
+def loose(text):
+    """شكل متسامح مع الغلط الإملائي، للمقارنة فقط."""
+    text = clean(text).translate(str.maketrans("ذظضثق", "ززدتا"))
+    return re.sub(r"(.)\1+", r"\1", text)
 
 
 class Botta:
@@ -104,9 +117,10 @@ class Botta:
         # «انت» و«انا» حرف واحد فرق بس المعنى عكس بعض
         other = {"انت": "انا", "انا": "انت"}
         choices = [k for k in known if not any(w in other and other[w] in k.split() for w in t.split())]
-        best = process.extractOne(t, choices, scorer=fuzz.ratio, score_cutoff=75)
+        loose_keys = {k: loose(k) for k in choices}
+        best = process.extractOne(loose(t), loose_keys, scorer=fuzz.ratio, score_cutoff=75)
         if best:
-            return random.choice(known[best[0]])
+            return random.choice(known[best[2]])
         answer = ask_llm(text, self.data["name"], self.data["history"])
         if answer:
             self.data["history"] = (self.data["history"] + [

@@ -2886,6 +2886,17 @@ function suggest(raw){
   if(!hints.length) SUGG.slice(0,4).forEach(x=>hints.push(x[0]));
   return [...new Set(hints)].slice(0,4);
 }
+/* تصحيح الغلط الإملائي في كلمات الأوامر */
+const VOCAB='صحح صلح افحص راجع الايات النقص التكرار حسن زامن قصر المقاطع المقطع مقطع كلمات احذف امسح ادمج قسم اختار كبر صغر الخط النص لون اصفر احمر ابيض اسود اخضر ازرق جوده الفيديو فيديو ولد شغل وقف تراجع مساعده'.split(' ');
+const same=w=>w.replace(/[ذظ]/g,'ز').replace(/ض/g,'د').replace(/ث/g,'ت').replace(/(.)\1+/g,'$1');
+const oneOff=(a,b)=>{ /* حرف ناقص أو زايد أو حرفين متبدلين */
+  if(a.length===b.length){for(let i=0;i<a.length-1;i++) if(a.slice(0,i)+a[i+1]+a[i]+a.slice(i+2)===b) return true; return false;}
+  const [s,l]=a.length<b.length?[a,b]:[b,a];
+  if(l.length-s.length!==1) return false;
+  for(let i=0;i<l.length;i++) if(l.slice(0,i)+l.slice(i+1)===s) return true;
+  return false;
+};
+const fixTypos=raw=>norm(raw).split(/\s+/).map(w=>VOCAB.includes(w)||w.length<3?w:(VOCAB.find(v=>same(v)===same(w))||(w.length>3&&VOCAB.find(v=>oneOff(v,w)))||w)).join(' ');
 function rules(raw){
   let n=norm(raw).split(/\s+/).filter(w=>!FILL.has(w)).join(' ');
   if(/^(كمان|تاني|كرر|زود شويه|برضو|مره تانيه)$/.test(n)&&lastPlan) return lastPlan;
@@ -2978,7 +2989,7 @@ async function runActions(actions){
 async function handle(text){
   add('user',text); hist.push({role:'user',content:text});
   let mem={}; try{mem=JSON.parse(localStorage.getItem('bottaMem'))||{};}catch(_){}
-  let plan=mem.riddle?null:rules(text);
+  let plan=mem.riddle?null:(rules(text)||rules(fixTypos(text)));
   if(!plan&&!mem.riddle&&/(^|\s)(ايات|ايه عن|طلع|هات|دور|ابحث)(\s|$)/.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
   if(!plan){
     try{
