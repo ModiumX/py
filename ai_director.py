@@ -418,6 +418,140 @@ def audit(segs, ref, duration):
     return issues
 
 
+
+def clean_segment_repeats(segs, ref):
+    """دمج تكرارات القارئ المتتالية مع الحفاظ على التوقيت الدقيق للكلمات (word_starts)."""
+    if not segs:
+        return []
+
+    def norm_list(words):
+        return [tf.normalize_arabic(w) for w in words]
+
+    def valid_ws(s, n_words):
+        ws = s.get("word_starts")
+        if isinstance(ws, list) and len(ws) == n_words:
+            try:
+                return [float(x) for x in ws]
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    # 1) تنظيف التكرار المتلاصق داخل نفس المقطع إذا خالف نص الآية المرجعي
+    pre = []
+    for s in segs:
+        s = dict(s)
+        try:
+            st_t = float(s.get("start", 0))
+            en_t = float(s.get("end") if s.get("end") is not None else st_t + 1.0)
+        except (TypeError, ValueError):
+            continue
+        if en_t <= st_t:
+            continue
+        s["start"], s["end"] = round(st_t, 3), round(en_t, 3)
+        words = str(s.get("text", "")).split()
+        ws = valid_ws(s, len(words))
+        su = ref.surah_by_name(s.get("surah"))
+        if su and s.get("ayah") is not None and len(words) > 1:
+            try:
+                a_num = int(s["ayah"])
+                nw = norm_list(words)
+                if not ref.find_in_ayah(su["order"], a_num, nw):
+                    # إزالة التكرار المتتالي لكلمة أو كلمتين إذا كان ذلك يطابق الآية
+                    dedup_w, dedup_ws = [], []
+                    i = 0
+                    while i < len(words):
+                        if dedup_w and tf.normalize_arabic(words[i]) == tf.normalize_arabic(dedup_w[-1]):
+                            i += 1
+                            continue
+                        dedup_w.append(words[i])
+                        if ws:
+                            dedup_ws.append(ws[i])
+                        i += 1
+                    if len(dedup_w) < len(words) and ref.find_in_ayah(su["order"], a_num, norm_list(dedup_w)):
+                        s["text"] = " ".join(dedup_w)
+                        if ws:
+                            s["word_starts"] = [round(x, 3) for x in dedup_ws]
+            except (TypeError, ValueError):
+                pass
+        pre.append(s)
+
+    # 2) دمج المقاطع المتتالية المكررة (نفس النص / بداية ناقصة / نهاية مكررة / تداخل جزئي)
+    out = []
+    for cur in pre:
+        if not out:
+            out.append(cur)
+            continue
+        prev = out[-1]
+        gap = cur["start"] - prev["end"]
+        if gap > 3.5:
+            out.append(cur)
+            continue
+
+        pw_raw = str(prev.get("text", "")).split()
+        cw_raw = str(cur.get("text", "")).split()
+        pw = norm_list(pw_raw)
+        cw = norm_list(cw_raw)
+        pws = valid_ws(prev, len(pw_raw))
+        cws = valid_ws(cur, len(cw_raw))
+
+        is_same = bool(pw) and pw == cw
+        is_prefix = bool(pw) and len(cw) >= len(pw) and cw[:len(pw)] == pw
+        is_suffix = bool(cw) and len(pw) >= len(cw) and pw[len(pw) - len(cw):] == cw
+
+        overlap_k = 0
+        if not (is_same or is_prefix or is_suffix) and pw and cw:
+            max_k = min(len(pw), len(cw))
+            for k in range(max_k, 0, -1):
+                if pw[-k:] == cw[:k]:
+                    overlap_k = k
+                    break
+
+        if is_same:
+            prev["end"] = round(max(prev["end"], cur["end"]), 3)
+            if cws:
+                cws_fixed = list(cws)
+                cws_fixed[0] = prev["start"]
+                prev["word_starts"] = [round(x, 3) for x in cws_fixed]
+            elif pws:
+                prev["word_starts"] = [round(x, 3) for x in pws]
+        elif is_prefix:
+            prev["end"] = round(max(prev["end"], cur["end"]), 3)
+            prev["text"] = cur["text"]
+            if cws:
+                cws_fixed = list(cws)
+                cws_fixed[0] = prev["start"]
+                prev["word_starts"] = [round(x, 3) for x in cws_fixed]
+            else:
+                prev.pop("word_starts", None)
+        elif is_suffix:
+            prev["end"] = round(max(prev["end"], cur["end"]), 3)
+            if pws:
+                prev["word_starts"] = [round(x, 3) for x in pws]
+            else:
+                prev.pop("word_starts", None)
+        elif overlap_k > 0:
+            prev["end"] = round(max(prev["end"], cur["end"]), 3)
+            merged_words = pw_raw + cw_raw[overlap_k:]
+            prev["text"] = " ".join(merged_words)
+            if pws and cws:
+                prev["word_starts"] = [round(x, 3) for x in (pws + cws[overlap_k:])]
+            else:
+                prev.pop("word_starts", None)
+        else:
+            out.append(cur)
+
+    # 3) ضمان عدم وجود تداخل زمني بين المقاطع المتتالية
+    for i in range(len(out) - 1):
+        if out[i]["end"] > out[i + 1]["start"]:
+            mid = round((out[i]["end"] + out[i + 1]["start"]) / 2, 3)
+            if mid > out[i]["start"] + 0.05 and out[i + 1]["end"] > mid + 0.05:
+                out[i]["end"] = mid
+                out[i + 1]["start"] = mid
+                if "word_starts" in out[i + 1] and out[i + 1]["word_starts"]:
+                    out[i + 1]["word_starts"][0] = mid
+    return out
+
+
 def build_router(get_state, get_surahs, get_duration):
     router = APIRouter(prefix="/ai", tags=["8. AI Quran Director"])
     cache = {}
@@ -551,6 +685,13 @@ def build_router(get_state, get_surahs, get_duration):
             setattr(state, k, v)
         state.ai_orig, state.text_overlays = None, None
         return {"ok": True}
+
+
+    @router.post("/clean-repeats")
+    async def clean_repeats_ep(state=Depends(get_state)):
+        segs = load(state.json_file_path)
+        cleaned = clean_segment_repeats(segs, engine())
+        return {"before": len(segs), "after": len(cleaned), "merged": len(segs) - len(cleaned), "segments": cleaned}
 
     @router.post("/audit-transcript")
     async def check(state=Depends(get_state)):
