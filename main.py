@@ -33,7 +33,11 @@ if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 import transcript_filter
 import asr
-import ambiance
+try:
+    import ambiance
+except Exception as _e:   # الملف ناقص: يعمل التصدير بدون التأثيرات الجوّية
+    ambiance = None
+    print(f"[التأثير الجوّي] تعذّر استيراد ambiance.py: {_e}")
 
 try:
     import yt_dlp
@@ -1927,13 +1931,15 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
 
     # ---- تأثير جوّي: نرسم حلقة 8 ثوانٍ مرة واحدة ثم تُكرَّر في كل الدفعات ----
     amb_kind = fx.get("ambiance_fx", "none")
-    if amb_kind in ambiance.KINDS and amb_kind != "none":
+    print(f"[التأثير الجوّي] النوع المستلم = {amb_kind} | الوحدة محمّلة = {ambiance is not None}")
+    if ambiance is not None and amb_kind in ambiance.KINDS and amb_kind != "none":
         state.generation_status.update({"message": "جاري تحضير التأثير الجوّي..."})
         try:
             amb_path = os.path.join(run_temp_dir, "ambiance_loop.mkv")
             amb_n = await asyncio.to_thread(ambiance.render_loop, amb_kind, width, height, fps, amb_path,
                                             int(fx.get("ambiance_intensity", 60) or 60))
             ctx["amb"] = {"path": amb_path.replace("\\", "/"), "n": amb_n}
+            print(f"[التأثير الجوّي] تم تحضير الحلقة ({amb_n} إطار) وسيُدمج في الفيديو")
         except Exception as e:
             print(f"[التأثير الجوّي] تعذّر التحضير، سيُتجاهل: {e}")
 

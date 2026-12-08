@@ -26,7 +26,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 HOST=0.0.0.0 DATA_DIR=/data \
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 WORKDIR /app
 
-RUN pip install --no-cache-dir "faster-whisper>=1.1.0" fastapi uvicorn python-multipart Pillow arabic-reshaper python-bidi requests "yt-dlp[default]"
+RUN pip install --no-cache-dir "faster-whisper>=1.1.0" fastapi uvicorn python-multipart numpy Pillow arabic-reshaper python-bidi requests "yt-dlp[default]"
 
 # موديلات عامة تُنزَّل وقت البناء
 ARG WHISPER_MODELS="small base"
@@ -39,7 +39,7 @@ print('models ready')"
 COPY --from=quran /out/ /opt/models/
 
 # بيانات كلمات المصحف QPC v2 (qcf2.py بيقرأ qpc-v2.json مباشرة)
-COPY main.py exe_addon.py asr.py transcript_filter.py qcf2.py fetch_qcf2.py index.html studio.html mobile.html vg.js tiktok_vip.js guide.js ARQURAN.TXT qpc-v2.json ./
+COPY main.py exe_addon.py asr.py ambiance.py transcript_filter.py qcf2.py fetch_qcf2.py index.html studio.html mobile.html vg.js tiktok_vip.js guide.js ARQURAN.TXT qpc-v2.json ./
 
 # خطوط QCF2 (مجمع الملك فهد): خط لكل صفحة من المصحف، تُنزَّل وقت البناء إلى /app/qcf2 (لا يفشل البناء لو تعذر التنزيل)
 ENV QCF2_FONTS_DIR=/app/qcf2
