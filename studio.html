@@ -1471,6 +1471,25 @@ window.__applyAiSegments = (segs, msg) => {
   selectSeg(0, false);
   if (msg) toast(msg);
 };
+window.__applyOneFix = (idx, fixSeg, insertSeg) => {
+  if (fixSeg && typeof idx === 'number' && S.segments[idx]) {
+    mutate(() => {
+      S.segments[idx] = { ...S.segments[idx], ...fixSeg, _id: S.segments[idx]._id || uid++ };
+    });
+    selectSeg(idx, false);
+    toast('تمت إضافة النقص وتصحيح المقطع ✓');
+    return true;
+  }
+  if (insertSeg) {
+    mutate(() => {
+      S.segments.push({ ...insertSeg, _id: uid++ });
+      S.segments.sort((a, b) => a.start - b.start);
+    });
+    toast('تمت إضافة الآية الناقصة ✓');
+    return true;
+  }
+  return false;
+};
 $('verifyFixBtn').addEventListener('click', () => { const b = document.getElementById('aiqVerifyFix'); if (b) { document.getElementById('aiSheet').classList.add('open'); b.click(); } });
 
 /* ====================== تنسيق النصوص (الرئيسي + الثابتة) ====================== */
@@ -2619,6 +2638,14 @@ g('A').onclick=()=>run(g('A'), '⏳ جاري المراجعة…', '🩺 مرا�
     if(x.text) el('p','ai-ayah',x.text,c);
     el('div','hint',x.message,c);
     const btns=el('div','row',null,c);
+    if(x.fix_seg){
+      const fb=el('button','btn small good','➕ إضافة النقص / تصحيح',btns); fb.type='button';
+      fb.onclick=()=>{ if(window.__applyOneFix && window.__applyOneFix(x.seg_idx, x.fix_seg, null)){ fb.disabled=true; fb.textContent='تمت الإضافة ✓'; } };
+    }
+    if(x.insert_seg){
+      const ib=el('button','btn small good','➕ إضافة الآية الناقصة',btns); ib.type='button';
+      ib.onclick=()=>{ if(window.__applyOneFix && window.__applyOneFix(null, null, x.insert_seg)){ ib.disabled=true; ib.textContent='تمت الإضافة ✓'; } };
+    }
     const pb=el('button','btn small','▶ سماع الموضع',btns); pb.type='button'; pb.onclick=()=>play('/preview/audio',Math.max(0,x.start-2),x.start+4,'موضع الملاحظة');
     const ig=el('button','btn small','تجاهل',btns); ig.type='button'; ig.onclick=()=>c.remove();
   }

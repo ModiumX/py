@@ -1054,11 +1054,30 @@ def verify_and_fix_segments(segs, ref, duration=0.0):
     issues = []
     fixed = []
 
+    def _seg_ayah(seg_item):
+        try:
+            return int(seg_item.get("ayah"))
+        except (TypeError, ValueError):
+            return None
+
+    def _build_repaired(base_seg, s_obj, a_num, j0, j1, st_t, en_t):
+        words_txt = [s_obj["original"][k] for k in range(j0, j1 + 1)]
+        mk = s_obj["marks"][j1]
+        if mk and " " not in str(mk).strip():
+            words_txt[-1] = words_txt[-1] + mk.strip()
+        rep = dict(base_seg)
+        rep["surah"] = s_obj["name"]
+        rep["ayah"] = a_num
+        rep["text"] = " ".join(words_txt)
+        n_w = len(words_txt)
+        dur = max(0.1, en_t - st_t)
+        rep["word_starts"] = [round(st_t + dur * i / max(1, n_w), 3) for i in range(n_w)]
+        return rep
+
     def best_ayah_match(w_list, hint_order=None, hint_ayah=None):
         if not w_list:
             return None
         w_set = set(w_list)
-        # 1) فحص الآيات القريبة أولًا في نفس السورة
         cands = []
         if hint_order and hint_order in ref.by_order:
             if hint_ayah is not None:
@@ -1077,8 +1096,7 @@ def verify_and_fix_segments(segs, ref, duration=0.0):
             aw = ref.ayah_norm_words(o, a)
             if not aw:
                 continue
-            aw_set = set(aw)
-            inter = len(w_set & aw_set)
+            inter = len(w_set & set(aw))
             if inter == 0:
                 continue
             sc = inter / max(len(w_set), 1)
@@ -1099,13 +1117,7 @@ def verify_and_fix_segments(segs, ref, duration=0.0):
         w_list = norm_words(txt_str)
 
         su = ref.surah_by_name(s.get("surah"))
-        ayah_val = s.get("ayah")
-        a_num = None
-        if ayah_val is not None:
-            try:
-                a_num = int(ayah_val)
-            except (TypeError, ValueError):
-                a_num = None
+        a_num = _seg_ayah(s)
 
         cur_ok = bool(su and a_num is not None and w_list and ref.find_in_ayah(su["order"], a_num, w_list))
         if not cur_ok and w_list:
@@ -1114,17 +1126,17 @@ def verify_and_fix_segments(segs, ref, duration=0.0):
                 (bo, ba), sc = m
                 b_surah = ref.surah_name(bo)
                 if not su or su["order"] != bo or a_num != ba:
-                    old_lbl = f"{s.get('surah') or 'غير محدد'} آية {ayah_val if ayah_val is not None else '?'}"
-                    issues.append({
-                        "type": "ayah_fix", "level": "مؤكد", "start": st_t,
-                        "text": txt_str,
-                        "message": f"رقم السورة/الآية غير مطابق ({old_lbl}) ← الصحيح: {b_surah} آية {ba}",
-                    })
+                    old_lbl = f"{s.get('surah') or 'غير محدد'} آية {a_num if a_num is not None else '?'}"
                     s_fix["surah"] = b_surah
                     s_fix["ayah"] = ba
                     su, a_num = ref.by_order[bo], ba
+                    issues.append({
+                        "type": "ayah_fix", "level": "مؤكد", "start": st_t, "seg_idx": idx,
+                        "text": txt_str,
+                        "message": f"رقم السورة/الآية غير مطابق ({old_lbl}) ← الصحيح: {b_surah} آية {ba}",
+                        "fix_seg": dict(s_fix),
+                    })
 
-        # فحص النقص داخل المقطع مقارنة بالآية
         if su and a_num is not None and w_list:
             span = ref.ayah_span(su["order"], a_num)
             hit = ref.find_in_ayah(su["order"], a_num, w_list)
@@ -1132,11 +1144,6 @@ def verify_and_fix_segments(segs, ref, duration=0.0):
                 lo, hi = span
                 j_lo, j_hi = hit
                 s_obj = ref.by_order[su["order"]]
-                def _seg_ayah(seg_item):
-                    try:
-                        return int(seg_item.get("ayah"))
-                    except (TypeError, ValueError):
-                        return None
 
                 prev_same_hit = None
                 if idx > 0 and fixed[-1].get("surah") == su["name"] and _seg_ayah(fixed[-1]) == a_num:
@@ -1157,54 +1164,74 @@ def verify_and_fix_segments(segs, ref, duration=0.0):
                     new_lo, new_hi = j_lo, j_hi
                     if miss_start:
                         start_target = (prev_same_hit[1] + 1) if prev_same_hit else lo
-                        if 0 < j_lo - start_target <= 5:
+                        if start_target < j_lo:
                             missing_parts.append("من البداية: " + " ".join(s_obj["original"][start_target:j_lo]))
                             new_lo = start_target
-                        else:
-                            missing_parts.append("بداية الآية غير موجودة")
                     if miss_end:
                         end_target = (next_same_hit[0] - 1) if next_same_hit else hi
-                        if 0 < end_target - j_hi <= 5:
+                        if end_target > j_hi:
                             missing_parts.append("كلمات ناقصة: " + " ".join(s_obj["original"][j_hi + 1:end_target + 1]))
                             new_hi = end_target
-                        elif end_target > j_hi:
-                            missing_parts.append("نهاية الآية ناقصة (" + " ".join(s_obj["original"][j_hi + 1:min(end_target + 1, j_hi + 5)]) + "...)")
-                    if missing_parts:
+                    if (new_lo, new_hi) != (j_lo, j_hi):
+                        s_fix = _build_repaired(s_fix, s_obj, a_num, new_lo, new_hi, st_t, en_t)
                         issues.append({
-                            "type": "missing_words", "level": "محتمل", "start": st_t,
+                            "type": "missing_words", "level": "محتمل", "start": st_t, "seg_idx": idx,
                             "text": txt_str,
                             "message": f"نقص في {su['name']} آية {a_num}: " + " | ".join(missing_parts),
+                            "fix_seg": dict(s_fix),
                         })
-                    if (new_lo, new_hi) != (j_lo, j_hi):
-                        words_txt = [s_obj["original"][k] for k in range(new_lo, new_hi + 1)]
-                        mk = s_obj["marks"][new_hi]
-                        if mk and " " not in str(mk).strip():
-                            words_txt[-1] = words_txt[-1] + mk.strip()
-                        s_fix["text"] = " ".join(words_txt)
-                        n_w = len(words_txt)
-                        dur = max(0.1, en_t - st_t)
-                        s_fix["word_starts"] = [round(st_t + dur * i / max(1, n_w), 3) for i in range(n_w)]
             elif span and not hit:
-                issues.append({
-                    "type": "mismatch", "level": "مؤكد", "start": st_t,
-                    "text": txt_str,
-                    "message": f"كلمات المقطع لا تطابق تسلسل {su['name']} آية {a_num} (قد تكون كلمة ناقصة أو زائدة في المنتصف): " + ref.ayah_text(su["order"], a_num, True),
-                })
+                lo, hi = span
+                s_obj = ref.by_order[su["order"]]
+                # مطابقة أوسع نطاق من الكلمات لإكمال أي كلمة سقطت من المنتصف
+                w_set = set(w_list)
+                matched_js = [j for j in range(lo, hi + 1) if s_obj["normalized"][j] in w_set]
+                if matched_js:
+                    j0, j1 = matched_js[0], matched_js[-1]
+                    if j0 - lo <= 3:
+                        j0 = lo
+                    if hi - j1 <= 3:
+                        j1 = hi
+                    s_fix = _build_repaired(s_fix, s_obj, a_num, j0, j1, st_t, en_t)
+                    issues.append({
+                        "type": "mismatch", "level": "مؤكد", "start": st_t, "seg_idx": idx,
+                        "text": txt_str,
+                        "message": f"كلمات المقطع غير مكتملة في {su['name']} آية {a_num} — يمكن استكمالها تلقائيًا: {s_fix['text']}",
+                        "fix_seg": dict(s_fix),
+                    })
+                else:
+                    issues.append({
+                        "type": "mismatch", "level": "مؤكد", "start": st_t, "seg_idx": idx,
+                        "text": txt_str,
+                        "message": f"كلمات المقطع لا تطابق {su['name']} آية {a_num}: " + ref.ayah_text(su["order"], a_num, True),
+                    })
         fixed.append(s_fix)
 
     # فحص سقوط آية كاملة بين مقطعين متتاليين
     for i in range(len(fixed) - 1):
         a1, a2 = fixed[i], fixed[i + 1]
-        try:
-            ay1, ay2 = int(a1.get("ayah")), int(a2.get("ayah"))
-        except (TypeError, ValueError):
-            ay1 = ay2 = None
-        if a1.get("surah") and a1.get("surah") == a2.get("surah") and ay1 is not None and ay2 is not None:
-            if ay2 - ay1 > 1:
+        ay1, ay2 = _seg_ayah(a1), _seg_ayah(a2)
+        if a1.get("surah") and a1.get("surah") == a2.get("surah") and ay1 is not None and ay2 is not None and ay2 - ay1 > 1:
+            su = ref.surah_by_name(a1.get("surah"))
+            if su and ref.ayah_span(su["order"], ay1 + 1):
+                g_start = float(a1.get("end", 0))
+                g_end = float(a2.get("start", g_start + 2.0))
+                if g_end - g_start < 0.5:
+                    g_end = g_start + 2.0
+                ayah_txt = ref.ayah_text(su["order"], ay1 + 1, False)
+                n_w = len(ayah_txt.split())
+                dur = g_end - g_start
+                ins_seg = {
+                    "surah": su["name"], "ayah": ay1 + 1,
+                    "start": round(g_start, 3), "end": round(g_end, 3),
+                    "text": ayah_txt,
+                    "word_starts": [round(g_start + dur * k / max(1, n_w), 3) for k in range(n_w)],
+                }
                 issues.append({
-                    "type": "missing_ayah", "level": "محتمل", "start": float(a1.get("end", 0)),
-                    "text": f"بين آية {ay1} وآية {ay2}",
-                    "message": f"الآية {ay1 + 1} (أو حتى {ay2 - 1}) غير موجودة بين المقطعين في {a1['surah']}",
+                    "type": "missing_ayah", "level": "محتمل", "start": g_start,
+                    "text": f"بين آية {ay1} وآية {ay2}: {ayah_txt}",
+                    "message": f"الآية {ay1 + 1} غير موجودة بين المقطعين في {su['name']}",
+                    "insert_seg": ins_seg,
                 })
     return {"issues": issues, "fixed_segments": fixed}
 
