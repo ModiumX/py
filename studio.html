@@ -482,6 +482,11 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
 
     <!-- كل المقاطع -->
     <div class="ppane card" id="pane-list">
+      <div class="row" style="margin-bottom:8px">
+        <span class="hint">أقصى كلمات للمقطع:</span>
+        <input type="number" id="maxWordsInp" min="1" max="30" value="5" inputmode="numeric" style="width:68px;min-height:34px">
+        <button class="btn small primary" id="shortenBtn" type="button">✂ تقصير الكل</button>
+      </div>
       <div class="seg-list" id="segList" style="margin-top:0"></div>
     </div>
   </aside>
@@ -1328,6 +1333,38 @@ $('addBtn').addEventListener('click', () => {
   selectSeg(S.selSeg, true); $('segText').focus(); $('segText').select();
 });
 $('undoBtn').addEventListener('click', doUndo); $('redoBtn').addEventListener('click', doRedo);
+function shortenSegments(maxWords) {
+  const n = Math.max(1, Math.min(30, parseInt(maxWords, 10) || 5));
+  if (!S.segments.length) { toast('لا توجد مقاطع لتقصيرها.', true); return 0; }
+  const before = S.segments.length, out = [];
+  for (const sg of S.segments) {
+    const ws = splitWords(sg.text);
+    if (ws.length <= n) { out.push(sg); continue; }
+    const wt = hasWT(sg) ? sg.word_starts : null;
+    const dur = Math.max(0.1, sg.end - sg.start);
+    const totalChars = Math.max(1, ws.reduce((s, w) => s + w.w.length, 0));
+    let curT = sg.start;
+    for (let k = 0; k < ws.length; k += n) {
+      const slice = ws.slice(k, k + n);
+      const isLast = k + n >= ws.length;
+      const chunkText = slice.map(w => w.w).join(' ');
+      let t0 = wt ? wt[k] : curT;
+      let t1 = isLast ? sg.end : (wt ? wt[k + n] : curT + dur * slice.reduce((s, w) => s + w.w.length, 0) / totalChars);
+      t0 = clamp(t0, sg.start, sg.end);
+      t1 = clamp(t1, t0 + 0.05, sg.end);
+      curT = t1;
+      const piece = { ...sg, _id: uid++, start: round2(t0), end: round2(t1), text: chunkText };
+      if (wt) piece.word_starts = wt.slice(k, k + n); else delete piece.word_starts;
+      out.push(piece);
+    }
+  }
+  mutate(() => { S.segments = out; S.selSeg = out.length ? 0 : -1; });
+  if (S.selSeg >= 0) selectSeg(S.selSeg, false);
+  toast(`تم تقصير المقاطع إلى ${n} كلمات كحد أقصى (${before} ← ${out.length} مقطع) ✓`);
+  return out.length;
+}
+$('shortenBtn').addEventListener('click', () => shortenSegments($('maxWordsInp').value));
+window.__shortenSegments = shortenSegments;
 
 /* ====================== تنسيق النصوص (الرئيسي + الثابتة) ====================== */
 function textLabel(t) { return Number(t.id) === 0 ? '📝 النص الرئيسي' : '📌 ' + String(t.text || 'نص').slice(0, 22); }
@@ -2312,6 +2349,11 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
         <button class="btn" id="aiqA" type="button">🩺 مراجعة النصوص والتوقيت</button>
         <button class="btn danger" id="aiqR" type="button">↺ العودة للأصل</button>
       </div>
+      <div class="row" style="margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--panel2)">
+        <span class="hint">✂ تقصير الكلام (عدد الكلمات في المقطع):</span>
+        <input id="aiqW" type="number" min="1" max="30" value="5" inputmode="numeric" style="width:68px;min-height:34px">
+        <button class="btn small primary" id="aiqShorten" type="button">تقصير كل المقاطع</button>
+      </div>
       <div class="ai-player" id="aiqPlayerBox">
         <div class="row" style="justify-content:space-between">
           <span class="hint" id="aiqNowPlaying">معاينة المقطع</span>
@@ -2471,6 +2513,7 @@ g('A').onclick=()=>run(g('A'), '⏳ جاري المراجعة…', '🩺 مرا�
   }
 });
 
+g('Shorten').onclick=()=>{ if(window.__shortenSegments) window.__shortenSegments(g('W').value); };
 g('R').onclick=()=>run(g('R'), '⏳ جاري الاستعادة…', '↺ العودة للأصل', async()=>{
   await post('restore');
   reload();
