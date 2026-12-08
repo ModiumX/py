@@ -813,9 +813,18 @@ def build_router(get_state, get_surahs, get_duration):
         if not state.ai_orig:
             state.ai_orig = {k: getattr(state, k) for k in
                              ("audio_file_path", "json_file_path", "asr_words", "asr_segments", "asr_srt_text")}
+        orig_words = (state.ai_orig or {}).get("asr_words") or getattr(state, "asr_words", []) or []
+        clipped_words = []
+        for w in orig_words:
+            try:
+                ws_t, we_t = float(w["start"]), float(w.get("end", w["start"]))
+            except (TypeError, ValueError, KeyError):
+                continue
+            if we_t > req.start + 0.02 and ws_t < req.end - 0.02:
+                clipped_words.append(dict(w, start=rel(ws_t), end=rel(we_t)))
         state.ai_clips = getattr(state, "ai_clips", set()) | {base + ".m4a"}
         state.audio_file_path, state.json_file_path = base + ".m4a", base + ".json"
-        state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
+        state.asr_words, state.asr_segments, state.asr_srt_text = clipped_words, [], ""
         state.text_overlays = None
         return {"ok": True}
 
@@ -835,8 +844,41 @@ def build_router(get_state, get_surahs, get_duration):
     async def sync_repeats_ep(state=Depends(get_state)):
         segs = load(state.json_file_path)
         asr_words = getattr(state, "asr_words", None) or []
+        if not asr_words and os.path.isdir(state.temp_dir):
+            # البحث عن نسخة محفوظة من تفريغ الكلمات في مجلد الجلسة
+            import glob
+            cand = sorted(glob.glob(os.path.join(state.temp_dir, "*_كلمات.json")), key=os.path.getmtime, reverse=True)
+            if cand:
+                try:
+                    with open(cand[0], encoding="utf-8-sig") as f:
+                        loaded_w = json.load(f)
+                    if isinstance(loaded_w, list) and loaded_w:
+                        asr_words = loaded_w
+                        state.asr_words = asr_words
+                except Exception:
+                    pass
         if not asr_words:
-            raise HTTPException(400, "لا توجد بيانات تفريغ كلمة بكلمة (Whisper) في الجلسة الحالية. شغّل التفريغ التلقائي أولًا ليتمكن النظام من تتبع كل إعادة بتوقيتها الدقيق.")
+            # تشغيل التفريغ التلقائي على الصوت الحالي وحفظ نسخة منه في الجلسة
+            audio_p = state.audio_file_path
+            if not audio_p or not os.path.isfile(audio_p):
+                raise HTTPException(400, "ارفع ملف الصوت أولًا.")
+            try:
+                import asr as _asr
+            except ImportError:
+                _asr = None
+            if _asr is None or not _asr.is_available():
+                raise HTTPException(400, "لا توجد بيانات تفريغ كلمة بكلمة ومكتبة Whisper غير متاحة على السيرفر.")
+            dur = get_duration(audio_p)
+            models_dir = os.path.abspath(os.getenv("MODELS_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "models")))
+            cpu_th = int(os.getenv("ASR_CPU_THREADS", "0") or 0)
+            res = await asyncio.to_thread(_asr.transcribe_words, audio_p, _asr.DEFAULT_MODEL, models_dir, dur, cpu_th, False, None)
+            asr_words = res.get("words") or []
+            if not asr_words:
+                raise HTTPException(400, "تعذر استخراج كلمات من الصوت.")
+            state.asr_words = asr_words
+            backup = os.path.join(state.temp_dir, "asr_sync_كلمات.json")
+            with open(backup, "w", encoding="utf-8") as f:
+                json.dump(asr_words, f, ensure_ascii=False, indent=2)
         synced = await asyncio.to_thread(sync_repeats_with_asr, segs, asr_words, engine())
         if not synced:
             raise HTTPException(400, "تعذر مطابقة المقاطع مع التفريغ الصوتي.")
