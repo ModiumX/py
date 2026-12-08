@@ -2326,7 +2326,7 @@ window.__botta = {
       segments_count: S.segments.length, selected: S.selSeg + 1 || null,
       audio_seconds: round2(S.audio.duration || 0), playhead: round2(now()), playing: !!S.playing,
       selected_segment: sg ? { start: sg.start, end: sg.end, text: String(sg.text).slice(0, 80) } : null,
-      first_segments: S.segments.slice(0, 12).map((s, i) => ({ n: i + 1, start: s.start, end: s.end, text: String(s.text).slice(0, 40) })),
+      first_segments: S.segments.slice(0, 40).map((s, i) => ({ n: i + 1, start: s.start, end: s.end, text: String(s.text).slice(0, 30) })),
       options: Object.fromEntries(Object.keys(BT_OPTS).map(k => [k, $(k) ? ($(k).type === 'checkbox' ? $(k).checked : $(k).value) : null])),
       text_style: (() => { const t = textById(S.selText); return t ? { font_size: t.font_size, outline_size: t.outline_size, glow_size: t.glow_size ?? 0, x_ratio: t.x_ratio ?? .5, y_ratio: t.y_ratio ?? .5, text_hex: t.text_hex } : null; })(),
     };
@@ -2854,7 +2854,7 @@ g('R').onclick=()=>run(g('R'), '⏳ جاري الاستعادة…', '↺ الع
 (()=>{
 const $=id=>document.getElementById(id);
 const log=$('btLog'), inp=$('btIn'), sendB=$('btSend'), modeChip=$('btMode');
-const hist=[]; let busy=false;
+const hist=[]; let busy=false, llmOn=false;
 const add=(cls,text)=>{const d=document.createElement('div'); d.className='bt-msg '+cls; d.textContent=text; log.appendChild(d); log.scrollTop=log.scrollHeight; return d;};
 const norm=s=>String(s||'').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[\u064B-\u0652\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').toLowerCase().trim();
 const WORDN={واحد:1,اتنين:2,اثنين:2,تلاته:3,ثلاثه:3,اربعه:4,خمسه:5,سته:6,سبعه:7,تمانيه:8,ثمانيه:8,تسعه:9,عشره:10};
@@ -2955,17 +2955,22 @@ async function runActions(actions){
 }
 async function handle(text){
   add('user',text); hist.push({role:'user',content:text});
-  let plan=rules(text);
-  if(!plan){
+  await statusP;
+  let plan=null;
+  if(llmOn){
+    const thinking=add('bot','…');
     try{
       const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,history:hist.slice(-9,-1),state:window.__botta.state()})});
       const d=await r.json().catch(()=>({}));
       if(r.ok&&d.source==='llm'&&(d.reply||(d.actions||[]).length)) plan=d;
     }catch(_){}
+    thinking.remove();
+    if(!plan) add('bot err','النموذج ما ردّش (تأكد من الإعدادات أو الاتصال). هجرّب الأوامر الجاهزة.');
   }
+  if(!plan) plan=rules(text);
   if(!plan){
-    if(/(ايات|اية|طلع|هات|دور|ابحث|عن)/.test(norm(text))){ plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}}); }
-    else plan=A('مفهمتش الأمر ده. اكتب «مساعدة» عشان تشوف اللي أقدر أعمله، أو قولّي بطريقة تانية.');
+    if(!llmOn) plan=A('أنا دلوقتي شغال بأوامر جاهزة بس. عشان أتكلم معاك عادي وأفهم أي جملة لازم يتوصّل نموذج AI على السيرفر (BOTTA_LLM_URL). اكتب «مساعدة» لو عايز تشوف الأوامر.');
+    else plan=A('مقدرتش أفهم الطلب، ممكن توضّحه؟');
   }
   if(plan.reply){ add('bot',plan.reply); hist.push({role:'assistant',content:plan.reply}); }
   await runActions(plan.actions||[]);
@@ -2980,7 +2985,10 @@ sendB.addEventListener('click',send);
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault(); send();}});
 $('btSug').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{inp.value=b.dataset.t; send();}));
 add('bot','أهلًا، أنا botta 👋 قولّي عايز تعمل إيه في الاستديو. اكتب «مساعدة» لو عايز تشوف الأوامر.');
-fetch('/ai/botta/status').then(r=>r.ok?r.json():null).then(d=>{ if(d&&d.llm){modeChip.textContent='🧠 '+d.model; modeChip.className='chip ok';} }).catch(()=>{});
+const statusP=fetch('/ai/botta/status').then(r=>r.ok?r.json():null).then(d=>{
+  if(d&&d.llm){llmOn=true; modeChip.textContent='🧠 '+d.model; modeChip.className='chip ok';}
+  else{modeChip.textContent='⚠ غير متصل بنموذج AI'; modeChip.className='chip busy';}
+}).catch(()=>{});
 })();
 </script>
 </body>

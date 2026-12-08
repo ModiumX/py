@@ -1405,7 +1405,7 @@ BOTTA_ACTIONS = {
     "set_option", "add_text", "add_surah_title", "search_ayat", "generate_video", "restore_original",
 }
 
-BOTTA_SYSTEM = """أنت botta، مساعد ذكي داخل استديو فيديو القرآن الكريم. تتكلم بالعامية المصرية المهذبة وبإيجاز، وتنفّذ طلبات المستخدم بالتحكم في الاستديو.
+BOTTA_SYSTEM = """أنت botta، مساعد ذكي داخل استديو فيديو القرآن الكريم. تتكلم مع المستخدم كصديق بالعامية المصرية المهذبة وبإيجاز، وتفهم أي صياغة لكلامه (حتى لو مش أمر محدد)، وتجاوب على أسئلته عن الاستديو والقرآن والمونتاج، وتنفّذ طلباته بالتحكم في الاستديو. لو حبّ يدردش فردّ عليه عادي.
 ردّك JSON فقط بدون أي نص خارجه وبهذا الشكل:
 {"reply":"كلامك للمستخدم","actions":[{"name":"اسم_الأمر","args":{...}}]}
 لو الطلب مجرد كلام أو سؤال خلّ actions فاضية. لو الطلب ناقص أو غامض اسأل سؤالًا واحدًا ولا تنفّذ شيئًا.
@@ -1418,6 +1418,73 @@ set_text_style{field,value?,delta?} حيث field من: font_size, outline_size, 
 set_option{id,value} حيث id من: design(يوتيوب|تيك توك), quality(HD|FullHD|2K|4K), fps, scaleMode(fit_center|center_crop), videoMode(loop|sequence), clipDur, textFx(none|fade|slide_up|slide_down|slide_left|slide_right), textFxDur, imgFx(none|zoom_in|zoom_out|pan_left|pan_right), imgFade(true|false), outName, ambFx(none|snow|rain|confetti|bubbles|fireflies|leaves), ambInt(10..100)
 add_text{text} | add_surah_title{name} | search_ayat{query} | generate_video | restore_original
 قواعد: لا تخترع أرقام مقاطع غير موجودة في الحالة. لا تغيّر نص الآيات إلا لو طلب المستخدم نصًا بعينه. الأوامر الخطرة (حذف، توليد الفيديو، العودة للأصل) يؤكدها التطبيق مع المستخدم قبل التنفيذ."""
+
+
+
+# ---- نموذج محلي اختياري على نفس السيرفر (llama-cpp-python + ملف GGUF صغير) ----
+#     BOTTA_LOCAL_REPO  مثال: Qwen/Qwen2.5-0.5B-Instruct-GGUF   (يُنزَّل من Hugging Face عند أول استخدام)
+#     BOTTA_LOCAL_FILE  مثال: qwen2.5-0.5b-instruct-q4_k_m.gguf
+#     BOTTA_LOCAL_PATH  أو مسار ملف .gguf جاهز داخل الحاوية (بدل REPO/FILE)
+#     BOTTA_LOCAL_MIN_MB أقل رام متاحة لتحميل النموذج (افتراضي 700) — لو أقل لا يُحمَّل ولا يتأثر باقي الموقع
+BOTTA_LOCAL_REPO = os.getenv("BOTTA_LOCAL_REPO", "").strip()
+BOTTA_LOCAL_FILE = os.getenv("BOTTA_LOCAL_FILE", "").strip()
+BOTTA_LOCAL_PATH = os.getenv("BOTTA_LOCAL_PATH", "").strip()
+try:
+    BOTTA_LOCAL_MIN_MB = int(os.getenv("BOTTA_LOCAL_MIN_MB", "700"))
+except ValueError:
+    BOTTA_LOCAL_MIN_MB = 700
+_botta_local = {"llm": None}
+_botta_local_lock = __import__("threading").Lock()
+_botta_infer_lock = __import__("threading").Lock()   # llama.cpp لا يدعم طلبين متوازيين على نفس النموذج
+
+
+def _botta_local_enabled():
+    return bool((BOTTA_LOCAL_PATH and os.path.isfile(BOTTA_LOCAL_PATH)) or (BOTTA_LOCAL_REPO and BOTTA_LOCAL_FILE))
+
+
+def _botta_enabled():
+    return bool(BOTTA_URL) or _botta_local_enabled()
+
+
+def _botta_model_label():
+    return BOTTA_MODEL if BOTTA_URL else (BOTTA_LOCAL_FILE or os.path.basename(BOTTA_LOCAL_PATH) or "local")
+
+
+def _free_ram_mb():
+    """الرام المتاحة فعليًا للحاوية (cgroup) وليس رام الجهاز كله."""
+    def rd(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError:
+            return None
+    lim, cur = rd("/sys/fs/cgroup/memory.max"), rd("/sys/fs/cgroup/memory.current")
+    if lim is None:
+        lim, cur = rd("/sys/fs/cgroup/memory/memory.limit_in_bytes"), rd("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+    try:
+        if lim and lim != "max" and cur and int(lim) < (1 << 50):
+            return (int(lim) - int(cur)) / 1048576
+    except ValueError:
+        pass
+    txt = rd("/proc/meminfo") or ""
+    for line in txt.splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) / 1024
+    return 0
+
+
+def _botta_local_model():
+    with _botta_local_lock:
+        if _botta_local["llm"] is None:
+            if _free_ram_mb() < BOTTA_LOCAL_MIN_MB:
+                raise MemoryError("not enough free RAM for the local model")
+            from llama_cpp import Llama
+            path = BOTTA_LOCAL_PATH if os.path.isfile(BOTTA_LOCAL_PATH or "") else ""
+            if not path:
+                from huggingface_hub import hf_hub_download
+                path = hf_hub_download(BOTTA_LOCAL_REPO, BOTTA_LOCAL_FILE)
+            _botta_local["llm"] = Llama(model_path=path, n_ctx=4096, n_threads=2, verbose=False)
+        return _botta_local["llm"]
 
 
 class BottaIn(BaseModel):
@@ -1446,12 +1513,18 @@ def _botta_extract(text):
 
 
 def _botta_call_llm(req):
-    state_txt = json.dumps(req.state, ensure_ascii=False)[:4000]
+    local = not BOTTA_URL
+    state_txt = json.dumps(req.state, ensure_ascii=False)[:1800 if local else 4000]
     msgs = [{"role": "system", "content": BOTTA_SYSTEM + "\nحالة الاستديو الآن: " + state_txt}]
-    for h in req.history[-8:]:
+    for h in req.history[-(4 if local else 8):]:
         role = "assistant" if h.get("role") in ("assistant", "bot") else "user"
         msgs.append({"role": role, "content": str(h.get("content", ""))[:400]})
     msgs.append({"role": "user", "content": req.message})
+    if local:
+        llm = _botta_local_model()
+        with _botta_infer_lock:
+            out = llm.create_chat_completion(messages=msgs, temperature=0.2, max_tokens=400)
+        return _botta_extract(out["choices"][0]["message"]["content"])
     body = json.dumps({"model": BOTTA_MODEL, "messages": msgs, "temperature": 0.2,
                        "max_tokens": 600, "stream": False}).encode("utf-8")
     headers = {"Content-Type": "application/json"}
@@ -1506,16 +1579,16 @@ def build_router(get_state, get_surahs, get_duration):
 
     @router.get("/botta/status")
     async def botta_status():
-        return {"llm": bool(BOTTA_URL), "model": BOTTA_MODEL if BOTTA_URL else None}
+        return {"llm": _botta_enabled(), "model": _botta_model_label() if _botta_enabled() else None}
 
     @router.post("/botta")
     async def botta(req: BottaIn):
-        if not BOTTA_URL:
+        if not _botta_enabled():
             return {"source": "none", "reply": "", "actions": []}
         try:
             async with _botta_sem:
                 out = await asyncio.to_thread(_botta_call_llm, req)
-        except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TimeoutError):
+        except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TimeoutError, MemoryError, ImportError):
             return {"source": "error", "reply": "", "actions": []}
         return {"source": "llm", **out}
 

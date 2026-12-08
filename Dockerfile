@@ -26,7 +26,26 @@ ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 HOST=0.0.0.0 DATA_DIR=/data \
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 WORKDIR /app
 
-RUN pip install --no-cache-dir "faster-whisper>=1.1.0" fastapi uvicorn python-multipart numpy Pillow arabic-reshaper python-bidi requests "yt-dlp[default]"
+RUN pip install --no-cache-dir "faster-whisper>=1.1.0" fastapi uvicorn python-multipart numpy Pillow arabic-reshaper python-bidi requests "yt-dlp[default]" huggingface_hub
+
+# ---- botta: نموذج لغوي صغير يشتغل على نفس السيرفر (اختياري، لا يفشل البناء لو تعذّر) ----
+# 1) llama-cpp-python: نجرّب wheel جاهز أولًا (سريع)، ولو مش متاح نبنيه من المصدر.
+RUN ( pip install --no-cache-dir --only-binary=:all: llama-cpp-python \
+        --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu \
+      || ( apt-get update && apt-get install -y --no-install-recommends build-essential cmake \
+           && CMAKE_ARGS="-DGGML_NATIVE=OFF" pip install --no-cache-dir llama-cpp-python \
+           && apt-get purge -y build-essential cmake && apt-get autoremove -y \
+           && rm -rf /var/lib/apt/lists/* ) \
+      || echo "WARN: llama-cpp-python not installed; botta will use cloud LLM or built-in commands" )
+# 2) ملف النموذج (≈400MB) يُنزَّل وقت البناء حتى لا يتأخر أول رد.
+ARG BOTTA_REPO="Qwen/Qwen2.5-0.5B-Instruct-GGUF"
+ARG BOTTA_FILE="qwen2.5-0.5b-instruct-q4_k_m.gguf"
+RUN mkdir -p /opt/models/botta && python -c "\
+from huggingface_hub import hf_hub_download; \
+hf_hub_download('${BOTTA_REPO}', '${BOTTA_FILE}', local_dir='/opt/models/botta'); \
+print('botta model ready')" \
+    || echo "WARN: botta model download failed, skipping"
+ENV BOTTA_LOCAL_PATH=/opt/models/botta/${BOTTA_FILE} BOTTA_LOCAL_MIN_MB=600
 
 # موديلات عامة تُنزَّل وقت البناء
 ARG WHISPER_MODELS="small base"
