@@ -1132,24 +1132,43 @@ def verify_and_fix_segments(segs, ref, duration=0.0):
                 lo, hi = span
                 j_lo, j_hi = hit
                 s_obj = ref.by_order[su["order"]]
-                # هل يسبق هذا المقطع مقطع من نفس الآية؟
-                prev_same = idx > 0 and fixed[-1].get("surah") == su["name"] and fixed[-1].get("ayah") == a_num
-                next_same = idx + 1 < len(segs) and ref.surah_by_name(segs[idx + 1].get("surah")) == su and segs[idx + 1].get("ayah") == a_num
-                miss_start = (j_lo > lo) and not prev_same
-                miss_end = (j_hi < hi) and not next_same
+                def _seg_ayah(seg_item):
+                    try:
+                        return int(seg_item.get("ayah"))
+                    except (TypeError, ValueError):
+                        return None
+
+                prev_same_hit = None
+                if idx > 0 and fixed[-1].get("surah") == su["name"] and _seg_ayah(fixed[-1]) == a_num:
+                    prev_same_hit = ref.find_in_ayah(su["order"], a_num, norm_words(fixed[-1].get("text", "")))
+
+                next_same_hit = None
+                if idx + 1 < len(segs):
+                    nsu = ref.surah_by_name(segs[idx + 1].get("surah"))
+                    if nsu and nsu["order"] == su["order"] and _seg_ayah(segs[idx + 1]) == a_num:
+                        next_same_hit = ref.find_in_ayah(su["order"], a_num, norm_words(segs[idx + 1].get("text", "")))
+
+                miss_start = (j_lo > lo) and (prev_same_hit is None or prev_same_hit[1] + 1 < j_lo)
+                gap_to_next = (next_same_hit[0] - j_hi - 1) if next_same_hit else (hi - j_hi)
+                miss_end = (j_hi < hi) and (next_same_hit is None or gap_to_next > 0)
+
                 if miss_start or miss_end:
                     missing_parts = []
                     new_lo, new_hi = j_lo, j_hi
-                    if miss_start and j_lo - lo <= 4:
-                        missing_parts.append("من البداية: " + " ".join(s_obj["original"][lo:j_lo]))
-                        new_lo = lo
-                    elif miss_start:
-                        missing_parts.append("بداية الآية غير موجودة")
-                    if miss_end and hi - j_hi <= 4:
-                        missing_parts.append("من النهاية: " + " ".join(s_obj["original"][j_hi + 1:hi + 1]))
-                        new_hi = hi
-                    elif miss_end:
-                        missing_parts.append("نهاية الآية ناقصة (" + " ".join(s_obj["original"][j_hi + 1:min(hi + 1, j_hi + 5)]) + "...)")
+                    if miss_start:
+                        start_target = (prev_same_hit[1] + 1) if prev_same_hit else lo
+                        if 0 < j_lo - start_target <= 5:
+                            missing_parts.append("من البداية: " + " ".join(s_obj["original"][start_target:j_lo]))
+                            new_lo = start_target
+                        else:
+                            missing_parts.append("بداية الآية غير موجودة")
+                    if miss_end:
+                        end_target = (next_same_hit[0] - 1) if next_same_hit else hi
+                        if 0 < end_target - j_hi <= 5:
+                            missing_parts.append("كلمات ناقصة: " + " ".join(s_obj["original"][j_hi + 1:end_target + 1]))
+                            new_hi = end_target
+                        elif end_target > j_hi:
+                            missing_parts.append("نهاية الآية ناقصة (" + " ".join(s_obj["original"][j_hi + 1:min(end_target + 1, j_hi + 5)]) + "...)")
                     if missing_parts:
                         issues.append({
                             "type": "missing_words", "level": "محتمل", "start": st_t,
@@ -1176,12 +1195,16 @@ def verify_and_fix_segments(segs, ref, duration=0.0):
     # فحص سقوط آية كاملة بين مقطعين متتاليين
     for i in range(len(fixed) - 1):
         a1, a2 = fixed[i], fixed[i + 1]
-        if a1.get("surah") and a1.get("surah") == a2.get("surah") and isinstance(a1.get("ayah"), int) and isinstance(a2.get("ayah"), int):
-            if a2["ayah"] - a1["ayah"] > 1:
+        try:
+            ay1, ay2 = int(a1.get("ayah")), int(a2.get("ayah"))
+        except (TypeError, ValueError):
+            ay1 = ay2 = None
+        if a1.get("surah") and a1.get("surah") == a2.get("surah") and ay1 is not None and ay2 is not None:
+            if ay2 - ay1 > 1:
                 issues.append({
                     "type": "missing_ayah", "level": "محتمل", "start": float(a1.get("end", 0)),
-                    "text": f"بين آية {a1['ayah']} وآية {a2['ayah']}",
-                    "message": f"الآية {a1['ayah'] + 1} (أو حتى {a2['ayah'] - 1}) غير موجودة بين المقطعين في {a1['surah']}",
+                    "text": f"بين آية {ay1} وآية {ay2}",
+                    "message": f"الآية {ay1 + 1} (أو حتى {ay2 - 1}) غير موجودة بين المقطعين في {a1['surah']}",
                 })
     return {"issues": issues, "fixed_segments": fixed}
 

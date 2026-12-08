@@ -1463,6 +1463,7 @@ async function syncRepeats() {
 }
 $('syncRepBtn').addEventListener('click', syncRepeats);
 window.__syncRepeats = syncRepeats;
+window.__flushAiSave = async () => { if (S.dirty) { clearTimeout(S.saveTimer); await saveSegments(); } };
 window.__applyAiSegments = (segs, msg) => {
   if (!Array.isArray(segs) || !segs.length) return;
   const out = segs.map(s => ({ ...s, _id: uid++ }));
@@ -2494,7 +2495,7 @@ const el=(tag, cls, text, p=out)=>{
   return e;
 };
 const setBusy=(btn, busy, label)=>{
-  [g('S'), g('A'), g('R')].forEach(b=>b.disabled=busy);
+  [g('S'), g('A'), g('R'), g('VerifyFix'), g('SyncRep'), g('CleanRep')].forEach(b=>{if(b)b.disabled=busy;});
   if(btn&&label) btn.textContent=label;
 };
 const post=async(u,b)=>{
@@ -2628,7 +2629,7 @@ g('CleanRep').onclick=()=>{ if(window.__cleanRepeats) window.__cleanRepeats(); }
 g('SyncRep').onclick=()=>{ if(window.__syncRepeats) window.__syncRepeats(); };
 g('VerifyFix').onclick=()=>run(g('VerifyFix'), '⏳ جاري الفحص…', '🔎 فحص النقص والآيات', async()=>{
   out.innerHTML='';
-  if(window.S && S.dirty) await new Promise(r=>setTimeout(r,200));
+  if(window.__flushAiSave) await window.__flushAiSave();
   const d=await post('verify-fix');
   const list=d.issues||[];
   el('div','ai-msg '+(list.length?'warn':''), list.length?`تم العثور على ${list.length} ملاحظة في النقص أو أرقام الآيات:`:'كل النصوص وأرقام الآيات مطابقة ولا يوجد نقص ✓');
