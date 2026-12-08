@@ -2854,7 +2854,7 @@ g('R').onclick=()=>run(g('R'), '⏳ جاري الاستعادة…', '↺ الع
 (()=>{
 const $=id=>document.getElementById(id);
 const log=$('btLog'), inp=$('btIn'), sendB=$('btSend'), modeChip=$('btMode');
-const hist=[]; let busy=false, llmOn=false;
+const hist=[]; let busy=false;
 const add=(cls,text)=>{const d=document.createElement('div'); d.className='bt-msg '+cls; d.textContent=text; log.appendChild(d); log.scrollTop=log.scrollHeight; return d;};
 const norm=s=>String(s||'').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[\u064B-\u0652\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').toLowerCase().trim();
 const WORDN={واحد:1,اتنين:2,اثنين:2,تلاته:3,ثلاثه:3,اربعه:4,خمسه:5,سته:6,سبعه:7,تمانيه:8,ثمانيه:8,تسعه:9,عشره:10};
@@ -2870,13 +2870,10 @@ let lastPlan=null;
 const SUGG=[['قصّر المقاطع 4 كلمات','shorten'],['حسّن التكرار','clean'],['كبّر الخط','font'],['لون النص أصفر','color'],['حط النص فوق','pos'],['جودة 4K','quality'],['ولّد الفيديو','gen']];
 function chat(raw){
   const n=norm(raw); const st=window.__botta.state();
-  if(/(شكرا|تسلم|جزاك|الله يبارك|مشكور|عاش)/.test(n)) return A(pick(['العفو! أي حاجة تانية؟','تحت أمرك 🌟','ولا يهمك، قولّي لو عايز حاجة تانية.']));
-  if(/(ازيك|عامل ايه|اخبارك|كيفك|عامل اي)/.test(n)) return A(pick(['الحمد لله تمام! وإنت؟ قولّي نشتغل على إيه؟','بخير الحمد لله 🌟 جاهز أنفّذ أي حاجة في الاستديو.']));
   if(/(كام مقطع|عدد المقاطع|عندي كام)/.test(n)) return A('عندك '+st.segments_count+' مقطع'+(st.selected?'، وإنت واقف على المقطع '+st.selected:'')+'.');
   if(/(مدة|طول).{0,10}(الصوت|الفيديو|التسجيل)/.test(n)) return A(st.audio_seconds?'مدة الصوت حوالي '+Math.floor(st.audio_seconds/60)+' دقيقة و'+Math.round(st.audio_seconds%60)+' ثانية.':'لسه مفيش صوت مرفوع.');
   if(/(المقطع الحالي|واقف على اي|انا فين|المحدد)/.test(n)) return A(st.selected_segment?'المقطع '+st.selected+' من '+st.selected_segment.start+' إلى '+st.selected_segment.end+' ث: «'+st.selected_segment.text+'»':'مفيش مقطع محدد دلوقتي.');
   if(/(ايه|اي).{0,6}(الجديد|الحال)|مين عملك|بتعمل ايه/.test(n)) return A('بساعدك في تعديل مقاطع القرآن وتنسيق النص وتوليد الفيديو. اكتب «مساعدة» لو عايز تشوف كل اللي أقدر عليه.');
-  if(/^(تمام|كويس|حلو|جميل|اوكي|ok|ماشي|عظيم)$/.test(n)) return A(pick(['👍','تمام!','حاضر.']));
   if(/(ازاي|كيف).{0,12}(استخدم|اشتغل|اقص|اعدل)/.test(n)) return A(HELP);
   return null;
 }
@@ -2896,8 +2893,6 @@ function rules(raw){
   const segNo=()=>{const m=n.match(/مقطع\s*(?:رقم\s*)?(\d+)/); return m?+m[1]:null;};
   const seg=segNo(); let m;
   if(/^(مساعده|ساعدني|اوامر)|ايه.{0,12}(تقدر|تعمل)|تقدر تعمل ايه/.test(n)) return A(HELP);
-  if(/(انت مين|اسمك|عرفني بنفسك)/.test(n)) return A('أنا botta، مساعدك في المخرج الذكي. بسمع كلامك وبنفّذ في الاستديو: قص وتعديل وتنسيق وتوليد.');
-  if(/^(مرحبا|اهلا|السلام|هاي|هلا|ازيك|صباح|مساء)/.test(n)) return A('أهلًا بيك! قولّي عايز تعمل إيه في الاستديو؟ (اكتب «مساعدة» لو عايز تشوف الأوامر)');
   if(/(ارجع|رجع|عوده|استعاده).{0,12}(للاصل|الاصل)/.test(n)) return A('هرجّعك للتسجيل الأصلي.',{name:'restore_original'});
   if(/(^|\s)(اعاده التعديل|redo)(\s|$)|ارجع التعديل/.test(n)) return A('تمام.',{name:'redo'});
   if(/(^|\s)(تراجع|الغي|الغاء|undo)(\s|$)/.test(n)) return A('تمام.',{name:'undo'});
@@ -2982,21 +2977,17 @@ async function runActions(actions){
 }
 async function handle(text){
   add('user',text); hist.push({role:'user',content:text});
-  await statusP;
-  let plan=rules(text);
-  if(!plan&&llmOn){
-    const thinking=add('bot','…');
-    try{
-      const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,history:hist.slice(-9,-1),state:window.__botta.state()})});
-      const d=await r.json().catch(()=>({}));
-      if(r.ok&&d.source==='llm'&&(d.reply||(d.actions||[]).length)) plan=d;
-    }catch(_){}
-    thinking.remove();
-  }
+  let mem={}; try{mem=JSON.parse(localStorage.getItem('bottaMem'))||{};}catch(_){}
+  let plan=(mem.riddle||mem.waiting)?null:rules(text);
+  if(!plan&&!mem.riddle&&!mem.waiting&&/(^|\s)(ايات|ايه عن|طلع|هات|دور|ابحث)(\s|$)/.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
   if(!plan){
-    if(/(ايات|اية|طلع|هات|دور|ابحث|عن)/.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
-    else plan=A('مفهمتش قصدك بالظبط 🤔 جرّب تقولها بشكل تاني، مثلًا:\n'+suggest(text).map(x=>'• «'+x+'»').join('\n')+'\nأو اكتب «مساعدة».');
+    try{
+      const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,memory:mem})});
+      const d=await r.json();
+      if(r.ok&&d.reply){ plan=d; try{localStorage.setItem('bottaMem',JSON.stringify(d.memory));}catch(_){} }
+    }catch(_){}
   }
+  if(!plan) plan=A('مش عارف أرد دلوقتي، جرّب تاني 🙏');
   if(plan.reply){ add('bot',plan.reply); hist.push({role:'assistant',content:plan.reply}); }
   if((plan.actions||[]).length) lastPlan=plan;
   await runActions(plan.actions||[]);
@@ -3011,10 +3002,7 @@ sendB.addEventListener('click',send);
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault(); send();}});
 $('btSug').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{inp.value=b.dataset.t; send();}));
 add('bot','أهلًا، أنا botta 👋 قولّي عايز تعمل إيه في الاستديو. اكتب «مساعدة» لو عايز تشوف الأوامر.');
-const statusP=fetch('/ai/botta/status').then(r=>r.ok?r.json():null).then(d=>{
-  if(d&&d.llm){llmOn=true; modeChip.textContent='🧠 '+d.model; modeChip.className='chip ok';}
-  else{modeChip.textContent='⚡ سريع'; modeChip.className='chip ok';}
-}).catch(()=>{});
+modeChip.textContent='🧒 botta'; modeChip.className='chip ok';
 })();
 </script>
 </body>
