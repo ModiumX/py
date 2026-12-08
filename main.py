@@ -3406,8 +3406,11 @@ except ImportError:
     pass
 
 
-import ai_director
-app.include_router(ai_director.build_router(get_state, get_filter_surahs, get_media_duration))
+try:
+    import ai_director
+    app.include_router(ai_director.build_router(get_state, get_filter_surahs, get_media_duration))
+except ImportError as exc:     # الموقع يعمل حتى لو ملف المخرج الذكي ناقص
+    print(f"[AI] المخرج القرآني معطل: {exc}")
 
 if __name__ == "__main__":
     import uvicorn

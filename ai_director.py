@@ -3,7 +3,57 @@ import asyncio, json, os, subprocess, uuid, zipfile
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from quran_reference import QuranReferenceEngine, norm_words
+import transcript_filter as tf
+
+
+def norm_words(text):
+    return [n for n in (tf.normalize_arabic(w) for w in str(text or "").split()) if n]
+
+
+class QuranReferenceEngine:
+    """النص المرجعي فوق نفس بنية transcript_filter.load_surahs."""
+    def __init__(self, surahs):
+        self.by_order = {s["order"]: s for s in surahs}
+        self.by_name = {s["name"]: s for s in surahs}
+        self.spans = {}
+        for s in surahs:
+            for j, a in enumerate(s["ayahs"]):
+                if a is not None:
+                    lo, _ = self.spans.get((s["order"], a), (j, j))
+                    self.spans[(s["order"], a)] = (lo, j)
+
+    def surah_by_name(self, name):
+        return self.by_name.get(name)
+
+    def surah_name(self, order):
+        return self.by_order[order]["name"]
+
+    def ayah_span(self, order, ayah):
+        return self.spans.get((order, ayah))
+
+    def iter_ayahs(self):
+        return iter(self.spans)
+
+    def ayah_norm_words(self, order, ayah):
+        span = self.ayah_span(order, ayah)
+        return self.by_order[order]["normalized"][span[0]:span[1] + 1] if span else []
+
+    def ayah_text(self, order, ayah, with_marks=False):
+        span, s, out = self.ayah_span(order, ayah), self.by_order[order], []
+        for j in range(span[0], span[1] + 1) if span else []:
+            out.append(s["original"][j])
+            if with_marks and s["marks"][j]:
+                out.append(s["marks"][j])
+        return " ".join(out)
+
+    def find_in_ayah(self, order, ayah, words):
+        span, n = self.ayah_span(order, ayah), len(words)
+        if span and n:
+            ref = self.by_order[order]["normalized"]
+            for j in range(span[0], span[1] - n + 2):
+                if ref[j:j + n] == words:
+                    return j, j + n - 1
+        return None
 
 MODEL_NAME = os.getenv("AI_EMBED_MODEL", "intfloat/multilingual-e5-small")
 _model, _vectors = None, {}
