@@ -17,26 +17,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg libraqm0 libfribidi0 libharfbuzz0b ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# MODELS_DIR و HF_HOME خارج /data حتى لا يغطّي عليهما أي Volume.
+# مضبوط لخطة 1GB رام / 2 vCPU. MODELS_DIR خارج /data حتى لا يغطّي عليه أي Volume.
 ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 HOST=0.0.0.0 DATA_DIR=/data \
-    MODELS_DIR=/opt/models HF_HOME=/opt/models/hf HF_HUB_DISABLE_TELEMETRY=1 \
+    MODELS_DIR=/opt/models HF_HUB_DISABLE_TELEMETRY=1 \
     ASR_CPU_THREADS=2 ASR_MODELS="quran-base,small,base" \
-    AI_EMBED_MODEL="intfloat/multilingual-e5-small" \
-    MALLOC_ARENA_MAX=2
+    AI_ENABLE_EMBED=0 MALLOC_ARENA_MAX=2
 # Deno: مطلوب لـ yt-dlp عشان يقرأ يوتيوب (Node في Debian قديم)
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 WORKDIR /app
 
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
-    && pip install --no-cache-dir "faster-whisper>=1.1.0" fastapi uvicorn python-multipart numpy Pillow arabic-reshaper python-bidi requests "yt-dlp[default]" sentence-transformers
+RUN pip install --no-cache-dir "faster-whisper>=1.1.0" fastapi uvicorn python-multipart numpy Pillow arabic-reshaper python-bidi requests "yt-dlp[default]"
 
-# موديلات عامة + موديل البحث الدلالي تُنزَّل وقت البناء
+# موديلات عامة تُنزَّل وقت البناء
 ARG WHISPER_MODELS="small base"
-RUN mkdir -p /opt/models /opt/models/hf && python -c "\
+RUN mkdir -p /opt/models && python -c "\
 from faster_whisper.utils import download_model; \
 [download_model(m, cache_dir='/opt/models') for m in '${WHISPER_MODELS}'.split()]; \
-from sentence_transformers import SentenceTransformer; \
-SentenceTransformer('${AI_EMBED_MODEL}', device='cpu'); \
 print('models ready')"
 
 # موديل القرآن المحوَّل (إن نجح التحويل)

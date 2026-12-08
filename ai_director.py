@@ -1,4 +1,4 @@
-"""AI Quran Director: بحث بالمعنى داخل الآيات المثبتة في التسجيل، قص، ومراجعة."""
+"""AI Quran Director: بحث ذكي بالمعنى والمفاهيم داخل الآيات المثبتة، قص، ومراجعة."""
 import asyncio, json, os, re, shutil, subprocess, uuid, zipfile
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -75,6 +75,7 @@ class QuranReferenceEngine:
 
 
 MODEL_NAME = os.getenv("AI_EMBED_MODEL", "intfloat/multilingual-e5-small")
+AI_ENABLE_EMBED = os.getenv("AI_ENABLE_EMBED", "0") == "1"
 _model, _vectors = None, {}
 
 
@@ -110,11 +111,57 @@ class Clips(BaseModel):
     clips: list[Clip] = Field(min_length=1, max_length=20)
 
 
+# قاموس مفاهيم ومرادفات قرآنية للبحث بالمعنى بسرعة فائقة وبدون استهلاك رام
+_CONCEPTS_RAW = {
+    "عذاب": "عذاب يعذب معذبين جهنم نار سعير جحيم حميم عقاب اليم شديد مهين خزي سقر لظى حطمه غساق زقوم ضريع سلاسل اغلال",
+    "رحمه": "رحمه رحيم رحمن يرحم رحمنا غفور مغفره يغفر عفو يعفو تواب لطيف رؤوف ودود بر كريم حنان",
+    "جنه": "جنه جنات نعيم فردوس عدن انهار خلد خالدين سندس استبرق حور كوثر طوبى مأوى قرار متكئين ايكه قطوفها",
+    "دعاء": "ربنا رب اغفر ارحم اهدنا اتنا ادعوني ادعو دعاء تضرع استجب نسالك توفنا اعف انصرنا ارزقنا",
+    "صبر": "صبر صابرين اصبر تصبر صبرا صبار احتسب عزم ثبات",
+    "توبه": "توب تاب تواب توبه يتوب اناب منيب استغفر غفران",
+    "تقوى": "تقوى متقين اتقوا يتق يتقون اتق خاف خشيه",
+    "رزق": "رزق يرزق رزقنا رازقين فضل يبسط يقدر خزائن نعمه انعام",
+    "قيامه": "قيامه ساعه بعث نشور حساب ميزان صراط نفخ صور حشر طامه صاخه قارعه زلزله",
+    "شكر": "شكر شاكرين شكور تشكرون حمد حامدين نعمه الاء",
+    "خوف": "خوف خائفين يخافون خشيه يخشى وجل رهب تقاه",
+    "صلاه": "صلاه صلوات صلوا مصلين اقم ركوع سجود ساجدين قانتين",
+    "قران": "قران كتاب ايات تنزيل ذكر فرقان هدى بينات موعظه شفاء",
+    "ظلم": "ظلم ظالمين يظلمون طغيان عدوان بغى فاسقين مجرمين",
+    "نصر": "نصر ينصر نصرنا فتح عزيز غالب جند مؤيد",
+}
+
+
 def stem(w):
-    for p in ("وال", "بال", "فال", "ال", "و"):
+    w = tf.normalize_arabic(w)
+    for p in ("وال", "بال", "فال", "كال", "لل", "ال", "و", "ف", "ب", "ل"):
         if w.startswith(p) and len(w) - len(p) > 2:
-            return w[len(p):]
+            w = w[len(p):]
+            break
+    for s in ("ون", "ين", "ات", "ان", "هم", "هن", "كم", "نا", "ها", "يه", "ه", "ا"):
+        if w.endswith(s) and len(w) - len(s) > 2:
+            w = w[:-len(s)]
+            break
     return w
+
+
+_CONCEPT_STEMS = {
+    stem(k): {stem(w) for w in norm_words(v)} | {stem(k)}
+    for k, v in _CONCEPTS_RAW.items()
+}
+
+
+def expand_query_stems(query):
+    """توسيع الاستعلام بجذور الكلمات والمفاهيم القرآنية القريبة."""
+    base = {stem(w) for w in norm_words(query)}
+    expanded = set(base)
+    for s in base:
+        if s in _CONCEPT_STEMS:
+            expanded |= _CONCEPT_STEMS[s]
+        else:
+            for ck, cvals in _CONCEPT_STEMS.items():
+                if s in cvals:
+                    expanded |= cvals
+    return base, expanded
 
 
 def parse(message, vocab):
@@ -151,8 +198,24 @@ def merge(results):
     return out
 
 
+def _enough_ram_for_embed():
+    if not AI_ENABLE_EMBED:
+        return False
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    kb = int(line.split()[1])
+                    return kb >= 1100 * 1024
+    except OSError:
+        pass
+    return False
+
+
 def encode(texts):
     global _model
+    if not _enough_ram_for_embed():
+        raise ImportError("Embedding disabled or insufficient RAM")
     if _model is None:
         from sentence_transformers import SentenceTransformer
         _model = SentenceTransformer(MODEL_NAME, device="cpu")
@@ -174,7 +237,6 @@ def occurrences(segs, ref):
         su = ref.surah_by_name(s.get("surah"))
         ayah_val = s.get("ayah")
         if not su or ayah_val is None:
-            # مسار احتياطي: إذا كان المقطع بلا وسم سورة/آية (مثل التفريغ الحر أو المعدل يدويًا)
             w = norm_words(s.get("text", ""))
             if w:
                 out.append({
@@ -199,7 +261,7 @@ def occurrences(segs, ref):
 
         last = out[-1] if out else None
         if not last or (last["o"], last["a"]) != (o, a):
-            last = {"o": o, "a": a, "start": st_t, "end": en_t, "seen": set(), "raw_words": set()}
+            last = {"o": o, "a": a, "start": st_t, "end": en_t, "seen": set()}
             out.append(last)
         last["end"] = max(last["end"], en_t)
 
@@ -208,7 +270,6 @@ def occurrences(segs, ref):
         if hit:
             last["seen"].update(range(hit[0], hit[1] + 1))
         elif w:
-            # مطابقة مرنة لكلمات الآية عند وجود اختلاف بسيط أو دمج جزئي
             ayah_w = ref.ayah_norm_words(o, a)
             lo = span[0]
             w_set = set(w)
@@ -263,9 +324,19 @@ def scores(query, occ, ref):
             else:
                 out[k] = sim[k]
         return out, "semantic"
-    except (ImportError, OSError):
-        qw = {stem(w) for w in norm_words(query)}
-        return {k: len(qw & {stem(w) for w in text_map[k].split()}) / max(len(qw), 1) for k in keys}, "literal"
+    except (ImportError, OSError, MemoryError):
+        base_qw, exp_qw = expand_query_stems(query)
+        out = {}
+        for k in keys:
+            doc_stems = {stem(w) for w in text_map[k].split()}
+            exact_hits = len(base_qw & doc_stems)
+            concept_hits = len(exp_qw & doc_stems)
+            if concept_hits == 0:
+                out[k] = 0.0
+            else:
+                # ترجيح المطابقة المباشرة مع دعم المرادفات والمفاهيم القرآنية
+                out[k] = min(1.0, (exact_hits * 1.0 + (concept_hits - exact_hits) * 0.65) / max(len(base_qw), 1))
+        return out, "smart"
 
 
 def recommend(req, segs, ref):
@@ -279,7 +350,7 @@ def recommend(req, segs, ref):
     for x in occ:
         k = (x["o"], x["a"]) if x["o"] is not None else ("raw", x["raw_idx"])
         score, dur = sc[k], x["end"] - x["start"]
-        if (mode == "literal" and score == 0) or not req.min_s <= dur <= req.max_s:
+        if score <= 0 or not req.min_s <= dur <= req.max_s:
             continue
         before = max([en for _, en in valid_bounds if en <= x["start"] + 0.01], default=0)
         after = min([st for st, _ in valid_bounds if st >= x["end"] - 0.01], default=x["end"] + req.pad)

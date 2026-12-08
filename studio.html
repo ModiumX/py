@@ -486,6 +486,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
         <span class="hint">أقصى كلمات للمقطع:</span>
         <input type="number" id="maxWordsInp" min="1" max="30" value="5" inputmode="numeric" style="width:68px;min-height:34px">
         <button class="btn small primary" id="shortenBtn" type="button">✂ تقصير الكل</button>
+        <button class="btn small good" id="cleanRepBtn" type="button" title="دمج تكرارات القارئ المتتالية في مقطع واحد نظيف">✨ تحسين التكرار</button>
       </div>
       <div class="seg-list" id="segList" style="margin-top:0"></div>
     </div>
@@ -1365,6 +1366,45 @@ function shortenSegments(maxWords) {
 }
 $('shortenBtn').addEventListener('click', () => shortenSegments($('maxWordsInp').value));
 window.__shortenSegments = shortenSegments;
+function normAr(s) {
+  return String(s || '')
+    .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u08D3-\u08FF\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ').trim();
+}
+function cleanRepeats() {
+  if (S.segments.length < 2) { toast('لا توجد مقاطع كافية لتحسين التكرار.'); return 0; }
+  const before = S.segments.length, out = [];
+  for (const cur of S.segments) {
+    if (!out.length) { out.push({ ...cur }); continue; }
+    const prev = out[out.length - 1];
+    const gap = cur.start - prev.end;
+    if (gap > 3.5) { out.push({ ...cur }); continue; }
+    const pw = normAr(prev.text).split(' ').filter(Boolean);
+    const cw = normAr(cur.text).split(' ').filter(Boolean);
+    const sameAyah = prev.surah && cur.surah && prev.surah === cur.surah && prev.ayah != null && prev.ayah === cur.ayah;
+    const isSame = pw.join(' ') === cw.join(' ');
+    const isPrefix = pw.length > 0 && cw.length >= pw.length && pw.every((w, i) => cw[i] === w);
+    const isSuffix = cw.length > 0 && pw.length >= cw.length && cw.every((w, i) => pw[pw.length - cw.length + i] === w);
+    if (isSame || isPrefix || isSuffix || sameAyah) {
+      prev.end = round2(Math.max(prev.end, cur.end));
+      if (isPrefix || (sameAyah && cw.length > pw.length && !isSuffix)) {
+        prev.text = cur.text;
+      }
+      delete prev.word_starts;
+    } else {
+      out.push({ ...cur });
+    }
+  }
+  const merged = before - out.length;
+  if (!merged) { toast('لم يُعثر على تكرارات متتالية تحتاج لتحسين ✓'); return 0; }
+  mutate(() => { S.segments = out; S.selSeg = Math.min(Math.max(0, S.selSeg), out.length - 1); });
+  if (S.selSeg >= 0) selectSeg(S.selSeg, false);
+  toast(`تم تحسين التكرار ودمج ${merged} مقطع متكرر (${before} ← ${out.length}) ✓`);
+  return merged;
+}
+$('cleanRepBtn').addEventListener('click', cleanRepeats);
+window.__cleanRepeats = cleanRepeats;
 
 /* ====================== تنسيق النصوص (الرئيسي + الثابتة) ====================== */
 function textLabel(t) { return Number(t.id) === 0 ? '📝 النص الرئيسي' : '📌 ' + String(t.text || 'نص').slice(0, 22); }
@@ -2353,6 +2393,7 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
         <span class="hint">✂ تقصير الكلام (عدد الكلمات في المقطع):</span>
         <input id="aiqW" type="number" min="1" max="30" value="5" inputmode="numeric" style="width:68px;min-height:34px">
         <button class="btn small primary" id="aiqShorten" type="button">تقصير كل المقاطع</button>
+        <button class="btn small good" id="aiqCleanRep" type="button">✨ تحسين التكرار</button>
       </div>
       <div class="ai-player" id="aiqPlayerBox">
         <div class="row" style="justify-content:space-between">
@@ -2452,8 +2493,9 @@ g('S').onclick=()=>run(g('S'), '⏳ جاري البحث…', '🔍 بحث ذكي
   const mc=g('ModeChip');
   if(d.mode){
     mc.style.display='inline-flex';
-    mc.className='chip '+(d.mode==='semantic'?'ok':'busy');
-    mc.textContent=d.mode==='semantic'?'بحث بالمعنى ✓':'مطابقة نصية';
+    const isSmart = d.mode==='semantic'||d.mode==='smart';
+    mc.className='chip '+(isSmart?'ok':'busy');
+    mc.textContent=d.mode==='semantic'?'بحث دلالي ✓':(d.mode==='smart'?'بحث ذكي بالمعنى ✓':'مطابقة نصية');
   }
   if(!last.length){
     el('div','ai-msg warn','لم يتم العثور على نتائج مطابقة لـ «'+d.topic+'» ضمن المدة المحددة ('+max_s+' ث) في التسجيل الحالي.');
@@ -2514,6 +2556,7 @@ g('A').onclick=()=>run(g('A'), '⏳ جاري المراجعة…', '🩺 مرا�
 });
 
 g('Shorten').onclick=()=>{ if(window.__shortenSegments) window.__shortenSegments(g('W').value); };
+g('CleanRep').onclick=()=>{ if(window.__cleanRepeats) window.__cleanRepeats(); };
 g('R').onclick=()=>run(g('R'), '⏳ جاري الاستعادة…', '↺ العودة للأصل', async()=>{
   await post('restore');
   reload();
