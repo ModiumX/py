@@ -1433,9 +1433,10 @@ try:
     BOTTA_LOCAL_MIN_MB = int(os.getenv("BOTTA_LOCAL_MIN_MB", "700"))
 except ValueError:
     BOTTA_LOCAL_MIN_MB = 700
-_botta_local = {"llm": None}
-_botta_local_lock = __import__("threading").Lock()
-_botta_infer_lock = __import__("threading").Lock()   # llama.cpp لا يدعم طلبين متوازيين على نفس النموذج
+import threading, time
+_botta_local = {"llm": None, "status": "idle", "error": ""}
+_botta_local_lock = threading.Lock()
+_botta_infer_lock = threading.Lock()   # llama.cpp لا يدعم طلبين متوازيين على نفس النموذج
 
 
 def _botta_local_enabled():
@@ -1483,8 +1484,38 @@ def _botta_local_model():
             if not path:
                 from huggingface_hub import hf_hub_download
                 path = hf_hub_download(BOTTA_LOCAL_REPO, BOTTA_LOCAL_FILE)
-            _botta_local["llm"] = Llama(model_path=path, n_ctx=4096, n_threads=2, verbose=False)
+            t0 = time.time()
+            _botta_local["llm"] = Llama(model_path=path, n_ctx=2048, n_threads=2, verbose=False)
+            print(f"[botta] local model loaded in {time.time() - t0:.1f}s: {path}", flush=True)
         return _botta_local["llm"]
+
+
+
+def _botta_warm():
+    """تحميل النموذج في الخلفية أول ما تُفتح الصفحة حتى لا ينتظر أول رد."""
+    if BOTTA_URL or not _botta_local_enabled() or _botta_local["status"] in ("loading", "ready"):
+        return
+    _botta_local["status"], _botta_local["error"] = "loading", ""
+
+    def run():
+        try:
+            _botta_local_model()
+            _botta_local["status"] = "ready"
+        except Exception as e:  # noqa: BLE001
+            _botta_local["status"], _botta_local["error"] = "error", str(e)[:200]
+            print("[botta] local model failed:", repr(e), flush=True)
+    threading.Thread(target=run, daemon=True).start()
+
+
+BOTTA_SYSTEM_LOCAL = """You are botta, a friendly assistant inside a Quran video studio. Chat naturally in short Egyptian Arabic. You can also control the studio.
+Reply with JSON only: {"reply":"...","actions":[{"name":"...","args":{...}}]}. If it is just chat, actions is [].
+Segment numbers start at 1; times are in seconds. Never invent segment numbers. If unclear, ask one short question.
+Actions: select_segment{number}; set_segment_text{number,text}; set_segment_times{number,start,end}; delete_segment{number}; merge_segments{number}; split_segment{number,time}; add_segment{text,start,end}; undo; redo; play; pause; seek{time}; play_segment{number}; shorten_segments{max_words}; clean_repeats; sync_repeats; audit; verify_fix; set_text_style{field,value|delta} (fields: font_size,outline_size,glow_size,x_ratio,y_ratio,text_hex,outline_hex,glow_hex; colors as #rrggbb); set_option{id,value} (ids: design=يوتيوب|تيك توك, quality=HD|FullHD|2K|4K, fps, textFx=none|fade|slide_up|slide_down, imgFx=none|zoom_in|zoom_out, ambFx=none|snow|rain|confetti|bubbles|fireflies|leaves); add_text{text}; search_ayat{query}; generate_video; restore_original."""
+
+
+def _botta_compact_state(s):
+    keep = {k: s.get(k) for k in ("segments_count", "selected", "playhead", "playing", "audio_seconds", "selected_segment") if k in s}
+    return json.dumps(keep, ensure_ascii=False)[:500]
 
 
 class BottaIn(BaseModel):
@@ -1514,16 +1545,24 @@ def _botta_extract(text):
 
 def _botta_call_llm(req):
     local = not BOTTA_URL
-    state_txt = json.dumps(req.state, ensure_ascii=False)[:1800 if local else 4000]
-    msgs = [{"role": "system", "content": BOTTA_SYSTEM + "\nحالة الاستديو الآن: " + state_txt}]
-    for h in req.history[-(4 if local else 8):]:
+    if local:
+        msgs = [{"role": "system", "content": BOTTA_SYSTEM_LOCAL + "\nStudio state: " + _botta_compact_state(req.state)}]
+        hist = req.history[-2:]
+    else:
+        state_txt = json.dumps(req.state, ensure_ascii=False)[:4000]
+        msgs = [{"role": "system", "content": BOTTA_SYSTEM + "\nحالة الاستديو الآن: " + state_txt}]
+        hist = req.history[-8:]
+    for h in hist:
         role = "assistant" if h.get("role") in ("assistant", "bot") else "user"
-        msgs.append({"role": role, "content": str(h.get("content", ""))[:400]})
+        msgs.append({"role": role, "content": str(h.get("content", ""))[:300]})
     msgs.append({"role": "user", "content": req.message})
     if local:
         llm = _botta_local_model()
+        t0 = time.time()
         with _botta_infer_lock:
-            out = llm.create_chat_completion(messages=msgs, temperature=0.2, max_tokens=400)
+            out = llm.create_chat_completion(messages=msgs, temperature=0.2, max_tokens=250)
+        print(f"[botta] local reply in {time.time() - t0:.1f}s", flush=True)
+        _botta_local["status"] = "ready"
         return _botta_extract(out["choices"][0]["message"]["content"])
     body = json.dumps({"model": BOTTA_MODEL, "messages": msgs, "temperature": 0.2,
                        "max_tokens": 600, "stream": False}).encode("utf-8")
@@ -1579,7 +1618,10 @@ def build_router(get_state, get_surahs, get_duration):
 
     @router.get("/botta/status")
     async def botta_status():
-        return {"llm": _botta_enabled(), "model": _botta_model_label() if _botta_enabled() else None}
+        if _botta_local_enabled() and not BOTTA_URL:
+            _botta_warm()
+        return {"llm": _botta_enabled(), "model": _botta_model_label() if _botta_enabled() else None,
+                "state": "ready" if BOTTA_URL else _botta_local["status"], "error": _botta_local["error"]}
 
     @router.post("/botta")
     async def botta(req: BottaIn):

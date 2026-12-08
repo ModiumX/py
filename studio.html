@@ -2958,13 +2958,14 @@ async function handle(text){
   await statusP;
   let plan=null;
   if(llmOn){
-    const thinking=add('bot','…');
+    const thinking=add('bot','⏳ botta بيفكّر… (النموذج الصغير ممكن ياخد لحد دقيقة)');
+    const ctl=new AbortController(), tmo=setTimeout(()=>ctl.abort(),120000);
     try{
-      const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,history:hist.slice(-9,-1),state:window.__botta.state()})});
+      const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},signal:ctl.signal,body:JSON.stringify({message:text,history:hist.slice(-9,-1),state:window.__botta.state()})});
       const d=await r.json().catch(()=>({}));
       if(r.ok&&d.source==='llm'&&(d.reply||(d.actions||[]).length)) plan=d;
     }catch(_){}
-    thinking.remove();
+    clearTimeout(tmo); thinking.remove();
     if(!plan) add('bot err','النموذج ما ردّش (تأكد من الإعدادات أو الاتصال). هجرّب الأوامر الجاهزة.');
   }
   if(!plan) plan=rules(text);
@@ -2985,10 +2986,17 @@ sendB.addEventListener('click',send);
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault(); send();}});
 $('btSug').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{inp.value=b.dataset.t; send();}));
 add('bot','أهلًا، أنا botta 👋 قولّي عايز تعمل إيه في الاستديو. اكتب «مساعدة» لو عايز تشوف الأوامر.');
-const statusP=fetch('/ai/botta/status').then(r=>r.ok?r.json():null).then(d=>{
-  if(d&&d.llm){llmOn=true; modeChip.textContent='🧠 '+d.model; modeChip.className='chip ok';}
-  else{modeChip.textContent='⚠ غير متصل بنموذج AI'; modeChip.className='chip busy';}
-}).catch(()=>{});
+const showStatus=d=>{
+  if(!d||!d.llm){modeChip.textContent='⚠ غير متصل بنموذج AI'; modeChip.className='chip busy'; return;}
+  llmOn=true;
+  if(d.state==='loading'){modeChip.textContent='⏳ بيحمّل '+d.model; modeChip.className='chip busy';}
+  else if(d.state==='error'){modeChip.textContent='⚠ تعذّر تحميل النموذج'; modeChip.className='chip err'; modeChip.title=d.error||'';}
+  else{modeChip.textContent='🧠 '+d.model; modeChip.className='chip ok';}
+};
+const pollStatus=async()=>{
+  try{ const r=await fetch('/ai/botta/status'); const d=r.ok?await r.json():null; showStatus(d); if(d&&d.llm&&d.state==='loading') setTimeout(pollStatus,4000); }catch(_){}
+};
+const statusP=pollStatus();
 })();
 </script>
 </body>
