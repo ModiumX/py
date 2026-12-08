@@ -588,6 +588,17 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
           <label class="chk"><input type="checkbox" id="imgFade"> مزج تدريجي بين الصور (يعمل مع الصور فقط)</label>
           <p class="hint" style="margin-bottom:0">تظهر في المعاينة وتُطبَّق عند التوليد. تخص الصور فقط.</p>
         </div>
+        <div class="box">
+          <h4>🌨️ تأثير جوّي فوق الفيديو</h4>
+          <select id="ambFx">
+            <option value="none">بدون</option><option value="snow">❄️ ثلج</option><option value="rain">🌧️ مطر</option>
+            <option value="confetti">🎉 كونفيتي</option><option value="bubbles">🫧 فقاعات</option>
+            <option value="fireflies">✨ يراعات</option><option value="leaves">🍂 أوراق خريف</option>
+          </select>
+          <div class="fmt-head"><label class="lbl">الكثافة</label><strong id="ambIntV">60</strong></div>
+          <input type="range" id="ambInt" min="10" max="100" value="60">
+          <p class="hint" style="margin-bottom:0">تظهر في المعاينة وتُدمج في الفيديو عند التوليد (فوق الخلفية والنصوص).</p>
+        </div>
       </div>
 
       <!-- ===== النظام ===== -->
@@ -1996,7 +2007,7 @@ async function startGenerate() {
   const fd = new FormData();
   fd.append('output_filename', $('outName').value || 'final_video.mp4'); fd.append('design', $('design').value); fd.append('quality', $('quality').value);
   fd.append('fps', $('fps').value || '30'); fd.append('scale_mode', $('scaleMode').value); fd.append('video_mode', $('videoMode').value); fd.append('video_clip_duration', $('clipDur').value || '20');
-  fd.append('text_effect', $('textFx').value); fd.append('text_effect_dur', $('textFxDur').value || '0.4'); fd.append('image_effect', $('imgFx').value); fd.append('image_fade', $('imgFade').checked ? 'true' : 'false'); fd.append('bloom', $('bloom').value || '0');
+  fd.append('text_effect', $('textFx').value); fd.append('text_effect_dur', $('textFxDur').value || '0.4'); fd.append('image_effect', $('imgFx').value); fd.append('image_fade', $('imgFade').checked ? 'true' : 'false'); fd.append('bloom', $('bloom').value || '0'); fd.append('ambiance_fx', $('ambFx').value); fd.append('ambiance_intensity', $('ambInt').value || '60');
   if (S.dirty) { clearTimeout(S.saveTimer); await saveSegments(); }   // تأكد أن آخر تعديلات المقاطع محفوظة قبل التوليد
   setGenBusy(true); $('genFill').style.width = '0%'; $('genFill').textContent = '0%'; $('genLabel').textContent = 'جاري رسم النصوص كما في المعاينة...';
   try {
@@ -2105,6 +2116,151 @@ loadAsrModels().then(pollAsr);
  tick();
  addEventListener('beforeunload',function(e){if(busy&&!window.__vgNoReset){e.preventDefault();e.returnValue=''}});
 })();
+</script>
+<script>
+/* معاينة التأثيرات الجوّية (ثلج، مطر، كونفيتي، فقاعات، يراعات، أوراق خريف)
+   نفس معادلات ambiance.py: حركة دورية كل 8 ثوانٍ. تُرسم فوق المسرح بدون التأثير على الأحداث. */
+(function () {
+  var T = 8, TAU = Math.PI * 2;
+  function rng(seed) {
+    return function () {
+      seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+      var t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  var sprites = {};
+  function sprite(r, core, rgb) {
+    var key = r + '|' + core + '|' + rgb, c = sprites[key];
+    if (c) return c;
+    c = document.createElement('canvas'); c.width = c.height = r * 2 + 2;
+    var g = c.getContext('2d'), gr = g.createRadialGradient(r + 1, r + 1, r * core, r + 1, r + 1, r);
+    gr.addColorStop(0, 'rgba(' + rgb + ',1)'); gr.addColorStop(1, 'rgba(' + rgb + ',0)');
+    g.fillStyle = gr; g.fillRect(0, 0, c.width, c.height);
+    return (sprites[key] = c);
+  }
+  function build(kind, w, h, intensity) {
+    var R = rng(11), U = function (a, b) { return a + (b - a) * R(); }, I = function (a, b) { return Math.floor(U(a, b)); };
+    var u = Math.min(w, h) / 1080, m = 80 * u, sx = w + 2 * m, sy = h + 2 * m;
+    var k = Math.max(0.1, intensity / 60) * (w * h) / (1080 * 1920);
+    var cnt = function (b) { return Math.max(1, Math.floor(b * k)); };
+    var kyFor = function (sp) { return Math.max(1, Math.round(sp * T / sy)); };
+    var sign = function () { return R() < 0.5 ? -1 : 1; };
+    var P = [], i, N, o;
+    var rgba = function (c, a) { return 'rgb(' + Math.round(c[0] * a) + ',' + Math.round(c[1] * a) + ',' + Math.round(c[2] * a) + ')'; };
+
+    if (kind === 'snow') {
+      N = cnt(260);
+      for (i = 0; i < N; i++) P.push({ x0: U(0, sx), y0: U(0, sy), r: Math.max(1, Math.round(U(2, 7) * u)), ky: kyFor(U(70, 170) * u), amp: U(10, 40) * u, ns: I(1, 3), ph: U(0, TAU), lv: I(3, 8) });
+      return function (g, p) {
+        g.globalCompositeOperation = 'lighter';
+        P.forEach(function (o) {
+          var y = ((o.y0 + o.ky * p * sy) % sy + sy) % sy - m, x = ((o.x0 + o.amp * Math.sin(TAU * o.ns * p + o.ph)) % sx + sx) % sx - m;
+          g.globalAlpha = o.lv / 7; g.drawImage(sprite(o.r, 0.45, '255,255,255'), x - o.r, y - o.r);
+        }); g.globalAlpha = 1;
+      };
+    }
+    if (kind === 'rain') {
+      N = cnt(480);
+      for (i = 0; i < N; i++) P.push({ x0: U(0, sx), y0: U(0, sy), ln: U(40, 110) * u, ky: kyFor(U(1100, 1900) * u), a: U(0.35, 0.9) });
+      var wd = Math.max(1, 1.6 * u), vx = sx / T;
+      return function (g, p) {
+        g.globalCompositeOperation = 'lighter'; g.lineWidth = wd; g.lineCap = 'round';
+        P.forEach(function (o) {
+          var y = ((o.y0 + o.ky * p * sy) % sy + sy) % sy - m, x = ((o.x0 + p * sx) % sx + sx) % sx - m;
+          var vy = o.ky * sy / T, n = Math.hypot(vx, vy);
+          g.strokeStyle = rgba([190, 205, 235], o.a);
+          g.beginPath(); g.moveTo(x, y); g.lineTo(x - vx / n * o.ln, y - vy / n * o.ln); g.stroke();
+        });
+      };
+    }
+    if (kind === 'confetti' || kind === 'leaves') {
+      var leaf = kind === 'leaves';
+      var pal = leaf ? [[214, 90, 30], [230, 140, 30], [180, 60, 25], [200, 170, 40], [140, 70, 30]]
+                     : [[255, 80, 90], [255, 200, 60], [80, 200, 120], [70, 150, 255], [200, 100, 255], [255, 140, 60]];
+      N = cnt(leaf ? 50 : 120);
+      for (i = 0; i < N; i++) P.push({
+        x0: U(0, sx), y0: U(0, sy), size: (leaf ? U(14, 26) : U(9, 17)) * u,
+        ky: kyFor((leaf ? U(90, 200) : U(170, 330)) * u), amp: (leaf ? U(50, 140) : U(30, 80)) * u,
+        ns: I(1, 3), ph: U(0, TAU), nr: (leaf ? I(1, 3) : I(1, 4)) * sign(), nf: leaf ? I(1, 3) : I(1, 4),
+        ph2: U(0, TAU), col: pal[I(0, pal.length)]
+      });
+      return function (g, p) {
+        g.globalCompositeOperation = 'lighter';
+        P.forEach(function (o) {
+          var y = ((o.y0 + o.ky * p * sy) % sy + sy) % sy - m, x = ((o.x0 + o.amp * Math.sin(TAU * o.ns * p + o.ph)) % sx + sx) % sx - m;
+          var th = TAU * o.nr * p + o.ph, fl = Math.cos(TAU * o.nf * p + o.ph2), c = Math.cos(th), s = Math.sin(th);
+          var a = o.size, b = o.size * (leaf ? 0.5 : 0.55) * fl, sh = 0.55 + 0.45 * Math.abs(fl), pts = [], t;
+          if (leaf) { for (t = 0; t < 12; t++) pts.push([a * Math.cos(TAU * t / 12), b * Math.sin(TAU * t / 12)]); }
+          else pts = [[-a, -b], [a, -b], [a, b], [-a, b]];
+          g.fillStyle = rgba(o.col, sh); g.beginPath();
+          pts.forEach(function (q, j) { var X = x + q[0] * c - q[1] * s, Y = y + q[0] * s + q[1] * c; j ? g.lineTo(X, Y) : g.moveTo(X, Y); });
+          g.closePath(); g.fill();
+        });
+      };
+    }
+    if (kind === 'bubbles') {
+      N = cnt(45);
+      for (i = 0; i < N; i++) P.push({ x0: U(0, sx), y0: U(0, sy), r: U(8, 38) * u, ky: kyFor(U(90, 220) * u), amp: U(15, 45) * u, ns: I(1, 3), ph: U(0, TAU), a: U(0.45, 0.95) });
+      var bw = Math.max(1, 2 * u);
+      return function (g, p) {
+        g.globalCompositeOperation = 'lighter'; g.lineWidth = bw;
+        P.forEach(function (o) {
+          var y = ((o.y0 - o.ky * p * sy) % sy + sy) % sy - m, x = ((o.x0 + o.amp * Math.sin(TAU * o.ns * p + o.ph)) % sx + sx) % sx - m;
+          g.strokeStyle = rgba([170, 210, 245], o.a); g.beginPath(); g.arc(x, y, o.r, 0, TAU); g.stroke();
+          g.fillStyle = rgba([210, 235, 255], o.a); g.beginPath(); g.arc(x - o.r * 0.45, y - o.r * 0.45, Math.max(1, o.r * 0.18), 0, TAU); g.fill();
+        });
+      };
+    }
+    if (kind === 'fireflies') {
+      N = cnt(50);
+      for (i = 0; i < N; i++) P.push({ x0: U(0, w), y0: U(0, h), ax: U(30, 110) * u, ay: U(20, 80) * u, n1: I(1, 3), n2: I(1, 3), p1: U(0, TAU), p2: U(0, TAU), p3: U(0, TAU), nb: I(1, 4), r: Math.max(4, Math.round(U(14, 34) * u)) });
+      return function (g, p) {
+        g.globalCompositeOperation = 'lighter';
+        P.forEach(function (o) {
+          var x = o.x0 + o.ax * Math.sin(TAU * o.n1 * p + o.p1), y = o.y0 + o.ay * Math.sin(TAU * o.n2 * p + o.p2);
+          var b = Math.pow(0.5 + 0.5 * Math.sin(TAU * o.nb * p + o.p3), 2);
+          if (b < 0.07) return;
+          g.globalAlpha = b; g.drawImage(sprite(o.r, 0, '255,235,120'), x - o.r, y - o.r);
+          g.globalAlpha = 0.4 + 0.6 * b; g.fillStyle = 'rgb(255,250,200)'; g.beginPath(); g.arc(x, y, Math.max(1, o.r * 0.14), 0, TAU); g.fill();
+        }); g.globalAlpha = 1;
+      };
+    }
+    return null;
+  }
+
+  /* يربط مسرحًا (stage) + قائمة اختيار + شريط كثافة بالمعاينة */
+  function attach(stage, sel, rangeEl) {
+    if (!stage || !sel) return;
+    var cv = document.createElement('canvas');
+    cv.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;z-index:3;pointer-events:none;display:none';
+    stage.appendChild(cv);
+    var g = cv.getContext('2d'), draw = null, raf = 0, t0 = performance.now();
+    function rebuild() {
+      var w = stage.clientWidth || 360, h = stage.clientHeight || 640;
+      cv.width = w; cv.height = h;
+      var kind = sel.value;
+      draw = kind && kind !== 'none' ? build(kind, w, h, rangeEl ? +rangeEl.value : 60) : null;
+      cv.style.display = draw ? 'block' : 'none';
+      if (draw && !raf) raf = requestAnimationFrame(tick);
+    }
+    function tick(now) {
+      raf = 0; if (!draw) return;
+      g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, cv.width, cv.height);
+      draw(g, (((now - t0) / 1000) % T) / T);
+      raf = requestAnimationFrame(tick);
+    }
+    sel.addEventListener('change', rebuild);
+    if (rangeEl) rangeEl.addEventListener('input', rebuild);
+    if (window.ResizeObserver) new ResizeObserver(function () { if (draw) rebuild(); }).observe(stage);
+    rebuild();
+  }
+  window.Ambiance = { attach: attach };
+})();
+
+Ambiance.attach(document.getElementById('stage'), document.getElementById('ambFx'), document.getElementById('ambInt'));
+document.getElementById('ambInt').addEventListener('input', function(){ document.getElementById('ambIntV').textContent = this.value; });
 </script>
 </body>
 </html>

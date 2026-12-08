@@ -33,6 +33,7 @@ if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 import transcript_filter
 import asr
+import ambiance
 
 try:
     import yt_dlp
@@ -1542,6 +1543,19 @@ def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[
         idx = add_input(ex["png"])
         overlay(f"[{idx}:v]", f"x={ex['x']}:y={ex['y']}")
 
+    # ---- تأثير جوّي (ثلج/مطر/...): حلقة مرسومة مسبقًا تُدمج بوضع screen (بصيغة RGB) قبل التوهج ----
+    amb = c.get("amb")
+    if amb:
+        _o = (f0 % amb["n"]) / fps                      # موضع هذه الدفعة داخل الحلقة
+        _out = "gbrp" if int(c.get("bloom", 0) or 0) > 0 else "yuv420p"
+        aidx = add_input(amb["path"], ["-stream_loop", "-1"])
+        count["lab"] += 1
+        nxt = f"[o{count['lab']}]"
+        parts.append(f"[{aidx}:v]trim=start={_o:.4f},setpts=PTS-STARTPTS,format=gbrp[amb{aidx}]")
+        parts.append(f"{cur}format=gbrp[ambb{aidx}]")
+        parts.append(f"[ambb{aidx}][amb{aidx}]blend=all_mode=screen:shortest=1,format={_out}{nxt}")
+        cur = nxt
+
     # ---- توهج (Bloom) على الفيديو كله: خلفية + نصوص معًا ----
     bloom = int(c.get("bloom", 0) or 0)
     if bloom > 0:
@@ -1910,6 +1924,18 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         else:
             msg = f"FFmpeg فشل ({where}). التفاصيل: " + (err[-6000:] or f"رمز الخروج: {rc}")
         state.generation_status = {"status": "failed", "message": msg, "filename": output_filename}
+
+    # ---- تأثير جوّي: نرسم حلقة 8 ثوانٍ مرة واحدة ثم تُكرَّر في كل الدفعات ----
+    amb_kind = fx.get("ambiance_fx", "none")
+    if amb_kind in ambiance.KINDS and amb_kind != "none":
+        state.generation_status.update({"message": "جاري تحضير التأثير الجوّي..."})
+        try:
+            amb_path = os.path.join(run_temp_dir, "ambiance_loop.mkv")
+            amb_n = await asyncio.to_thread(ambiance.render_loop, amb_kind, width, height, fps, amb_path,
+                                            int(fx.get("ambiance_intensity", 60) or 60))
+            ctx["amb"] = {"path": amb_path.replace("\\", "/"), "n": amb_n}
+        except Exception as e:
+            print(f"[التأثير الجوّي] تعذّر التحضير، سيُتجاهل: {e}")
 
     try:
         for ci, (f0, f1) in enumerate(chunks):
@@ -3249,6 +3275,8 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
     image_effect: Literal["none", "zoom_in", "zoom_out", "pan_left", "pan_right"] = Form("none", description="حركة الصور (Ken Burns)"),
     image_fade: bool = Form(False, description="ظهور/اختفاء تدريجي للصور"),
     bloom: int = Form(0, ge=0, le=100, description="شدة التوهج (Bloom) على الفيديو كله (0 = بدون)"),
+    ambiance_fx: Literal["none", "snow", "rain", "confetti", "bubbles", "fireflies", "leaves"] = Form("none", description="تأثير جوّي فوق الفيديو"),
+    ambiance_intensity: int = Form(60, ge=10, le=100, description="كثافة التأثير الجوّي"),
     use_overlays: bool = Form(False, description="استخدام صور النصوص المرسومة في الاستوديو (مطابقة للمعاينة)"),
 ):
     """
@@ -3282,7 +3310,7 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
     state.gen_task = None
     state.generation_status = {"status": "processing", "message": "Task accepted, preparing to generate...", "filename": output_filename}
     background_tasks.add_task(do_generate_video, state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration,
-                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade, "bloom": bloom, "use_overlays": use_overlays}, vip, charge)
+                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade, "bloom": bloom, "use_overlays": use_overlays, "ambiance_fx": ambiance_fx, "ambiance_intensity": ambiance_intensity}, vip, charge)
     
     return JSONResponse(
         status_code=202, 
