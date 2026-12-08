@@ -270,6 +270,30 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
   .toast{bottom:calc(88px + var(--sb))}
 }
 @media (max-width:380px){ .actions .btn .t{display:none} .actions{grid-template-columns:1fr 1fr 2fr} .actions #btnGenerate .t{display:inline} }
+
+/* ---------- المخرج القرآني الذكي ---------- */
+.ai-fab{position:fixed;bottom:16px;left:16px;z-index:34;border-radius:999px;padding:10px 16px;min-height:44px;background:linear-gradient(135deg,#3a5bd9,#4f8cff);border:1px solid #6fa3ff66;color:#fff;font-weight:700;box-shadow:0 8px 24px #000a;display:inline-flex;align-items:center;gap:8px}
+.ai-fab:hover{filter:brightness(1.08);border-color:#fff6}
+@media (max-width:900px){.ai-fab{bottom:calc(78px + var(--sb));left:12px;padding:9px 14px;font-size:13px}}
+.ai-sug{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.ai-sug button{background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:5px 11px;font-size:12px;color:var(--muted);transition:.15s}
+.ai-sug button:hover{border-color:var(--accent);color:var(--text)}
+.ai-bar{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.ai-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.ai-out{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.ai-msg{padding:10px 12px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);font-size:13px;line-height:1.7}
+.ai-msg.user{background:#2c46b033;border-color:#4f8cff55;color:#cfe0ff}
+.ai-msg.err{background:#e5534b1a;border-color:#e5534b66;color:#ffb4ae}
+.ai-msg.warn{background:#f0b42918;border-color:#f0b42955;color:#f0d28a}
+.ai-card{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.ai-card-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ai-card-head strong{font-size:14px;color:var(--text)}
+.ai-ayah{font-size:15px;line-height:1.9;color:#f3f5fc;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0}
+.ai-times{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.ai-times input{width:92px;min-height:34px;padding:4px 8px;text-align:center;direction:ltr}
+.ai-player{margin-top:10px;padding:10px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);display:none;flex-direction:column;gap:6px}
+.ai-player.on{display:flex}
+.ai-player audio{width:100%;height:36px}
 </style>
 </head>
 <body>
@@ -2262,47 +2286,195 @@ loadAsrModels().then(pollAsr);
 Ambiance.attach(document.getElementById('stage'), document.getElementById('ambFx'), document.getElementById('ambInt'));
 document.getElementById('ambInt').addEventListener('input', function(){ document.getElementById('ambIntV').textContent = this.value; });
 </script>
-<details id="aiq" dir="rtl" style="position:fixed;bottom:12px;left:12px;z-index:9999;width:min(360px,92vw);max-height:75vh;overflow:auto;background:#151a21;color:#eee;border:1px solid #3a4655;border-radius:12px;padding:10px">
-<summary>المخرج القرآني الذكي</summary>
-<textarea id="aiqQ" rows="2" style="width:100%" placeholder="اكتب مثلًا: طلع آيات العذاب وقولي من كام لكام"></textarea>
-<div>العدد <input id="aiqN" type="number" value="5" style="width:50px"> أقصى مدة (ث) <input id="aiqM" type="number" value="90" style="width:60px"></div>
-<button id="aiqS">إرسال</button> <button id="aiqA">مراجعة النصوص والتوقيت</button> <button id="aiqR">العودة للأصل</button>
-<audio id="aiqP" controls style="width:100%"></audio><div id="aiqO"></div></details>
+<button class="btn ai-fab" id="aiFab" type="button" title="البحث بالمعنى والمراجعة الذكية">✨ المخرج الذكي</button>
+
+<div class="sheet-bg" id="aiSheet">
+  <div class="sheet" role="dialog" aria-label="المخرج القرآني الذكي">
+    <div class="sheet-head">
+      <h2>✨ المخرج القرآني الذكي</h2>
+      <span class="chip" id="aiqModeChip" style="display:none"></span>
+      <button class="btn x" id="aiqClose" type="button" aria-label="إغلاق">✕</button>
+    </div>
+    <div class="sheet-body">
+      <textarea id="aiqQ" rows="2" placeholder="اكتب ما تبحث عنه، مثلًا: طلع آيات العذاب وقولي من كام لكام"></textarea>
+      <div class="ai-sug" id="aiqSug">
+        <button type="button" data-q="آيات العذاب">آيات العذاب</button>
+        <button type="button" data-q="آيات الرحمة">آيات الرحمة</button>
+        <button type="button" data-q="آيات الجنة">آيات الجنة</button>
+        <button type="button" data-q="الدعاء">الدعاء</button>
+      </div>
+      <div class="ai-bar">
+        <div><label class="lbl" style="margin-top:0">عدد النتائج</label><input id="aiqN" type="number" min="1" max="20" value="5" inputmode="numeric"></div>
+        <div><label class="lbl" style="margin-top:0">أقصى مدة للمقطع (ث)</label><input id="aiqM" type="number" min="5" max="600" value="90" inputmode="numeric"></div>
+      </div>
+      <div class="ai-actions">
+        <button class="btn good" id="aiqS" type="button" style="flex:1">🔍 بحث ذكي</button>
+        <button class="btn" id="aiqA" type="button">🩺 مراجعة النصوص والتوقيت</button>
+        <button class="btn danger" id="aiqR" type="button">↺ العودة للأصل</button>
+      </div>
+      <div class="ai-player" id="aiqPlayerBox">
+        <div class="row" style="justify-content:space-between">
+          <span class="hint" id="aiqNowPlaying">معاينة المقطع</span>
+          <button class="btn small" id="aiqStopBtn" type="button">⏹ إيقاف</button>
+        </div>
+        <audio id="aiqP" controls preload="metadata"></audio>
+      </div>
+      <div class="ai-out" id="aiqO"></div>
+    </div>
+  </div>
+</div>
+
 <script>(()=>{
-const g=id=>document.getElementById('aiq'+id),out=g('O'),pl=g('P');let stop=0;
-const el=(tag,text,p=out)=>{const e=document.createElement(tag);e.textContent=text;p.appendChild(e);return e};
-const post=async(u,b)=>{const r=await fetch('/ai/'+u,{method:'POST',headers:{'Content-Type':'application/json'},body:b&&JSON.stringify(b)});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'تعذر تنفيذ الطلب');return d};
-const run=async f=>{try{await f()}catch(e){out.textContent=e.message}};
-const reload=()=>{window.__vgNoReset=true;location.reload()};
-const play=(url,a,b)=>{stop=b;pl.onloadedmetadata=()=>{pl.currentTime=a;pl.play()};pl.src=url+'?t='+Date.now()};
-pl.ontimeupdate=()=>{if(stop&&pl.currentTime>=stop){pl.pause();stop=0}};
-let last=[];
-const tm=t=>{t=Math.round(t);return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
-const exportAll=async list=>{if(!list.length||!confirm('أقص '+list.length+' مقطع وأنزلهم في ملف واحد؟'))return;
- const r=await fetch('/ai/export-clips',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({clips:list.map(x=>({start:x.start,end:x.end}))})});
- if(!r.ok)throw Error('تعذر القص');const l=document.createElement('a');l.href=URL.createObjectURL(await r.blob());l.download='quran_clips.zip';l.click()};
-g('S').onclick=()=>run(async()=>{const msg=g('Q').value.trim();if(!msg)return;
- el('p','أنت: '+msg).style.color='#8fc7ff';g('Q').value='';
- const d=await post('chat',{message:msg});
- if(!d.topic){if(d.cut&&last.length)return exportAll(last);return el('p','قولي عايز آيات عن إيه، مثلًا: طلع آيات العذاب')}
- last=d.results;
- if(!last.length)return el('p','لم يتم العثور على هذا المعنى في التسجيل الحالي');
- el('p',`بحثت عن «${d.topic}»، ودي أقرب المقاطع:`);
- last.forEach((r,i)=>el('p',`${i+1}) ${r.surah} آية ${r.ayah}${r.ayah_to>r.ayah?' إلى '+r.ayah_to:''}: من ${tm(r.start)} لحد ${tm(r.end)}`));
- el('p',d.mode==='literal'?'تنبيه: النموذج الدلالي غير متاح، ودي مطابقة حرفية فقط.':'راجع المعنى بالسماع، فالترتيب تقريبي.');
- const found=last;el('button','قصهم كلهم').onclick=()=>run(()=>exportAll(found.filter(r=>!r.removed)));
- for(const r of d.results){const c=el('div','');c.style.cssText='border-top:1px solid #3a4655;padding:6px 0';
-  el('b',`${r.surah} — آية ${r.ayah}${r.ayah_to>r.ayah?' إلى '+r.ayah_to:''}`,c);el('p',r.text,c);
-  el('small',`الصلة ${r.score} · الكلمات المثبتة ${Math.round(r.coverage*100)}% ${r.warnings.join(' ')}`,c);
-  const row=el('div','البداية / النهاية (ث) ',c),mk=v=>{const i=el('input','',row);i.type='number';i.step=.1;i.value=v;i.style.width='80px';return i},a=mk(r.start),b=mk(r.end);a.onchange=()=>r.start=+a.value;b.onchange=()=>r.end=+b.value;
-  el('button','تشغيل',c).onclick=()=>play('/ai/audio',+a.value,+b.value);
-  el('button','مع 3 ث قبل وبعد',c).onclick=()=>play('/ai/audio',Math.max(0,a.value-3),+b.value+3);
-  el('button','اعتماد وقص',c).onclick=()=>confirm('قص هذا المقطع وإضافته للاستوديو؟')&&run(async()=>{await post('create-clips',{start:+a.value,end:+b.value});reload()});
-  el('button','استبعاد',c).onclick=()=>{r.removed=true;last=last.filter(x=>x!==r);c.remove()}}});
-g('A').onclick=()=>run(async()=>{const d=await post('audit-transcript');out.textContent='';el('b','عدد الملاحظات: '+d.issues.length);
- for(const x of d.issues){const c=el('div','');el('p',`[${x.level}] ${x.start} ث — ${x.text} — ${x.message}`,c);
-  el('button','تشغيل حولها',c).onclick=()=>play('/preview/audio',Math.max(0,x.start-2),x.start+4);el('button','تجاهل',c).onclick=()=>c.remove()}});
-g('R').onclick=()=>run(async()=>{await post('restore');reload()});
+const g=id=>document.getElementById('aiq'+id), out=g('O'), pl=g('P'), pbox=g('PlayerBox'), sheet=document.getElementById('aiSheet');
+let stop=0, last=[];
+const openAi=()=>sheet.classList.add('open');
+const closeAi=()=>sheet.classList.remove('open');
+document.getElementById('aiFab').addEventListener('click', openAi);
+g('Close').addEventListener('click', closeAi);
+sheet.addEventListener('pointerdown', e=>{if(e.target===sheet)closeAi();});
+g('Sug').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{g('Q').value=b.dataset.q; g('S').click();}));
+g('Q').addEventListener('keydown', e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault(); g('S').click();}});
+
+const el=(tag, cls, text, p=out)=>{
+  const e=document.createElement(tag);
+  if(cls) e.className=cls;
+  if(text!=null) e.textContent=text;
+  p.appendChild(e);
+  return e;
+};
+const setBusy=(btn, busy, label)=>{
+  [g('S'), g('A'), g('R')].forEach(b=>b.disabled=busy);
+  if(btn&&label) btn.textContent=label;
+};
+const post=async(u,b)=>{
+  const r=await fetch('/ai/'+u,{method:'POST',headers:{'Content-Type':'application/json'},body:b&&JSON.stringify(b)});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw Error(typeof d.detail==='string'?d.detail:(r.status===404?'خدمة المخرج الذكي غير مفعلة على السيرفر (تأكد من وجود ai_director.py)':'تعذر تنفيذ الطلب ('+r.status+')'));
+  return d;
+};
+const run=async(btn, busyTxt, origTxt, f)=>{
+  setBusy(btn, true, busyTxt);
+  try{ await f(); }
+  catch(e){ el('div','ai-msg err', e.message); }
+  finally{ setBusy(btn, false, origTxt); }
+};
+const reload=()=>{window.__vgNoReset=true; location.reload();};
+
+const play=(url,a,b,label)=>{
+  const mainAudio=document.getElementById('audio');
+  if(mainAudio && !mainAudio.paused) mainAudio.pause();
+  stop=b;
+  pbox.classList.add('on');
+  g('NowPlaying').textContent=(label||'معاينة المقطع')+' ('+tm(a)+' → '+tm(b)+')';
+  const seekAndPlay=()=>{
+    try{ pl.currentTime=a; }catch(_){}
+    pl.play().catch(()=>{});
+  };
+  pl.onloadedmetadata=seekAndPlay;
+  pl.oncanplay=()=>{ if(Math.abs(pl.currentTime-a)>0.8) seekAndPlay(); };
+  pl.src=url+(url.includes('?')?'&':'?')+'t='+Date.now();
+};
+g('StopBtn').addEventListener('click',()=>{pl.pause(); stop=0;});
+pl.ontimeupdate=()=>{if(stop&&pl.currentTime>=stop){pl.pause(); stop=0;}};
+
+const tm=t=>{t=Math.max(0,Math.round(t||0)); return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');};
+
+const exportAll=async list=>{
+  if(!list.length) return;
+  if(!confirm('أقص '+list.length+' مقطع وأنزلهم في ملف مضغوط واحد؟')) return;
+  const r=await fetch('/ai/export-clips',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({clips:list.map(x=>({start:x.start,end:x.end}))})});
+  if(!r.ok){
+    const d=await r.json().catch(()=>({}));
+    throw Error(typeof d.detail==='string'?d.detail:'تعذر قص المقاطع');
+  }
+  const l=document.createElement('a');
+  l.href=URL.createObjectURL(await r.blob());
+  l.download='quran_clips.zip';
+  l.click();
+};
+
+g('S').onclick=()=>run(g('S'), '⏳ جاري البحث…', '🔍 بحث ذكي', async()=>{
+  const msg=g('Q').value.trim();
+  if(!msg){ el('div','ai-msg warn','اكتب ما تبحث عنه أولًا أو اختر من الاقتراحات أعلاه.'); return; }
+  const count=Math.max(1, Math.min(20, parseInt(g('N').value,10)||5));
+  const max_s=Math.max(5, Math.min(600, parseFloat(g('M').value)||90));
+  out.innerHTML='';
+  el('div','ai-msg user','أنت: '+msg);
+  const d=await post('chat',{message:msg, count, max_s});
+  if(!d.topic){
+    if(d.cut&&last.length) return exportAll(last);
+    el('div','ai-msg warn','وضّح الموضوع الذي تبحث عنه، مثلًا: «طلع آيات العذاب» أو «آيات الرحمة».');
+    return;
+  }
+  last=d.results||[];
+  const mc=g('ModeChip');
+  if(d.mode){
+    mc.style.display='inline-flex';
+    mc.className='chip '+(d.mode==='semantic'?'ok':'busy');
+    mc.textContent=d.mode==='semantic'?'بحث بالمعنى ✓':'مطابقة نصية';
+  }
+  if(!last.length){
+    el('div','ai-msg warn','لم يتم العثور على نتائج مطابقة لـ «'+d.topic+'» ضمن المدة المحددة ('+max_s+' ث) في التسجيل الحالي.');
+    return;
+  }
+  const hdr=el('div','ai-msg',`نتائج البحث عن «${d.topic}» (${last.length} مقطع):`);
+  if(d.mode==='literal'){
+    el('div','ai-msg warn','تنبيه: نموذج البحث الدلالي غير متاح على الخادم حاليًا، لذا النتائج تعتمد على تطابق الكلمات.');
+  }
+  const found=last;
+  const zipBtn=el('button','btn primary block','📦 قص وتنزيل جميع النتائج (ZIP)');
+  zipBtn.type='button';
+  zipBtn.onclick=()=>run(zipBtn,'⏳ جاري تجهيز ZIP…','📦 قص وتنزيل جميع النتائج (ZIP)',()=>exportAll(found.filter(r=>!r.removed)));
+
+  for(const r of last){
+    const c=el('div','ai-card');
+    const head=el('div','ai-card-head',null,c);
+    const title=r.surah+(r.ayah?` — آية ${r.ayah}${r.ayah_to>r.ayah?' إلى '+r.ayah_to:''}`:'');
+    el('strong',null,title,head);
+    el('span','chip ok','الصلة: '+Math.round((r.score||0)*100)+'%',head);
+    el('span','chip','التطابق: '+Math.round((r.coverage||0)*100)+'%',head);
+    el('p','ai-ayah',r.text,c);
+    if(r.warnings && r.warnings.length) el('div','hint',r.warnings.join(' · '),c);
+
+    const row=el('div','ai-times',null,c);
+    el('span',null,'من (ث):',row);
+    const a=el('input',null,null,row); a.type='number'; a.step='0.1'; a.value=r.start;
+    el('span',null,'إلى (ث):',row);
+    const b=el('input',null,null,row); b.type='number'; b.step='0.1'; b.value=r.end;
+    a.onchange=()=>{r.start=+a.value;}; b.onchange=()=>{r.end=+b.value;};
+
+    const btns=el('div','row',null,c);
+    const p1=el('button','btn small','▶ تشغيل',btns); p1.type='button'; p1.onclick=()=>play('/ai/audio',+a.value,+b.value,title);
+    const p2=el('button','btn small','↺ ±3ث',btns); p2.type='button'; p2.onclick=()=>play('/ai/audio',Math.max(0,+a.value-3),+b.value+3,title);
+    const cutB=el('button','btn small good','✂ اعتماد وقص',btns); cutB.type='button';
+    cutB.onclick=()=>confirm('قص هذا المقطع واعتماده داخل الاستوديو؟')&&run(cutB,'⏳ جاري القص…','✂ اعتماد وقص',async()=>{await post('create-clips',{start:+a.value,end:+b.value}); reload();});
+    const rmB=el('button','btn small danger','✕ استبعاد',btns); rmB.type='button';
+    rmB.onclick=()=>{r.removed=true; last=last.filter(x=>x!==r); c.remove();};
+  }
+});
+
+g('A').onclick=()=>run(g('A'), '⏳ جاري المراجعة…', '🩺 مراجعة النصوص والتوقيت', async()=>{
+  out.innerHTML='';
+  const d=await post('audit-transcript');
+  const list=d.issues||[];
+  el('div','ai-msg '+(list.length?'warn':''),'عدد الملاحظات المكتشفة: '+list.length+(list.length?'':' — كل المقاطع سليمة ✓'));
+  for(const x of list){
+    const c=el('div','ai-card');
+    const head=el('div','ai-card-head',null,c);
+    el('span','chip '+(x.level==='مؤكد'?'err':'busy'),x.level,head);
+    el('span','chip',tm(x.start)+' ('+Number(x.start).toFixed(1)+' ث)',head);
+    if(x.text) el('p','ai-ayah',x.text,c);
+    el('div','hint',x.message,c);
+    const btns=el('div','row',null,c);
+    const pb=el('button','btn small','▶ سماع الموضع',btns); pb.type='button'; pb.onclick=()=>play('/preview/audio',Math.max(0,x.start-2),x.start+4,'موضع الملاحظة');
+    const ig=el('button','btn small','تجاهل',btns); ig.type='button'; ig.onclick=()=>c.remove();
+  }
+});
+
+g('R').onclick=()=>run(g('R'), '⏳ جاري الاستعادة…', '↺ العودة للأصل', async()=>{
+  await post('restore');
+  reload();
+});
 })();</script>
 </body>
 </html>

@@ -638,7 +638,8 @@ class AppState:
     def busy(self) -> bool:
         return (self.generation_status.get("status") == "processing"
                 or self.asr_status.get("status") == "processing"
-                or self.yt_status.get("status") == "processing")
+                or self.yt_status.get("status") == "processing"
+                or bool(getattr(self, "ai_cutting", False)))
 
     def request_cancel(self):
         for kind, status in (("gen", self.generation_status), ("asr", self.asr_status), ("yt", self.yt_status)):
@@ -3147,7 +3148,10 @@ async def studio_save_segments(*, state: AppState = Depends(get_state), payload:
         cleaned.append(item)
     cleaned.sort(key=lambda x: x["start"])
     out_path = os.path.join(state.temp_dir, "studio_segments.json")
-    await asyncio.to_thread(lambda: json.dump(cleaned, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2))
+    def _write_segments():
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(cleaned, f, ensure_ascii=False, indent=2)
+    await asyncio.to_thread(_write_segments)
     state.json_file_path = out_path
     return {"saved": len(cleaned), "dropped": len(raw) - len(cleaned)}
 
