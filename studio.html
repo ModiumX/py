@@ -1387,6 +1387,7 @@ function cleanRepeatsLocal() {
     if (!out.length) { out.push({ ...cur }); continue; }
     const prev = out[out.length - 1];
     if (cur.start - prev.end > 3.5) { out.push({ ...cur }); continue; }
+    if (prev.ayah != null && cur.ayah != null && (String(prev.ayah) !== String(cur.ayah) || String(prev.surah || '') !== String(cur.surah || ''))) { out.push({ ...cur }); continue; }
     const pwRaw = splitWords(prev.text).map(x => x.w), cwRaw = splitWords(cur.text).map(x => x.w);
     const pw = pwRaw.map(normAr), cw = cwRaw.map(normAr);
     const isSame = pw.length > 0 && pw.join(' ') === cw.join(' ');
@@ -1452,7 +1453,8 @@ async function syncRepeats() {
     if (!out.length) { toast('تعذر استخراج مقاطع متزامنة.', true); return 0; }
     mutate(() => { S.segments = out; S.selSeg = 0; });
     selectSeg(0, false);
-    toast(`تمت مزامنة التكرارات مع الصوت (${d.before} ← ${d.after} مقطع) ✓ الآن يمكنك استخدام تقصير الكلام بدقة`);
+    const un = d.stats && d.stats.unmatched_words ? ` — كلمات منطوقة لم تُطابق نص المصحف: ${d.stats.unmatched_words}` : '';
+    toast(`تمت مزامنة التكرارات مع الصوت (${d.before} ← ${d.after} مقطع) ✓${un} (يمكنك التراجع بـ Ctrl+Z)`);
     return out.length;
   } catch (e) {
     toast(e.message, true);
@@ -1470,6 +1472,33 @@ window.__applyAiSegments = (segs, msg) => {
   mutate(() => { S.segments = out; S.selSeg = 0; });
   selectSeg(0, false);
   if (msg) toast(msg);
+};
+window.__applyIssueFix = (x) => {
+  if (!x) return false;
+  const eq = (a, b) => Math.abs((+a || 0) - (+b || 0)) < 0.011;
+  if (x.fix_seg) {
+    let i = -1;
+    if (x.match) i = S.segments.findIndex(s => eq(s.start, x.match.start) && String(s.text) === String(x.match.text));
+    if (i < 0 && typeof x.seg_idx === 'number' && S.segments[x.seg_idx]) i = x.seg_idx;
+    if (i < 0) { toast('لم أجد المقطع (تغيّر منذ الفحص)، أعد الفحص ثم طبّق.', true); return false; }
+    mutate(() => {
+      const ns = { ...S.segments[i], ...x.fix_seg, _id: S.segments[i]._id || uid++ };
+      if (!('word_starts' in x.fix_seg)) delete ns.word_starts;
+      S.segments[i] = ns;
+    });
+    selectSeg(i, false);
+    toast('تم تطبيق التصحيح ✓ (يمكنك التراجع بـ Ctrl+Z)');
+    return true;
+  }
+  if (Array.isArray(x.insert_segs) && x.insert_segs.length) {
+    mutate(() => {
+      x.insert_segs.forEach(g => S.segments.push({ ...g, _id: uid++ }));
+      S.segments.sort((a, b) => a.start - b.start);
+    });
+    toast(`تمت إضافة ${x.insert_segs.length} آية ✓ (يمكنك التراجع بـ Ctrl+Z)`);
+    return true;
+  }
+  return false;
 };
 window.__applyOneFix = (idx, fixSeg, insertSeg) => {
   if (fixSeg && typeof idx === 'number' && S.segments[idx]) {
@@ -2660,11 +2689,12 @@ g('VerifyFix').onclick=()=>run(g('VerifyFix'), '⏳ جاري الفحص…', '�
   const d=await post('verify-fix');
   const list=d.issues||[];
   el('div','ai-msg '+(list.length?'warn':''), list.length?`تم العثور على ${list.length} ملاحظة في النقص أو أرقام الآيات:`:'كل النصوص وأرقام الآيات مطابقة ولا يوجد نقص ✓');
+  if(list.length && !d.asr_used) el('div','ai-msg warn','لا يوجد تفريغ صوتي لهذا الصوت، لذلك لا يُصلَح تلقائيًا إلا ما يثبته النص نفسه (أرقام الآيات والكلمات الساقطة داخل المقطع). أي إضافة كلمات أو آيات تظهر كاقتراح يدوي تطبّقه بعد السماع.');
   if(d.has_fixes && Array.isArray(d.fixed_segments)){
-    const fixBtn=el('button','btn good block','✨ إصلاح تلقائي للنقص وأرقام الآيات');
+    const fixBtn=el('button','btn good block',`✨ تطبيق الإصلاحات المؤكدة (${d.auto_fixes||''})`.replace(' ()',''));
     fixBtn.type='button';
     fixBtn.onclick=()=>{
-      if(window.__applyAiSegments) window.__applyAiSegments(d.fixed_segments, 'تم إصلاح النقص وأرقام الآيات ✓ (يمكنك التراجع بـ Ctrl+Z)');
+      if(window.__applyAiSegments) window.__applyAiSegments(d.fixed_segments, 'تم تطبيق الإصلاحات المؤكدة ✓ (يمكنك التراجع بـ Ctrl+Z)');
       fixBtn.disabled=true; fixBtn.textContent='تم التطبيق ✓';
     };
   }
@@ -2674,8 +2704,12 @@ g('VerifyFix').onclick=()=>run(g('VerifyFix'), '⏳ جاري الفحص…', '�
     el('span','chip '+(x.level==='مؤكد'?'err':'busy'),x.level,head);
     el('span','chip',tm(x.start)+' ('+Number(x.start).toFixed(1)+' ث)',head);
     if(x.text) el('p','ai-ayah',x.text,c);
-    el('div','hint',x.message,c);
+    el('div','hint',x.message+(x.auto?'  — ضمن الإصلاح التلقائي':(x.fix_seg||x.insert_segs?'  — اقتراح يدوي (راجعه بالسماع)':'')),c);
     const btns=el('div','row',null,c);
+    if(x.fix_seg||(x.insert_segs&&x.insert_segs.length)){
+      const fb=el('button','btn small good',x.insert_segs&&!x.fix_seg?'➕ إضافة الآيات الناقصة':'➕ تطبيق هذا التصحيح',btns); fb.type='button';
+      fb.onclick=()=>{ if(window.__applyIssueFix && window.__applyIssueFix(x)){ fb.disabled=true; fb.textContent='تم التطبيق ✓'; } };
+    }
     const pb=el('button','btn small','▶ سماع الموضع',btns); pb.type='button'; pb.onclick=()=>play('/preview/audio',Math.max(0,x.start-2),x.start+4,'موضع الملاحظة');
     const ig=el('button','btn small','تجاهل',btns); ig.type='button'; ig.onclick=()=>c.remove();
   }
