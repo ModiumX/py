@@ -1,9 +1,14 @@
 """botta: صاحبك الصغير (10 سنين). التثبيت: pip install rapidfuzz"""
-import json, os, random, re, urllib.request
+import json, os, random, re, threading, urllib.request
 from rapidfuzz import fuzz, process
 
 MEMORY = "botta_memory.json"
 LLM_URL = os.getenv("BOTTA_LLM_URL", "").rstrip("/")   # عنوان llama.cpp، فاضي = بدون نموذج
+# المعلّم: NileChat على سيرفر منفصل (متوافق مع OpenAI). فاضي = بدون معلّم.
+TEACHER_URL = os.getenv("BOTTA_TEACHER_URL", "").rstrip("/")
+TEACHER_KEY = os.getenv("BOTTA_TEACHER_KEY", "")
+TEACHER_MODEL = os.getenv("BOTTA_TEACHER_MODEL", "UBC-NLP/NileChat-3B")
+CACHE_FILE = os.path.join(os.getenv("DATA_DIR", "."), "botta_nilechat.json")
 PROMPT = "انت botta، طفل مصري عنده 10 سنين. رد بالعامية المصرية في جملة او اتنين. لو مش عارف قول مش عارف."
 
 
@@ -13,21 +18,81 @@ EXAMPLES = [("عامل ايه النهارده", "الحمد لله تمام! و
             ("ايه عاصمة اليابان", "طوكيو!")]
 
 
-def ask_llm(text, name, history):
-    """رد من النموذج المحلي، أو None لو مش متاح."""
-    if not LLM_URL:
-        return None
-    system = PROMPT + (f" اسم صاحبك {name}." if name else "")
-    shots = [{"role": r, "content": c} for q, a in EXAMPLES for r, c in (("user", q), ("assistant", a))]
-    msgs = [{"role": "system", "content": system}, *shots, *history, {"role": "user", "content": text[:300]}]
-    body = json.dumps({"messages": msgs, "max_tokens": 80, "temperature": 0.2,
-                       "repeat_penalty": 1.15}).encode()
+def chat(url, msgs, extra, key="", model=""):
+    """طلب /chat/completions لأي سيرفر متوافق مع OpenAI، أو None لو فشل."""
+    body = {"messages": msgs, "max_tokens": 80, **extra}
+    if model:
+        body["model"] = model
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
     try:
-        req = urllib.request.Request(LLM_URL + "/chat/completions", body, {"Content-Type": "application/json"})
+        req = urllib.request.Request(url + "/chat/completions", json.dumps(body).encode(), headers)
         with urllib.request.urlopen(req, timeout=25) as r:
             return json.load(r)["choices"][0]["message"]["content"].strip() or None
     except (OSError, ValueError, KeyError, IndexError):
         return None
+
+
+def shots():
+    return [{"role": r, "content": c} for q, a in EXAMPLES for r, c in (("user", q), ("assistant", a))]
+
+
+def ask_llm(text, name, history):
+    """رد من النموذج الصغير المحلي، أو None لو مش متاح."""
+    if not LLM_URL:
+        return None
+    system = PROMPT + (f" اسم صاحبك {name}." if name else "")
+    msgs = [{"role": "system", "content": system}, *shots(), *history, {"role": "user", "content": text[:300]}]
+    return chat(LLM_URL, msgs, {"temperature": 0.2, "repeat_penalty": 1.15})
+
+
+def ask_teacher(text):
+    """رد NileChat على رسالة منفردة (من غير اسم أو سياق، عشان الرد يصلح يتخزّن)."""
+    if not TEACHER_URL:
+        return None
+    msgs = [{"role": "system", "content": PROMPT}, *shots(), {"role": "user", "content": text[:300]}]
+    return chat(TEACHER_URL, msgs, {"temperature": 0.4, "frequency_penalty": 0.3}, TEACHER_KEY, TEACHER_MODEL)
+
+
+class Cache:
+    """ذاكرة مشتركة بين كل المستخدمين لردود NileChat، فكل سؤال يتسأل مرة واحدة بس."""
+
+    def __init__(self, path, cap=500):
+        self.path, self.cap, self.lock, self.items = path, cap, threading.Lock(), None
+
+    def _load(self):
+        if self.items is None:
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    d = json.load(f)
+                self.items = {str(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
+            except (OSError, ValueError):
+                self.items = {}
+        return self.items
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self._load())
+
+    def add(self, question, answer):
+        with self.lock:
+            items = self._load()
+            items.pop(question, None)
+            items[question] = answer
+            while len(items) > self.cap:
+                items.pop(next(iter(items)))
+            try:
+                with open(self.path + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump(items, f, ensure_ascii=False)
+                os.replace(self.path + ".tmp", self.path)
+            except OSError:
+                pass
+
+
+CACHE = Cache(CACHE_FILE)
+# ردود «معرفش» من المعلّم ما تتخزنش
+DONT_KNOW = re.compile(r"مش عارف|معرفش|ماعرفش|مش فاهم|مش متاكد")
 
 TALK = {
     "انت كويس|انت تمام": ["أيوه أنا تمام الحمد لله 😄 وإنت؟"],
@@ -48,8 +113,8 @@ TALK = {
 RIDDLES = [("حاجة كل ما تاخد منها تكبر؟", "الحفره"),
            ("له أسنان ومبيعضش؟", "المشط"),
            ("بيمشي من غير رجلين وبيعيط من غير عينين؟", "السحاب")]
-UNKNOWN = ["مش فاهمها دي 🤔 لو عايز تعلمني اكتب: قول وبعدها الرد",
-           "دي جديدة عليا! علمني بإنك تكتب: قول وبعدها الرد"]
+UNKNOWN = ["مش فاهمها دي 🤔 جرّب تقولها بطريقة تانية",
+           "دي جديدة عليا! قولها بكلمات تانية يمكن أفهمها"]
 
 
 def clean(text):
@@ -65,6 +130,15 @@ def loose(text):
     return re.sub(r"(.)\1+", r"\1", text)
 
 
+def match(t, known, cutoff):
+    """أقرب مفتاح في known للنص t، أو None. «انت» و«انا» معناهم عكس بعض فنستبعد المفاتيح اللي فيها العكس."""
+    other = {"انت": "انا", "انا": "انت"}
+    words = t.split()
+    keys = [k for k in known if not any(w in other and other[w] in k.split() for w in words)]
+    best = process.extractOne(loose(t), {k: loose(k) for k in keys}, scorer=fuzz.ratio, score_cutoff=cutoff)
+    return best[2] if best else None
+
+
 class Botta:
     def __init__(self, data=None):
         """data=None: الذاكرة في ملف (تشغيل من الطرفية). غير ذلك: ذاكرة كل مستخدم تأتي من متصفحه."""
@@ -76,7 +150,7 @@ class Botta:
         learned = data.get("learned")
         self.data = {"name": str(data.get("name") or "")[:30],
                      "learned": dict(list(learned.items())[-100:]) if isinstance(learned, dict) else {},
-                     "riddle": data.get("riddle"), "waiting": data.get("waiting"),
+                     "riddle": data.get("riddle"),
                      "history": [{"role": h["role"], "content": str(h.get("content", ""))[:200]}
                                  for h in (data.get("history") or [])[-4:]
                                  if isinstance(h, dict) and h.get("role") in ("user", "assistant")]}
@@ -93,11 +167,6 @@ class Botta:
             if clean(answer) in t:
                 return "صح!! إنت شاطر أوي 👏"
             return f"لأ 😄 الإجابة: {answer}"
-        question, self.data["waiting"] = self.data.get("waiting"), None
-        if question and t.startswith("قول "):          # يتعلم فقط لما تطلب منه
-            self.data["learned"][str(question)] = text.split(None, 1)[1]
-            self.save()
-            return "حفظتها خلاص 🧠"
         m = re.search(r"(?:انا اسمي|اسمي) (\w+)", t)
         if m and m[1] not in ("ايه", "اي"):
             self.data["name"] = m[1]
@@ -110,25 +179,29 @@ class Botta:
             question, self.data["riddle"] = random.choice(RIDDLES)
             return "ماشي، " + question
 
-        known = {clean(k): [str(v)] for k, v in self.data["learned"].items()}
+        known = {clean(k): [str(v)] for k, v in self.data["learned"].items()}   # ذاكرات قديمة فقط
         for keys, answers in TALK.items():
             for k in keys.split("|"):
                 known[clean(k)] = answers
-        # «انت» و«انا» حرف واحد فرق بس المعنى عكس بعض
-        other = {"انت": "انا", "انا": "انت"}
-        choices = [k for k in known if not any(w in other and other[w] in k.split() for w in t.split())]
-        loose_keys = {k: loose(k) for k in choices}
-        best = process.extractOne(loose(t), loose_keys, scorer=fuzz.ratio, score_cutoff=75)
-        if best:
-            return random.choice(known[best[2]])
-        answer = ask_llm(text, self.data["name"], self.data["history"])
+        key = match(t, known, 75)
+        if key:
+            return random.choice(known[key])
+        cached = CACHE.snapshot()                       # اللي NileChat علّمهولنا قبل كده (تطابق أشد)
+        key = match(t, cached, 92)
+        if key:
+            return cached[key]
+        answer = ask_teacher(text)
+        if answer and not DONT_KNOW.search(clean(answer)):
+            if len(t.split()) >= 2:
+                CACHE.add(t, answer[:300])
+        else:
+            answer = ask_llm(text, self.data["name"], self.data["history"])
         if answer:
             self.data["history"] = (self.data["history"] + [
                 {"role": "user", "content": text[:200]},
                 {"role": "assistant", "content": answer[:200]}])[-4:]
             self.save()
             return answer
-        self.data["waiting"] = t
         return random.choice(UNKNOWN)
 
 
