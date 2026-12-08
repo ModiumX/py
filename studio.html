@@ -2604,7 +2604,7 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
     </div>
     <div class="sheet-body">
       <div class="bt-box">
-        <div class="bt-head"><strong>🤖 botta</strong><span class="chip" id="btMode">⚡ أوامر مباشرة</span></div>
+        <div class="bt-head"><strong>🤖 botta</strong><span class="chip ok" id="btMode">⚡ سريع</span></div>
         <div class="bt-log" id="btLog"></div>
         <div class="ai-sug" id="btSug">
           <button type="button" data-t="قصّر المقاطع 4 كلمات">قصّر المقاطع</button>
@@ -2614,7 +2614,7 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
           <button type="button" data-t="مساعدة">إيه تقدر تعمل؟</button>
         </div>
         <div class="bt-row">
-          <textarea id="btIn" rows="1" placeholder="كلّم botta: «خلي لون النص أصفر» · «احذف المقطع 3» · «ولّد الفيديو»"></textarea>
+          <textarea id="btIn" rows="1" placeholder="كلّم botta بالعامية: «كبّر الخط شوية» · «احذف المقطع 3» · «لون النص أصفر»"></textarea>
           <button class="btn primary" id="btSend" type="button">إرسال</button>
         </div>
       </div>
@@ -2864,8 +2864,35 @@ const AMB={ثلج:'snow',مطر:'rain',كونفيتي:'confetti',فقاعات:'b
 const A=(reply,...actions)=>({reply,actions});
 const HELP='أقدر أتحكم في الاستديو بالكلام، مثلًا:\n• «قصّر المقاطع 4 كلمات» · «حسّن التكرار» · «زامن التكرار» · «افحص النقص»\n• «احذف المقطع 3» · «ادمج المقطع 2» · «قسّم المقطع 4 عند 12.5»\n• «غيّر نص المقطع 2 إلى «...»» · «اختار المقطع 5»\n• «كبّر الخط» · «لون النص أصفر» · «حط النص فوق» · «توهج 20»\n• «خلي التصميم تيك توك» · «جودة 4K» · «fps 24» · «حط ثلج»\n• «شغّل» · «وقّف» · «روح لدقيقة 1 ثانية 20» · «تراجع»\n• «طلّع آيات العذاب» للبحث بالمعنى · «ولّد الفيديو»';
 
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+const FILL=new Set(['لو','سمحت','ممكن','عايز','عاوز','عايزه','اريد','يا','بوتا','botta','من','فضلك','يعني','بقي','كده','لي','ليا','انا','عشان','طيب','طب','اوكي','ok','يلا','هو','ده','دي','بس']);
+let lastPlan=null;
+const SUGG=[['قصّر المقاطع 4 كلمات','shorten'],['حسّن التكرار','clean'],['كبّر الخط','font'],['لون النص أصفر','color'],['حط النص فوق','pos'],['جودة 4K','quality'],['ولّد الفيديو','gen']];
+function chat(raw){
+  const n=norm(raw); const st=window.__botta.state();
+  if(/(شكرا|تسلم|جزاك|الله يبارك|مشكور|عاش)/.test(n)) return A(pick(['العفو! أي حاجة تانية؟','تحت أمرك 🌟','ولا يهمك، قولّي لو عايز حاجة تانية.']));
+  if(/(ازيك|عامل ايه|اخبارك|كيفك|عامل اي)/.test(n)) return A(pick(['الحمد لله تمام! وإنت؟ قولّي نشتغل على إيه؟','بخير الحمد لله 🌟 جاهز أنفّذ أي حاجة في الاستديو.']));
+  if(/(كام مقطع|عدد المقاطع|عندي كام)/.test(n)) return A('عندك '+st.segments_count+' مقطع'+(st.selected?'، وإنت واقف على المقطع '+st.selected:'')+'.');
+  if(/(مدة|طول).{0,10}(الصوت|الفيديو|التسجيل)/.test(n)) return A(st.audio_seconds?'مدة الصوت حوالي '+Math.floor(st.audio_seconds/60)+' دقيقة و'+Math.round(st.audio_seconds%60)+' ثانية.':'لسه مفيش صوت مرفوع.');
+  if(/(المقطع الحالي|واقف على اي|انا فين|المحدد)/.test(n)) return A(st.selected_segment?'المقطع '+st.selected+' من '+st.selected_segment.start+' إلى '+st.selected_segment.end+' ث: «'+st.selected_segment.text+'»':'مفيش مقطع محدد دلوقتي.');
+  if(/(ايه|اي).{0,6}(الجديد|الحال)|مين عملك|بتعمل ايه/.test(n)) return A('بساعدك في تعديل مقاطع القرآن وتنسيق النص وتوليد الفيديو. اكتب «مساعدة» لو عايز تشوف كل اللي أقدر عليه.');
+  if(/^(تمام|كويس|حلو|جميل|اوكي|ok|ماشي|عظيم)$/.test(n)) return A(pick(['👍','تمام!','حاضر.']));
+  if(/(ازاي|كيف).{0,12}(استخدم|اشتغل|اقص|اعدل)/.test(n)) return A(HELP);
+  return null;
+}
+function suggest(raw){
+  const n=norm(raw), hints=[];
+  if(/(خط|حجم|كبر|صغر)/.test(n)) hints.push('كبّر الخط','حجم الخط 80');
+  if(/(لون)/.test(n)) hints.push('لون النص أصفر','لون الإطار أسود');
+  if(/(مقطع|قص|قسم|دمج|احذف)/.test(n)) hints.push('قصّر المقاطع 4 كلمات','احذف المقطع 3','ادمج المقطع 2');
+  if(/(فيديو|جود|دقه|توليد)/.test(n)) hints.push('جودة 4K','ولّد الفيديو');
+  if(!hints.length) SUGG.slice(0,4).forEach(x=>hints.push(x[0]));
+  return [...new Set(hints)].slice(0,4);
+}
 function rules(raw){
-  const n=norm(raw);
+  let n=norm(raw).split(/\s+/).filter(w=>!FILL.has(w)).join(' ');
+  if(/^(كمان|تاني|كرر|زود شويه|برضو|مره تانيه)$/.test(n)&&lastPlan) return lastPlan;
+  { const c=chat(raw); if(c) return c; }
   const segNo=()=>{const m=n.match(/مقطع\s*(?:رقم\s*)?(\d+)/); return m?+m[1]:null;};
   const seg=segNo(); let m;
   if(/^(مساعده|ساعدني|اوامر)|ايه.{0,12}(تقدر|تعمل)|تقدر تعمل ايه/.test(n)) return A(HELP);
@@ -2956,24 +2983,22 @@ async function runActions(actions){
 async function handle(text){
   add('user',text); hist.push({role:'user',content:text});
   await statusP;
-  let plan=null;
-  if(llmOn){
-    const thinking=add('bot','⏳ botta بيفكّر… (النموذج الصغير ممكن ياخد لحد دقيقة)');
-    const ctl=new AbortController(), tmo=setTimeout(()=>ctl.abort(),120000);
+  let plan=rules(text);
+  if(!plan&&llmOn){
+    const thinking=add('bot','…');
     try{
-      const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},signal:ctl.signal,body:JSON.stringify({message:text,history:hist.slice(-9,-1),state:window.__botta.state()})});
+      const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,history:hist.slice(-9,-1),state:window.__botta.state()})});
       const d=await r.json().catch(()=>({}));
       if(r.ok&&d.source==='llm'&&(d.reply||(d.actions||[]).length)) plan=d;
     }catch(_){}
-    clearTimeout(tmo); thinking.remove();
-    if(!plan) add('bot err','النموذج ما ردّش (تأكد من الإعدادات أو الاتصال). هجرّب الأوامر الجاهزة.');
+    thinking.remove();
   }
-  if(!plan) plan=rules(text);
   if(!plan){
-    if(!llmOn) plan=A('أنا دلوقتي شغال بأوامر جاهزة بس. عشان أتكلم معاك عادي وأفهم أي جملة لازم يتوصّل نموذج AI على السيرفر (BOTTA_LLM_URL). اكتب «مساعدة» لو عايز تشوف الأوامر.');
-    else plan=A('مقدرتش أفهم الطلب، ممكن توضّحه؟');
+    if(/(ايات|اية|طلع|هات|دور|ابحث|عن)/.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
+    else plan=A('مفهمتش قصدك بالظبط 🤔 جرّب تقولها بشكل تاني، مثلًا:\n'+suggest(text).map(x=>'• «'+x+'»').join('\n')+'\nأو اكتب «مساعدة».');
   }
   if(plan.reply){ add('bot',plan.reply); hist.push({role:'assistant',content:plan.reply}); }
+  if((plan.actions||[]).length) lastPlan=plan;
   await runActions(plan.actions||[]);
 }
 async function send(){
@@ -2986,17 +3011,10 @@ sendB.addEventListener('click',send);
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault(); send();}});
 $('btSug').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{inp.value=b.dataset.t; send();}));
 add('bot','أهلًا، أنا botta 👋 قولّي عايز تعمل إيه في الاستديو. اكتب «مساعدة» لو عايز تشوف الأوامر.');
-const showStatus=d=>{
-  if(!d||!d.llm){modeChip.textContent='⚠ غير متصل بنموذج AI'; modeChip.className='chip busy'; return;}
-  llmOn=true;
-  if(d.state==='loading'){modeChip.textContent='⏳ بيحمّل '+d.model; modeChip.className='chip busy';}
-  else if(d.state==='error'){modeChip.textContent='⚠ تعذّر تحميل النموذج'; modeChip.className='chip err'; modeChip.title=d.error||'';}
-  else{modeChip.textContent='🧠 '+d.model; modeChip.className='chip ok';}
-};
-const pollStatus=async()=>{
-  try{ const r=await fetch('/ai/botta/status'); const d=r.ok?await r.json():null; showStatus(d); if(d&&d.llm&&d.state==='loading') setTimeout(pollStatus,4000); }catch(_){}
-};
-const statusP=pollStatus();
+const statusP=fetch('/ai/botta/status').then(r=>r.ok?r.json():null).then(d=>{
+  if(d&&d.llm){llmOn=true; modeChip.textContent='🧠 '+d.model; modeChip.className='chip ok';}
+  else{modeChip.textContent='⚡ سريع'; modeChip.className='chip ok';}
+}).catch(()=>{});
 })();
 </script>
 </body>
