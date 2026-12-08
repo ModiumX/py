@@ -552,6 +552,149 @@ def clean_segment_repeats(segs, ref):
     return out
 
 
+
+def sync_repeats_with_asr(segs, asr_words, ref):
+    """إعادة مزامنة المقاطع مع كلمات التفريغ (asr_words) بحيث يتبع النص كل تكرار للقارئ بتوقيته الحقيقي."""
+    if not asr_words:
+        return None
+    # جمع الآيات الموجودة في المقاطع الحالية بالترتيب
+    ayah_keys = []
+    for s in segs:
+        su = ref.surah_by_name(s.get("surah"))
+        if su and s.get("ayah") is not None:
+            try:
+                k = (su["order"], int(s["ayah"]))
+                if k not in ayah_keys and ref.ayah_span(*k):
+                    ayah_keys.append(k)
+            except (TypeError, ValueError):
+                pass
+    if not ayah_keys:
+        return None
+
+    # بناء قائمة الكلمات المرجعية للآيات المستهدفة
+    ref_items = []
+    for o, a in ayah_keys:
+        lo, hi = ref.ayah_span(o, a)
+        s_obj = ref.by_order[o]
+        for j in range(lo, hi + 1):
+            w_disp = s_obj["original"][j]
+            if s_obj["marks"][j]:
+                w_disp = w_disp + " " + s_obj["marks"][j]
+            ref_items.append({
+                "o": o, "a": a, "surah": s_obj["name"],
+                "norm": s_obj["normalized"][j],
+                "orig": s_obj["original"][j],
+                "mark": s_obj["marks"][j] or "",
+            })
+    if not ref_items:
+        return None
+
+    # مطابقة كل كلمة منطوقة في asr_words مع أقرب موضع متوقع أو بداية إعادة جديدة
+    aligned = []
+    cur_idx = 0
+    n_ref = len(ref_items)
+
+    def sim(w1, w2):
+        if not w1 or not w2:
+            return 0.0
+        if w1 == w2:
+            return 1.0
+        if w1 in w2 or w2 in w1:
+            return 0.8
+        # تشابه الأحرف البسيط
+        s1, s2 = set(w1), set(w2)
+        return len(s1 & s2) / max(len(s1), len(s2), 1) * 0.6
+
+    for aw in asr_words:
+        w_txt = str(aw.get("word") or aw.get("text") or "").strip()
+        nw = tf.normalize_arabic(w_txt)
+        if not nw:
+            continue
+        try:
+            st_t = float(aw["start"])
+            en_t = float(aw.get("end", st_t + 0.3))
+        except (TypeError, ValueError, KeyError):
+            continue
+        if en_t <= st_t:
+            en_t = st_t + 0.2
+
+        # 1) ابحث للأمام في نافذة قريبة (التقدم الطبيعي)
+        best_j, best_sc = None, 0.0
+        for j in range(cur_idx, min(n_ref, cur_idx + 6)):
+            sc = sim(nw, ref_items[j]["norm"])
+            if sc > best_sc:
+                best_sc, best_j = sc, j
+
+        # 2) إذا لم نجد تطابقًا جيدًا للأمام، ابحث عن رجوع للخلف (تكرار القارئ!)
+        if best_sc < 0.75:
+            back_j, back_sc = None, 0.0
+            for j in range(0, cur_idx):
+                sc = sim(nw, ref_items[j]["norm"])
+                # نفضّل أقرب إعادة لنفس الآية أو بداية الآية
+                if sc > back_sc:
+                    back_sc, back_j = sc, j
+            if back_sc >= 0.8 and (best_j is None or back_sc > best_sc + 0.1):
+                best_j, best_sc = back_j, back_sc
+
+        if best_j is not None and best_sc >= 0.55:
+            aligned.append({"j": best_j, "start": st_t, "end": en_t})
+            cur_idx = best_j + 1
+
+    if not aligned:
+        return None
+
+    # تقسيم aligned إلى مقاطع عند كل رجوع للخلف (best_j <= prev_j) أو تغيير آية أو فجوة > 2 ث
+    passes = []
+    cur_pass = [aligned[0]]
+    for item in aligned[1:]:
+        prev = cur_pass[-1]
+        is_repeat_jump = item["j"] <= prev["j"]
+        same_ayah = (ref_items[item["j"]]["o"], ref_items[item["j"]]["a"]) == (ref_items[prev["j"]]["o"], ref_items[prev["j"]]["a"])
+        big_gap = item["start"] - prev["end"] > 2.5
+        if is_repeat_jump or not same_ayah or big_gap:
+            passes.append(cur_pass)
+            cur_pass = [item]
+        else:
+            cur_pass.append(item)
+    passes.append(cur_pass)
+
+    # تحويل كل pass إلى مقطع متكامل مع word_starts لكل كلمة في النطاق
+    out = []
+    for p in passes:
+        j_lo = p[0]["j"]
+        j_hi = p[-1]["j"]
+        if j_hi < j_lo:
+            continue
+        by_j = {}
+        for x in p:
+            if x["j"] not in by_j:
+                by_j[x["j"]] = x["start"]
+        words_txt = []
+        word_starts = []
+        last_t = p[0]["start"]
+        for k in range(j_lo, j_hi + 1):
+            ri = ref_items[k]
+            words_txt.append(ri["orig"])
+            t = by_j.get(k)
+            if t is None:
+                t = last_t + 0.05
+            t = max(last_t, t)
+            word_starts.append(round(t, 3))
+            last_t = t
+        # إلحاق علامة الوقف في آخر الكلمة الأخيرة إن وجدت
+        if ref_items[j_hi]["mark"] and " " not in str(ref_items[j_hi]["mark"]).strip():
+            words_txt[-1] = words_txt[-1] + ref_items[j_hi]["mark"].strip()
+        out.append({
+            "surah": ref_items[j_lo]["surah"],
+            "ayah": ref_items[j_lo]["a"],
+            "start": round(p[0]["start"], 3),
+            "end": round(max(p[-1]["end"], last_t + 0.1), 3),
+            "text": " ".join(words_txt),
+            "word_starts": word_starts,
+        })
+    return out
+
+
 def build_router(get_state, get_surahs, get_duration):
     router = APIRouter(prefix="/ai", tags=["8. AI Quran Director"])
     cache = {}
@@ -686,6 +829,18 @@ def build_router(get_state, get_surahs, get_duration):
         state.ai_orig, state.text_overlays = None, None
         return {"ok": True}
 
+
+
+    @router.post("/sync-repeats")
+    async def sync_repeats_ep(state=Depends(get_state)):
+        segs = load(state.json_file_path)
+        asr_words = getattr(state, "asr_words", None) or []
+        if not asr_words:
+            raise HTTPException(400, "لا توجد بيانات تفريغ كلمة بكلمة (Whisper) في الجلسة الحالية. شغّل التفريغ التلقائي أولًا ليتمكن النظام من تتبع كل إعادة بتوقيتها الدقيق.")
+        synced = await asyncio.to_thread(sync_repeats_with_asr, segs, asr_words, engine())
+        if not synced:
+            raise HTTPException(400, "تعذر مطابقة المقاطع مع التفريغ الصوتي.")
+        return {"before": len(segs), "after": len(synced), "segments": synced}
 
     @router.post("/clean-repeats")
     async def clean_repeats_ep(state=Depends(get_state)):

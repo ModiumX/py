@@ -487,6 +487,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
         <input type="number" id="maxWordsInp" min="1" max="30" value="5" inputmode="numeric" style="width:68px;min-height:34px">
         <button class="btn small primary" id="shortenBtn" type="button">✂ تقصير الكل</button>
         <button class="btn small good" id="cleanRepBtn" type="button" title="دمج تكرارات القارئ المتتالية في مقطع واحد نظيف">✨ تحسين التكرار</button>
+        <button class="btn small" id="syncRepBtn" type="button" title="إعادة تتبع كل تكرار للقارئ بتوقيته الحقيقي من التفريغ الصوتي">🔄 مزامنة التكرار</button>
       </div>
       <div class="seg-list" id="segList" style="margin-top:0"></div>
     </div>
@@ -1439,6 +1440,28 @@ async function cleanRepeats() {
 }
 $('cleanRepBtn').addEventListener('click', cleanRepeats);
 window.__cleanRepeats = cleanRepeats;
+async function syncRepeats() {
+  if (!S.segments.length) { toast('لا توجد مقاطع لمزامنتها.', true); return 0; }
+  const btn = $('syncRepBtn'), aiBtn = document.getElementById('aiqSyncRep');
+  if (btn) btn.disabled = true; if (aiBtn) aiBtn.disabled = true;
+  try {
+    if (S.dirty) { clearTimeout(S.saveTimer); await saveSegments(); }
+    const d = await api('/ai/sync-repeats', { method: 'POST' });
+    const out = (d.segments || []).map(s => ({ ...s, _id: uid++ }));
+    if (!out.length) { toast('تعذر استخراج مقاطع متزامنة.', true); return 0; }
+    mutate(() => { S.segments = out; S.selSeg = 0; });
+    selectSeg(0, false);
+    toast(`تمت مزامنة التكرارات مع الصوت (${d.before} ← ${d.after} مقطع) ✓ الآن يمكنك استخدام تقصير الكلام بدقة`);
+    return out.length;
+  } catch (e) {
+    toast(e.message, true);
+    return 0;
+  } finally {
+    if (btn) btn.disabled = false; if (aiBtn) aiBtn.disabled = false;
+  }
+}
+$('syncRepBtn').addEventListener('click', syncRepeats);
+window.__syncRepeats = syncRepeats;
 
 /* ====================== تنسيق النصوص (الرئيسي + الثابتة) ====================== */
 function textLabel(t) { return Number(t.id) === 0 ? '📝 النص الرئيسي' : '📌 ' + String(t.text || 'نص').slice(0, 22); }
@@ -2428,6 +2451,7 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
         <input id="aiqW" type="number" min="1" max="30" value="5" inputmode="numeric" style="width:68px;min-height:34px">
         <button class="btn small primary" id="aiqShorten" type="button">تقصير كل المقاطع</button>
         <button class="btn small good" id="aiqCleanRep" type="button">✨ تحسين التكرار</button>
+        <button class="btn small" id="aiqSyncRep" type="button">🔄 مزامنة التكرار</button>
       </div>
       <div class="ai-player" id="aiqPlayerBox">
         <div class="row" style="justify-content:space-between">
@@ -2591,6 +2615,7 @@ g('A').onclick=()=>run(g('A'), '⏳ جاري المراجعة…', '🩺 مرا�
 
 g('Shorten').onclick=()=>{ if(window.__shortenSegments) window.__shortenSegments(g('W').value); };
 g('CleanRep').onclick=()=>{ if(window.__cleanRepeats) window.__cleanRepeats(); };
+g('SyncRep').onclick=()=>{ if(window.__syncRepeats) window.__syncRepeats(); };
 g('R').onclick=()=>run(g('R'), '⏳ جاري الاستعادة…', '↺ العودة للأصل', async()=>{
   await post('restore');
   reload();
