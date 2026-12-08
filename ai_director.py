@@ -1377,6 +1377,93 @@ def verify_and_fix_segments(segs, ref, duration=0.0, asr_words=None):
 
 
 
+# =====================================================================
+#  botta — مساعد المخرج الذكي: يتكلم معك وينفّذ أوامر الاستديو.
+#  الأوامر البسيطة تُفهم محليًا في المتصفح (بدون أي حمل على السيرفر).
+#  لو ضبطت BOTTA_LLM_URL يُستخدم نموذج لغوي (Ollama أو أي API متوافق مع OpenAI)
+#  للمحادثة وفهم الأوامر المعقدة. السيرفر لا يشغّل أي نموذج بنفسه.
+#     BOTTA_LLM_URL  مثال: http://HOST:11434/v1   (Ollama)  أو  https://api.openai.com/v1
+#     BOTTA_MODEL    مثال: qwen2.5:3b  (افتراضي)
+#     BOTTA_API_KEY  اختياري
+#     BOTTA_TIMEOUT  ثوانٍ (افتراضي 40)
+# =====================================================================
+import urllib.request, urllib.error
+
+BOTTA_URL = os.getenv("BOTTA_LLM_URL", "").strip().rstrip("/")
+BOTTA_MODEL = os.getenv("BOTTA_MODEL", "qwen2.5:3b").strip()
+BOTTA_KEY = os.getenv("BOTTA_API_KEY", "").strip()
+try:
+    BOTTA_TIMEOUT = float(os.getenv("BOTTA_TIMEOUT", "40"))
+except ValueError:
+    BOTTA_TIMEOUT = 40.0
+_botta_sem = asyncio.Semaphore(2)
+
+BOTTA_ACTIONS = {
+    "select_segment", "set_segment_text", "set_segment_times", "delete_segment", "merge_segments",
+    "split_segment", "add_segment", "undo", "redo", "play", "pause", "seek", "play_segment",
+    "shorten_segments", "clean_repeats", "sync_repeats", "audit", "verify_fix", "set_text_style",
+    "set_option", "add_text", "add_surah_title", "search_ayat", "generate_video", "restore_original",
+}
+
+BOTTA_SYSTEM = """أنت botta، مساعد ذكي داخل استديو فيديو القرآن الكريم. تتكلم بالعامية المصرية المهذبة وبإيجاز، وتنفّذ طلبات المستخدم بالتحكم في الاستديو.
+ردّك JSON فقط بدون أي نص خارجه وبهذا الشكل:
+{"reply":"كلامك للمستخدم","actions":[{"name":"اسم_الأمر","args":{...}}]}
+لو الطلب مجرد كلام أو سؤال خلّ actions فاضية. لو الطلب ناقص أو غامض اسأل سؤالًا واحدًا ولا تنفّذ شيئًا.
+الأوامر المتاحة (أرقام المقاطع تبدأ من 1 والأزمنة بالثواني):
+select_segment{number} | set_segment_text{number,text} | set_segment_times{number,start,end}
+delete_segment{number?} | merge_segments{number?} (يدمج المقطع مع التالي) | split_segment{number?,time?}
+add_segment{text,start,end?} | undo | redo | play | pause | seek{time} | play_segment{number}
+shorten_segments{max_words} | clean_repeats | sync_repeats | audit | verify_fix
+set_text_style{field,value?,delta?} حيث field من: font_size, outline_size, glow_size, x_ratio, y_ratio (0..1), text_hex, outline_hex, glow_hex, tashkeel_hex (ألوان #rrggbb)
+set_option{id,value} حيث id من: design(يوتيوب|تيك توك), quality(HD|FullHD|2K|4K), fps, scaleMode(fit_center|center_crop), videoMode(loop|sequence), clipDur, textFx(none|fade|slide_up|slide_down|slide_left|slide_right), textFxDur, imgFx(none|zoom_in|zoom_out|pan_left|pan_right), imgFade(true|false), outName, ambFx(none|snow|rain|confetti|bubbles|fireflies|leaves), ambInt(10..100)
+add_text{text} | add_surah_title{name} | search_ayat{query} | generate_video | restore_original
+قواعد: لا تخترع أرقام مقاطع غير موجودة في الحالة. لا تغيّر نص الآيات إلا لو طلب المستخدم نصًا بعينه. الأوامر الخطرة (حذف، توليد الفيديو، العودة للأصل) يؤكدها التطبيق مع المستخدم قبل التنفيذ."""
+
+
+class BottaIn(BaseModel):
+    message: str = Field(min_length=1, max_length=500)
+    history: list[dict] = Field(default_factory=list, max_length=12)
+    state: dict = Field(default_factory=dict)
+
+
+def _botta_extract(text):
+    s = str(text or "")
+    a, b = s.find("{"), s.rfind("}")
+    if a < 0 or b <= a:
+        return {"reply": s.strip()[:600], "actions": []}
+    try:
+        d = json.loads(s[a:b + 1])
+    except ValueError:
+        return {"reply": s.strip()[:600], "actions": []}
+    reply = str(d.get("reply", "") if isinstance(d, dict) else "")[:800]
+    acts = []
+    for x in (d.get("actions") if isinstance(d, dict) and isinstance(d.get("actions"), list) else [])[:8]:
+        if isinstance(x, dict) and x.get("name") in BOTTA_ACTIONS:
+            args = x.get("args") if isinstance(x.get("args"), dict) else {}
+            acts.append({"name": x["name"], "args": {str(k)[:30]: (v if isinstance(v, (int, float, bool)) else str(v)[:300])
+                                                     for k, v in list(args.items())[:8]}})
+    return {"reply": reply, "actions": acts}
+
+
+def _botta_call_llm(req):
+    state_txt = json.dumps(req.state, ensure_ascii=False)[:4000]
+    msgs = [{"role": "system", "content": BOTTA_SYSTEM + "\nحالة الاستديو الآن: " + state_txt}]
+    for h in req.history[-8:]:
+        role = "assistant" if h.get("role") in ("assistant", "bot") else "user"
+        msgs.append({"role": role, "content": str(h.get("content", ""))[:400]})
+    msgs.append({"role": "user", "content": req.message})
+    body = json.dumps({"model": BOTTA_MODEL, "messages": msgs, "temperature": 0.2,
+                       "max_tokens": 600, "stream": False}).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if BOTTA_KEY:
+        headers["Authorization"] = "Bearer " + BOTTA_KEY
+    r = urllib.request.Request(BOTTA_URL + "/chat/completions", data=body, headers=headers, method="POST")
+    with urllib.request.urlopen(r, timeout=BOTTA_TIMEOUT) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return _botta_extract(data["choices"][0]["message"]["content"])
+
+
+
 def build_router(get_state, get_surahs, get_duration):
     router = APIRouter(prefix="/ai", tags=["8. AI Quran Director"])
     cache = {}
@@ -1416,6 +1503,21 @@ def build_router(get_state, get_surahs, get_duration):
                 except Exception:
                     pass
         return words
+
+    @router.get("/botta/status")
+    async def botta_status():
+        return {"llm": bool(BOTTA_URL), "model": BOTTA_MODEL if BOTTA_URL else None}
+
+    @router.post("/botta")
+    async def botta(req: BottaIn):
+        if not BOTTA_URL:
+            return {"source": "none", "reply": "", "actions": []}
+        try:
+            async with _botta_sem:
+                out = await asyncio.to_thread(_botta_call_llm, req)
+        except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TimeoutError):
+            return {"source": "error", "reply": "", "actions": []}
+        return {"source": "llm", **out}
 
     @router.get("/audio")
     async def original_audio(state=Depends(get_state)):
