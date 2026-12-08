@@ -85,8 +85,12 @@ def _load_model(name: str, models_dir: str, cpu_threads: int):
         return WhisperModel(_local_path(name, models_dir), device="cpu", compute_type="int8",
                             cpu_threads=cpu_threads)
     # int8 على المعالج: أقل رام وأسرع بكثير مع فرق جودة شبه معدوم.
-    return WhisperModel(name, device="cpu", compute_type="int8",
-                        cpu_threads=cpu_threads, download_root=models_dir)
+    try:   # لو الموديل منزَّل من قبل نحمّله محليًا بدون أي اتصال بالنت
+        return WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=cpu_threads,
+                            download_root=models_dir, local_files_only=True)
+    except Exception:
+        return WhisperModel(name, device="cpu", compute_type="int8",
+                            cpu_threads=cpu_threads, download_root=models_dir)
 
 
 def transcribe_words(

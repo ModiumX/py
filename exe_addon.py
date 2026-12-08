@@ -28,8 +28,8 @@ cores = os.cpu_count() or 2
 home = os.path.join(os.environ.get("LOCALAPPDATA", base), "QuranStudio")
 models = os.path.join(home, "models")
 bundled = os.path.join(base, "models")
-if os.path.isdir(bundled):
-    shutil.copytree(bundled, models, dirs_exist_ok=True)
+if os.path.isdir(bundled) and not os.path.isfile(os.path.join(models, "quran-base", "model.bin")):
+    shutil.copytree(bundled, models, dirs_exist_ok=True)   # مرة واحدة فقط
 
 names = "quran-base,small,base"
 if ram >= 7:
@@ -62,16 +62,26 @@ cd /d "%~dp0"
 set "UV_PYTHON_INSTALL_DIR=%~dp0tools\python"
 set "UV_CACHE_DIR=%~dp0tools\cache"
 mkdir tools 2>nul
-echo [1/5] Downloading tools...
-curl -fL -o tools\uv.zip https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip || goto fail
-curl -fL -o tools\deno.zip https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip || goto fail
-curl -fL -o tools\ffmpeg.zip https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip || goto fail
+echo [1/5] Downloading tools (skipped if already downloaded)...
+call :get uv tools\uv.zip https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip || goto fail
+call :get deno tools\deno.zip https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip || goto fail
+call :get ffmpeg tools\ffmpeg.zip https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip || goto fail
+if exist tools\uv.exe goto uv_ok
 tar -xf tools\uv.zip -C tools || goto fail
+:uv_ok
+if exist tools\deno.exe goto deno_ok
 tar -xf tools\deno.zip -C tools || goto fail
+:deno_ok
+set "HAVEFF="
+for /d %%d in (tools\ffmpeg-*) do if exist "%%d\bin\ffmpeg.exe" set "HAVEFF=1"
+if defined HAVEFF goto ff_ok
 tar -xf tools\ffmpeg.zip -C tools || goto fail
+:ff_ok
 echo [2/5] Preparing Python...
+if exist tools\venv\Scripts\python.exe goto venv_ok
 tools\uv.exe venv --python 3.12 tools\venv || goto fail
-echo [3/5] Installing libraries...
+:venv_ok
+echo [3/5] Installing libraries (already-installed ones are skipped, nothing re-downloaded)...
 tools\uv.exe pip install --python tools\venv\Scripts\python.exe pyinstaller fastapi uvicorn python-multipart requests pillow numpy arabic-reshaper python-bidi faster-whisper "yt-dlp[default]" fonttools || goto fail
 if exist app\requirements.txt tools\uv.exe pip install --python tools\venv\Scripts\python.exe -r app\requirements.txt || goto fail
 echo [4/5] Building exe...
@@ -95,6 +105,17 @@ echo.
 echo FAILED. Take a screenshot of this window.
 pause
 exit /b 1
+
+:get
+rem %1 = name, %2 = file, %3 = url. Skips if file already exists; downloads to .part first so a half download is never kept.
+if exist "%~2" goto get_skip
+echo   downloading %~1 ...
+curl -fL -o "%~2.part" "%~3" || exit /b 1
+move /y "%~2.part" "%~2" >nul || exit /b 1
+exit /b 0
+:get_skip
+echo   [skip] %~1 already downloaded
+exit /b 0
 '''
 
 
