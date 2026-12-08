@@ -2262,5 +2262,47 @@ loadAsrModels().then(pollAsr);
 Ambiance.attach(document.getElementById('stage'), document.getElementById('ambFx'), document.getElementById('ambInt'));
 document.getElementById('ambInt').addEventListener('input', function(){ document.getElementById('ambIntV').textContent = this.value; });
 </script>
+<details id="aiq" dir="rtl" style="position:fixed;bottom:12px;left:12px;z-index:9999;width:min(360px,92vw);max-height:75vh;overflow:auto;background:#151a21;color:#eee;border:1px solid #3a4655;border-radius:12px;padding:10px">
+<summary>المخرج القرآني الذكي</summary>
+<textarea id="aiqQ" rows="2" style="width:100%" placeholder="اكتب مثلًا: طلع آيات العذاب وقولي من كام لكام"></textarea>
+<div>العدد <input id="aiqN" type="number" value="5" style="width:50px"> أقصى مدة (ث) <input id="aiqM" type="number" value="90" style="width:60px"></div>
+<button id="aiqS">إرسال</button> <button id="aiqA">مراجعة النصوص والتوقيت</button> <button id="aiqR">العودة للأصل</button>
+<audio id="aiqP" controls style="width:100%"></audio><div id="aiqO"></div></details>
+<script>(()=>{
+const g=id=>document.getElementById('aiq'+id),out=g('O'),pl=g('P');let stop=0;
+const el=(tag,text,p=out)=>{const e=document.createElement(tag);e.textContent=text;p.appendChild(e);return e};
+const post=async(u,b)=>{const r=await fetch('/ai/'+u,{method:'POST',headers:{'Content-Type':'application/json'},body:b&&JSON.stringify(b)});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'تعذر تنفيذ الطلب');return d};
+const run=async f=>{try{await f()}catch(e){out.textContent=e.message}};
+const reload=()=>{window.__vgNoReset=true;location.reload()};
+const play=(url,a,b)=>{stop=b;pl.onloadedmetadata=()=>{pl.currentTime=a;pl.play()};pl.src=url+'?t='+Date.now()};
+pl.ontimeupdate=()=>{if(stop&&pl.currentTime>=stop){pl.pause();stop=0}};
+let last=[];
+const tm=t=>{t=Math.round(t);return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
+const exportAll=async list=>{if(!list.length||!confirm('أقص '+list.length+' مقطع وأنزلهم في ملف واحد؟'))return;
+ const r=await fetch('/ai/export-clips',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({clips:list.map(x=>({start:x.start,end:x.end}))})});
+ if(!r.ok)throw Error('تعذر القص');const l=document.createElement('a');l.href=URL.createObjectURL(await r.blob());l.download='quran_clips.zip';l.click()};
+g('S').onclick=()=>run(async()=>{const msg=g('Q').value.trim();if(!msg)return;
+ el('p','أنت: '+msg).style.color='#8fc7ff';g('Q').value='';
+ const d=await post('chat',{message:msg});
+ if(!d.topic){if(d.cut&&last.length)return exportAll(last);return el('p','قولي عايز آيات عن إيه، مثلًا: طلع آيات العذاب')}
+ last=d.results;
+ if(!last.length)return el('p','لم يتم العثور على هذا المعنى في التسجيل الحالي');
+ el('p',`بحثت عن «${d.topic}»، ودي أقرب المقاطع:`);
+ last.forEach((r,i)=>el('p',`${i+1}) ${r.surah} آية ${r.ayah}${r.ayah_to>r.ayah?' إلى '+r.ayah_to:''}: من ${tm(r.start)} لحد ${tm(r.end)}`));
+ el('p',d.mode==='literal'?'تنبيه: النموذج الدلالي غير متاح، ودي مطابقة حرفية فقط.':'راجع المعنى بالسماع، فالترتيب تقريبي.');
+ const found=last;el('button','قصهم كلهم').onclick=()=>run(()=>exportAll(found.filter(r=>!r.removed)));
+ for(const r of d.results){const c=el('div','');c.style.cssText='border-top:1px solid #3a4655;padding:6px 0';
+  el('b',`${r.surah} — آية ${r.ayah}${r.ayah_to>r.ayah?' إلى '+r.ayah_to:''}`,c);el('p',r.text,c);
+  el('small',`الصلة ${r.score} · الكلمات المثبتة ${Math.round(r.coverage*100)}% ${r.warnings.join(' ')}`,c);
+  const row=el('div','البداية / النهاية (ث) ',c),mk=v=>{const i=el('input','',row);i.type='number';i.step=.1;i.value=v;i.style.width='80px';return i},a=mk(r.start),b=mk(r.end);a.onchange=()=>r.start=+a.value;b.onchange=()=>r.end=+b.value;
+  el('button','تشغيل',c).onclick=()=>play('/ai/audio',+a.value,+b.value);
+  el('button','مع 3 ث قبل وبعد',c).onclick=()=>play('/ai/audio',Math.max(0,a.value-3),+b.value+3);
+  el('button','اعتماد وقص',c).onclick=()=>confirm('قص هذا المقطع وإضافته للاستوديو؟')&&run(async()=>{await post('create-clips',{start:+a.value,end:+b.value});reload()});
+  el('button','استبعاد',c).onclick=()=>{r.removed=true;last=last.filter(x=>x!==r);c.remove()}}});
+g('A').onclick=()=>run(async()=>{const d=await post('audit-transcript');out.textContent='';el('b','عدد الملاحظات: '+d.issues.length);
+ for(const x of d.issues){const c=el('div','');el('p',`[${x.level}] ${x.start} ث — ${x.text} — ${x.message}`,c);
+  el('button','تشغيل حولها',c).onclick=()=>play('/preview/audio',Math.max(0,x.start-2),x.start+4);el('button','تجاهل',c).onclick=()=>c.remove()}});
+g('R').onclick=()=>run(async()=>{await post('restore');reload()});
+})();</script>
 </body>
 </html>

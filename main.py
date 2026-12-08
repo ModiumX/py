@@ -3406,6 +3406,9 @@ except ImportError:
     pass
 
 
+import ai_director
+app.include_router(ai_director.build_router(get_state, get_filter_surahs, get_media_duration))
+
 if __name__ == "__main__":
     import uvicorn
 
