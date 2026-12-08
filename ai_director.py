@@ -1429,7 +1429,8 @@ def build_router(get_state, get_surahs, get_duration):
     @router.post("/botta")
     async def botta(req: BottaIn):
         bot = Botta(req.memory)
-        return {"reply": bot.reply(req.message), "memory": bot.data}
+        reply = await asyncio.to_thread(bot.reply, req.message)
+        return {"reply": reply, "memory": bot.data}
 
     @router.get("/audio")
     async def original_audio(state=Depends(get_state)):

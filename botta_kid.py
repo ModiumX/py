@@ -1,8 +1,26 @@
 """botta: صاحبك الصغير (10 سنين). التثبيت: pip install rapidfuzz"""
-import json, os, random, re
+import json, os, random, re, urllib.request
 from rapidfuzz import fuzz, process
 
 MEMORY = "botta_memory.json"
+LLM_URL = os.getenv("BOTTA_LLM_URL", "").rstrip("/")   # عنوان llama.cpp، فاضي = بدون نموذج
+PROMPT = "انت botta، طفل مصري عنده 10 سنين. رد بالعامية المصرية في جملة او اتنين. لو مش عارف قول مش عارف."
+
+
+def ask_llm(text, name, history):
+    """رد من النموذج المحلي، أو None لو مش متاح."""
+    if not LLM_URL:
+        return None
+    system = PROMPT + (f" اسم صاحبك {name}." if name else "")
+    msgs = [{"role": "system", "content": system}, *history, {"role": "user", "content": text[:300]}]
+    body = json.dumps({"messages": msgs, "max_tokens": 80, "temperature": 0.4,
+                       "repeat_penalty": 1.15}).encode()
+    try:
+        req = urllib.request.Request(LLM_URL + "/chat/completions", body, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return json.load(r)["choices"][0]["message"]["content"].strip() or None
+    except (OSError, ValueError, KeyError, IndexError):
+        return None
 
 TALK = {
     "ازيك|عامل ايه|اخبارك ايه|كيفك": ["أنا تمام الحمد لله 😄 وإنت عامل إيه؟", "كويس أوي! يومك كان حلو؟"],
@@ -41,7 +59,10 @@ class Botta:
         learned = data.get("learned")
         self.data = {"name": str(data.get("name") or "")[:30],
                      "learned": dict(list(learned.items())[-100:]) if isinstance(learned, dict) else {},
-                     "riddle": data.get("riddle"), "waiting": data.get("waiting")}
+                     "riddle": data.get("riddle"), "waiting": data.get("waiting"),
+                     "history": [{"role": h["role"], "content": str(h.get("content", ""))[:200]}
+                                 for h in (data.get("history") or [])[-4:]
+                                 if isinstance(h, dict) and h.get("role") in ("user", "assistant")]}
 
     def save(self):
         if self.use_file:
@@ -81,6 +102,13 @@ class Botta:
         best = process.extractOne(t, known.keys(), scorer=fuzz.ratio, score_cutoff=75)
         if best:
             return random.choice(known[best[0]])
+        answer = ask_llm(text, self.data["name"], self.data["history"])
+        if answer:
+            self.data["history"] = (self.data["history"] + [
+                {"role": "user", "content": text[:200]},
+                {"role": "assistant", "content": answer[:200]}])[-4:]
+            self.save()
+            return answer
         self.data["waiting"] = t
         return random.choice(UNKNOWN)
 

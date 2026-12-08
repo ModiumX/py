@@ -10,11 +10,20 @@ RUN mkdir -p /out && ( \
         --quantization int8 --force \
       || (echo "WARN: quran model conversion failed, skipping" && rm -rf /out/quran-base && mkdir -p /out) )
 
+# ---- بناء llama.cpp (عقل botta) ----
+FROM python:3.12-slim AS llama
+RUN apt-get update && apt-get install -y --no-install-recommends git cmake g++ make ca-certificates
+ARG LLAMA_REF=v1.1.1
+RUN git clone --depth 1 --branch ${LLAMA_REF} https://github.com/ggml-org/llama.cpp /src \
+    && cmake -S /src -B /src/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
+       -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DLLAMA_CURL=OFF \
+    && cmake --build /src/build --target llama-server -j2
+
 # ---- مرحلة 2: التطبيق ----
 FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg libraqm0 libfribidi0 libharfbuzz0b ca-certificates \
+    ffmpeg libgomp1 libraqm0 libfribidi0 libharfbuzz0b ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # مضبوط لخطة 1GB رام / 2 vCPU. MODELS_DIR خارج /data حتى لا يغطّي عليه أي Volume.
@@ -22,6 +31,9 @@ ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 HOST=0.0.0.0 DATA_DIR=/data \
     MODELS_DIR=/opt/models HF_HUB_DISABLE_TELEMETRY=1 \
     ASR_CPU_THREADS=2 ASR_MODELS="quran-base,small,base" \
     AI_ENABLE_EMBED=0 MALLOC_ARENA_MAX=2
+# BOTTA_LOCAL=0 يقفل النموذج المحلي لو الرام مكفتش
+ENV BOTTA_LOCAL=1
+COPY --from=llama /src/build/bin/llama-server /usr/local/bin/llama-server
 # Deno: مطلوب لـ yt-dlp عشان يقرأ يوتيوب (Node في Debian قديم)
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 WORKDIR /app
@@ -34,6 +46,9 @@ RUN mkdir -p /opt/models && python -c "\
 from faster_whisper.utils import download_model; \
 [download_model(m, cache_dir='/opt/models') for m in '${WHISPER_MODELS}'.split()]; \
 print('models ready')"
+
+# نموذج الدردشة الصغير (حوالي 229MB)
+RUN python -c "import urllib.request as u; u.urlretrieve('https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF/resolve/main/LFM2.5-350M-Q4_K_M.gguf', '/opt/models/botta.gguf')"
 
 # موديل القرآن المحوَّل (إن نجح التحويل)
 COPY --from=quran /out/ /opt/models/
@@ -50,4 +65,4 @@ COPY *.ttf ./
 # مجلد لقطات شرح التطبيق (اختياري): ضع صور 1..7 بجوار main.py في مجلد guide وأضف السطر التالي
 # COPY guide/ ./guide/
 RUN mkdir -p /data /app/guide
-CMD ["python", "main.py"]
+CMD ["sh", "-c", "if [ \"$BOTTA_LOCAL\" = 1 ]; then llama-server -m /opt/models/botta.gguf -c 1024 -t 1 -np 1 --host 127.0.0.1 --port 8081 & echo 1000 > /proc/$!/oom_score_adj; export BOTTA_LLM_URL=http://127.0.0.1:8081/v1; fi; exec python main.py"]
