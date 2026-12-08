@@ -33,6 +33,8 @@ ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 HOST=0.0.0.0 DATA_DIR=/data \
     AI_ENABLE_EMBED=0 MALLOC_ARENA_MAX=2
 # النموذج المحلي شغال؛ BOTTA_LOCAL=0 يقفله لو الرام مكفتش
 ENV BOTTA_LOCAL=1
+# معلّم botta: NileChat على سيرفر منفصل (متوافق مع OpenAI). يتضبط من متغيرات البيئة في الاستضافة، مش هنا:
+#   BOTTA_TEACHER_URL=http://HOST:8000/v1  BOTTA_TEACHER_KEY=...  BOTTA_TEACHER_MODEL=UBC-NLP/NileChat-3B
 COPY --from=llama /src/build/bin/llama-server /usr/local/bin/llama-server
 # Deno: مطلوب لـ yt-dlp عشان يقرأ يوتيوب (Node في Debian قديم)
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno

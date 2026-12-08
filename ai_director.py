@@ -1384,6 +1384,7 @@ from botta_kid import Botta
 class BottaIn(BaseModel):
     message: str = Field(min_length=1, max_length=500)
     memory: dict = Field(default_factory=dict)
+    history: list = Field(default_factory=list)   # آخر رسائل المحادثة (من الواجهة) عشان الرد يبني على اللي قبله
 
 
 def build_router(get_state, get_surahs, get_duration):
@@ -1429,7 +1430,7 @@ def build_router(get_state, get_surahs, get_duration):
     @router.post("/botta")
     async def botta(req: BottaIn):
         bot = Botta(req.memory)
-        reply = await asyncio.to_thread(bot.reply, req.message)
+        reply = await asyncio.to_thread(bot.reply, req.message, req.history)
         return {"reply": reply, "memory": bot.data}
 
     @router.get("/audio")

@@ -2601,13 +2601,13 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
 <div class="sheet-bg" id="aiSheet">
   <div class="sheet" role="dialog" aria-label="المخرج القرآني الذكي">
     <div class="sheet-head">
-      <h2>✨ المخرج القرآني الذكي · botta</h2>
+      <h2>✨ المخرج القرآني الذكي · بوته</h2>
       <span class="chip" id="aiqModeChip" style="display:none"></span>
       <button class="btn x" id="aiqClose" type="button" aria-label="إغلاق">✕</button>
     </div>
     <div class="sheet-body">
       <div class="bt-box">
-        <div class="bt-head"><strong>🤖 botta</strong><span class="chip ok" id="btMode">⚡ سريع</span></div>
+        <div class="bt-head"><strong>🤖 بوته</strong><span class="chip ok" id="btMode">⚡ سريع</span></div>
         <div class="bt-log" id="btLog"></div>
         <div class="ai-sug" id="btSug" hidden>
           <button type="button" data-t="قصّر المقاطع 4 كلمات">قصّر المقاطع</button>
@@ -2617,7 +2617,7 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
           <button type="button" data-t="مساعدة">إيه تقدر تعمل؟</button>
         </div>
         <div class="bt-row">
-          <textarea id="btIn" rows="1" placeholder="كلّم botta بالعامية: «كبّر الخط شوية» · «احذف المقطع 3» · «لون النص أصفر»"></textarea>
+          <textarea id="btIn" rows="1" placeholder="كلّم بوته بالعامية: «ازيك» · «كبّر الخط شوية» · «احذف المقطع 3»"></textarea>
           <button class="btn primary" id="btSend" type="button">إرسال</button>
         </div>
       </div>
@@ -2728,17 +2728,18 @@ const exportAll=async list=>{
   l.click();
 };
 
+const done=(topic,items)=>document.dispatchEvent(new CustomEvent('aiq:done',{detail:{topic,items}}));
 g('S').onclick=()=>run(g('S'), '⏳ جاري البحث…', '🔍 بحث ذكي', async()=>{
   const msg=g('Q').value.trim();
   if(!msg){ el('div','ai-msg warn','اكتب ما تبحث عنه أولًا أو اختر من الاقتراحات أعلاه.'); return; }
   const count=Math.max(1, Math.min(20, parseInt(g('N').value,10)||5));
   const max_s=Math.max(5, Math.min(600, parseFloat(g('M').value)||90));
   out.innerHTML='';
-  el('div','ai-msg user','أنت: '+msg);
   const d=await post('chat',{message:msg, count, max_s});
   if(!d.topic){
     if(d.cut&&last.length) return exportAll(last);
     el('div','ai-msg warn','وضّح الموضوع الذي تبحث عنه، مثلًا: «طلع آيات العذاب» أو «آيات الرحمة».');
+    done('',[]);
     return;
   }
   last=d.results||[];
@@ -2751,6 +2752,7 @@ g('S').onclick=()=>run(g('S'), '⏳ جاري البحث…', '🔍 بحث ذكي
   }
   if(!last.length){
     el('div','ai-msg warn','لم يتم العثور على نتائج مطابقة لـ «'+d.topic+'» ضمن المدة المحددة ('+max_s+' ث) في التسجيل الحالي.');
+    done(d.topic,[]);
     return;
   }
   const hdr=el('div','ai-msg',`نتائج البحث عن «${d.topic}» (${last.length} مقطع):`);
@@ -2787,6 +2789,7 @@ g('S').onclick=()=>run(g('S'), '⏳ جاري البحث…', '🔍 بحث ذكي
     const rmB=el('button','btn small danger','✕ استبعاد',btns); rmB.type='button';
     rmB.onclick=()=>{r.removed=true; last=last.filter(x=>x!==r); c.remove();};
   }
+  done(d.topic,last.map(r=>r.surah+(r.ayah?' آية '+r.ayah:'')));
 });
 
 g('A').onclick=()=>run(g('A'), '⏳ جاري المراجعة…', '🩺 مراجعة النصوص والتوقيت', async()=>{
@@ -2870,7 +2873,7 @@ const A=(reply,...actions)=>({reply,actions});
 const HELP='أقدر أتحكم في الاستديو بالكلام، مثلًا:\n• «قصّر المقاطع 4 كلمات» · «حسّن التكرار» · «زامن التكرار» · «افحص النقص»\n• «احذف المقطع 3» · «ادمج المقطع 2» · «قسّم المقطع 4 عند 12.5»\n• «غيّر نص المقطع 2 إلى «...»» · «اختار المقطع 5»\n• «كبّر الخط» · «لون النص أصفر» · «حط النص فوق» · «توهج 20»\n• «خلي التصميم تيك توك» · «جودة 4K» · «fps 24» · «حط ثلج»\n• «شغّل» · «وقّف» · «روح لدقيقة 1 ثانية 20» · «تراجع»\n• «طلّع آيات العذاب» للبحث بالمعنى · «ولّد الفيديو»';
 
 const pick=a=>a[Math.floor(Math.random()*a.length)];
-const FILL=new Set(['لو','سمحت','ممكن','عايز','عاوز','عايزه','اريد','يا','بوتا','botta','من','فضلك','يعني','بقي','كده','لي','ليا','انا','عشان','طيب','طب','اوكي','ok','يلا','هو','ده','دي','بس']);
+const FILL=new Set(['لو','سمحت','ممكن','عايز','عاوز','عايزه','اريد','يا','بوتا','بوته','botta','من','فضلك','يعني','بقي','كده','لي','ليا','انا','عشان','طيب','طب','اوكي','ok','يلا','هو','ده','دي','بس']);
 let lastPlan=null;
 const SUGG=[['قصّر المقاطع 4 كلمات','shorten'],['حسّن التكرار','clean'],['كبّر الخط','font'],['لون النص أصفر','color'],['حط النص فوق','pos'],['جودة 4K','quality'],['ولّد الفيديو','gen']];
 function chat(raw){
@@ -3009,12 +3012,12 @@ const LOCAL={
   audit:()=>clickAi('aiqA','بدأت المراجعة، النتائج تظهر تحت 👇'),
   verify_fix:()=>clickAi('aiqVerifyFix','بدأت الفحص، النتائج تظهر تحت 👇'),
   restore_original:()=>clickAi('aiqR','برجّع الأصل…'),
-  search_ayat:a=>{const q=String(a.query||'').trim(); if(q.length<2) throw new Error('وضّح الموضوع'); $('aiqQ').value=q; clickAi('aiqS',''); return 'بدوّر على «'+q+'» 👇';},
+  search_ayat:a=>{const q=String(a.query||'').trim(); if(q.length<2) throw new Error('وضّح الموضوع'); $('aiqQ').value=q; clickAi('aiqS',''); setTimeout(placeResults,0); return 'بدوّر على «'+q+'» 👇';},
 };
 async function runActions(actions){
   for(const x of actions){
     const name=x.name, args=x.args||{};
-    if(DANGER[name]&&!confirm('botta عايز ينفّذ: '+DANGER[name]+'\nموافق؟')){add('bot','تمام، ما نفذتش «'+DANGER[name]+'».'); continue;}
+    if(DANGER[name]&&!confirm('بوته عايز ينفّذ: '+DANGER[name]+'\nموافق؟')){add('bot','تمام، ما نفذتش «'+DANGER[name]+'».'); continue;}
     try{
       const r=LOCAL[name]?await LOCAL[name](args):await window.__botta.exec(name,args);
       if(r) add('bot ok','✓ '+r);
@@ -3040,8 +3043,20 @@ function press(a){
   b.click(); return 'ضغطت «'+label+'»';
 }
 const SEARCH=/(^|\s)((ال)?ايات|ايه عن|(طلع|هات|دور)(لي|ليا)?|(و)?ابحث|(ال)?بحث)(\s|$)/;
-/* النتايج والمعاينة تظهر جوه المحادثة نفسها */
-inp.parentElement.before($('aiqPlayerBox'),$('aiqO'));
+/* النتايج والمعاينة تتحط جوه المحادثة نفسها كرسالة من botta (آخر بحث بس هو الحي) */
+let resBox=null;
+function placeResults(){
+  if(resBox&&resBox.isConnected) resBox.textContent='نتايج بحث قديمة، الأحدث تحت 👇';
+  resBox=document.createElement('div'); resBox.className='bt-msg bot bt-res';
+  resBox.style.whiteSpace='normal'; resBox.append($('aiqPlayerBox'),$('aiqO'));
+  log.appendChild(resBox); log.scrollTop=log.scrollHeight;
+}
+/* لما البحث يخلص نكتب ملخصه في سجل المحادثة، فأي سؤال بعده يبني عليه */
+document.addEventListener('aiq:done',e=>{
+  const d=e.detail||{}, it=d.items||[];
+  hist.push({role:'assistant',content:it.length?'لقيت '+it.length+' نتيجة عن «'+d.topic+'»: '+it.join('، '):'ملقيتش نتايج للبحث ده'});
+  if(resBox) resBox.scrollIntoView({block:'nearest'});
+});
 async function handle(text){
   add('user',text); hist.push({role:'user',content:text});
   let mem={}; try{mem=JSON.parse(localStorage.getItem('bottaMem'))||{};}catch(_){}
@@ -3049,7 +3064,7 @@ async function handle(text){
   if(!plan&&!mem.riddle&&SEARCH.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
   if(!plan){
     try{
-      const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,memory:mem})});
+      const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,memory:mem,history:hist.slice(-7,-1)})});
       const d=await r.json();
       if(r.ok&&d.reply){ plan=d; try{localStorage.setItem('bottaMem',JSON.stringify(d.memory));}catch(_){} }
     }catch(_){}
@@ -3068,8 +3083,8 @@ async function send(){
 sendB.addEventListener('click',send);
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault(); send();}});
 $('btSug').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{inp.value=b.dataset.t; send();}));
-add('bot','أهلًا، أنا botta 👋 قولّي عايز تعمل إيه في الاستديو. اكتب «مساعدة» لو عايز تشوف الأوامر.');
-modeChip.textContent='🧒 botta v2'; modeChip.className='chip ok';
+add('bot','أهلًا، أنا بوته 👋 تعالى نتعرف، وقولّي عايز تعمل إيه في الاستديو. اكتب «مساعدة» لو عايز تشوف الأوامر.');
+modeChip.textContent='🧒 بوته'; modeChip.className='chip ok';
 })();
 </script>
 </body>
