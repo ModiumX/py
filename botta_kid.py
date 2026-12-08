@@ -23,6 +23,10 @@ def ask_llm(text, name, history):
         return None
 
 TALK = {
+    "انت كويس|انت تمام": ["أيوه أنا تمام الحمد لله 😄 وإنت؟"],
+    "انت|يا بوتا|botta": ["أيوه أنا معاك! عايز إيه؟ 👀"],
+    "انت عبيط|انت غبي": ["أنا لسه بتعلم 😅 قولي عايز إيه بكلمات تانية"],
+    "بتعرف تعمل ايه|تقدر تعمل ايه": ["أصلح الآيات وأقص المقاطع وأكبر الخط، وأقول فوازير 🎲"],
     "ازيك|عامل ايه|اخبارك ايه|كيفك": ["أنا تمام الحمد لله 😄 وإنت عامل إيه؟", "كويس أوي! يومك كان حلو؟"],
     "السلام عليكم": ["وعليكم السلام 👋"],
     "مرحبا|اهلا|هاي|صباح الخير|مساء الخير": ["أهلًا! تعالى نتكلم 😄", "هاااي! وحشتني"],
@@ -37,8 +41,8 @@ TALK = {
 RIDDLES = [("حاجة كل ما تاخد منها تكبر؟", "الحفره"),
            ("له أسنان ومبيعضش؟", "المشط"),
            ("بيمشي من غير رجلين وبيعيط من غير عينين؟", "السحاب")]
-UNKNOWN = ["مش فاهمها دي 🤔 لو قلتلي أرد أقول إيه هحفظها. اكتب الرد، أو «لا»",
-           "دي جديدة عليا! علمني: أرد أقول إيه؟ (أو «لا»)"]
+UNKNOWN = ["مش فاهمها دي 🤔 لو عايز تعلمني اكتب: قول وبعدها الرد",
+           "دي جديدة عليا! علمني بإنك تكتب: قول وبعدها الرد"]
 
 
 def clean(text):
@@ -76,13 +80,11 @@ class Botta:
             if clean(answer) in t:
                 return "صح!! إنت شاطر أوي 👏"
             return f"لأ 😄 الإجابة: {answer}"
-        if self.data.get("waiting"):
-            question, self.data["waiting"] = str(self.data["waiting"]), None
-            if t != "لا":
-                self.data["learned"][question] = text
-                self.save()
-                return "حفظتها خلاص 🧠"
-            return "ماشي، ولا يهمك"
+        question, self.data["waiting"] = self.data.get("waiting"), None
+        if question and t.startswith("قول "):          # يتعلم فقط لما تطلب منه
+            self.data["learned"][str(question)] = text.split(None, 1)[1]
+            self.save()
+            return "حفظتها خلاص 🧠"
         m = re.search(r"(?:انا اسمي|اسمي) (\w+)", t)
         if m and m[1] not in ("ايه", "اي"):
             self.data["name"] = m[1]
@@ -99,7 +101,10 @@ class Botta:
         for keys, answers in TALK.items():
             for k in keys.split("|"):
                 known[clean(k)] = answers
-        best = process.extractOne(t, known.keys(), scorer=fuzz.ratio, score_cutoff=75)
+        # «انت» و«انا» حرف واحد فرق بس المعنى عكس بعض
+        other = {"انت": "انا", "انا": "انت"}
+        choices = [k for k in known if not any(w in other and other[w] in k.split() for w in t.split())]
+        best = process.extractOne(t, choices, scorer=fuzz.ratio, score_cutoff=75)
         if best:
             return random.choice(known[best[0]])
         answer = ask_llm(text, self.data["name"], self.data["history"])

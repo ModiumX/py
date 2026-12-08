@@ -2898,7 +2898,7 @@ function rules(raw){
   if(/(^|\s)(تراجع|الغي|الغاء|undo)(\s|$)/.test(n)) return A('تمام.',{name:'undo'});
   if(/(ولد|صدر|انتج|اعمل|ابدا|ابدء).{0,14}(الفيديو|فيديو|التوليد|التصدير)|^generate/.test(n)) return A('تمام، هبدأ توليد الفيديو.',{name:'generate_video'});
   if(/(قصر|تقصير|قلل|اختصر).{0,20}(مقاطع|الكلام|كلمات|كلمه)/.test(n)) return A('تمام.',{name:'shorten_segments',args:{max_words:num(n)||5}});
-  if(/(افحص|فحص|تحقق).{0,12}(النقص|الايات|الايه)/.test(n)) return A('هفحص النقص وأرقام الآيات.',{name:'verify_fix'});
+  if(/(صحح|صلح|ظبط|افحص|فحص|تحقق).{0,12}(النقص|الايات|الايت|ايات|الايه)/.test(n)) return A('هفحص النقص وأرقام الآيات.',{name:'verify_fix'});
   if(/(حسن|نضف|شيل|عالج|اصلح).{0,12}التكرار/.test(n)) return A('تمام.',{name:'clean_repeats'});
   if(/(زامن|مزامنه).{0,14}(التكرار|الصوت)?/.test(n)) return A('هزامن التكرار مع التفريغ الصوتي.',{name:'sync_repeats'});
   if(/(راجع|مراجعه|افحص|فحص)/.test(n)) return A('هراجع النصوص والتوقيت.',{name:'audit'});
@@ -2978,8 +2978,8 @@ async function runActions(actions){
 async function handle(text){
   add('user',text); hist.push({role:'user',content:text});
   let mem={}; try{mem=JSON.parse(localStorage.getItem('bottaMem'))||{};}catch(_){}
-  let plan=(mem.riddle||mem.waiting)?null:rules(text);
-  if(!plan&&!mem.riddle&&!mem.waiting&&/(^|\s)(ايات|ايه عن|طلع|هات|دور|ابحث)(\s|$)/.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
+  let plan=mem.riddle?null:rules(text);
+  if(!plan&&!mem.riddle&&/(^|\s)(ايات|ايه عن|طلع|هات|دور|ابحث)(\s|$)/.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
   if(!plan){
     try{
       const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,memory:mem})});

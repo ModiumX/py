@@ -31,8 +31,8 @@ ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 HOST=0.0.0.0 DATA_DIR=/data \
     MODELS_DIR=/opt/models HF_HUB_DISABLE_TELEMETRY=1 \
     ASR_CPU_THREADS=2 ASR_MODELS="quran-base,small,base" \
     AI_ENABLE_EMBED=0 MALLOC_ARENA_MAX=2
-# BOTTA_LOCAL=0 يقفل النموذج المحلي لو الرام مكفتش
-ENV BOTTA_LOCAL=1
+# النموذج المحلي مقفول لأن ردوده ضعيفة؛ BOTTA_LOCAL=1 يشغّله للتجربة
+ENV BOTTA_LOCAL=0
 COPY --from=llama /src/build/bin/llama-server /usr/local/bin/llama-server
 # Deno: مطلوب لـ yt-dlp عشان يقرأ يوتيوب (Node في Debian قديم)
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
