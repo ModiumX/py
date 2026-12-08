@@ -488,6 +488,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
         <button class="btn small primary" id="shortenBtn" type="button">✂ تقصير الكل</button>
         <button class="btn small good" id="cleanRepBtn" type="button" title="دمج تكرارات القارئ المتتالية في مقطع واحد نظيف">✨ تحسين التكرار</button>
         <button class="btn small" id="syncRepBtn" type="button" title="إعادة تتبع كل تكرار للقارئ بتوقيته الحقيقي من التفريغ الصوتي">🔄 مزامنة التكرار</button>
+        <button class="btn small" id="verifyFixBtn" type="button" title="فحص وإصلاح الكلمات الناقصة وأرقام الآيات">🔎 فحص النقص والآيات</button>
       </div>
       <div class="seg-list" id="segList" style="margin-top:0"></div>
     </div>
@@ -1462,6 +1463,14 @@ async function syncRepeats() {
 }
 $('syncRepBtn').addEventListener('click', syncRepeats);
 window.__syncRepeats = syncRepeats;
+window.__applyAiSegments = (segs, msg) => {
+  if (!Array.isArray(segs) || !segs.length) return;
+  const out = segs.map(s => ({ ...s, _id: uid++ }));
+  mutate(() => { S.segments = out; S.selSeg = 0; });
+  selectSeg(0, false);
+  if (msg) toast(msg);
+};
+$('verifyFixBtn').addEventListener('click', () => { const b = document.getElementById('aiqVerifyFix'); if (b) { document.getElementById('aiSheet').classList.add('open'); b.click(); } });
 
 /* ====================== تنسيق النصوص (الرئيسي + الثابتة) ====================== */
 function textLabel(t) { return Number(t.id) === 0 ? '📝 النص الرئيسي' : '📌 ' + String(t.text || 'نص').slice(0, 22); }
@@ -2452,6 +2461,7 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
         <button class="btn small primary" id="aiqShorten" type="button">تقصير كل المقاطع</button>
         <button class="btn small good" id="aiqCleanRep" type="button">✨ تحسين التكرار</button>
         <button class="btn small" id="aiqSyncRep" type="button">🔄 مزامنة التكرار</button>
+        <button class="btn small" id="aiqVerifyFix" type="button">🔎 فحص النقص والآيات</button>
       </div>
       <div class="ai-player" id="aiqPlayerBox">
         <div class="row" style="justify-content:space-between">
@@ -2616,6 +2626,32 @@ g('A').onclick=()=>run(g('A'), '⏳ جاري المراجعة…', '🩺 مرا�
 g('Shorten').onclick=()=>{ if(window.__shortenSegments) window.__shortenSegments(g('W').value); };
 g('CleanRep').onclick=()=>{ if(window.__cleanRepeats) window.__cleanRepeats(); };
 g('SyncRep').onclick=()=>{ if(window.__syncRepeats) window.__syncRepeats(); };
+g('VerifyFix').onclick=()=>run(g('VerifyFix'), '⏳ جاري الفحص…', '🔎 فحص النقص والآيات', async()=>{
+  out.innerHTML='';
+  if(window.S && S.dirty) await new Promise(r=>setTimeout(r,200));
+  const d=await post('verify-fix');
+  const list=d.issues||[];
+  el('div','ai-msg '+(list.length?'warn':''), list.length?`تم العثور على ${list.length} ملاحظة في النقص أو أرقام الآيات:`:'كل النصوص وأرقام الآيات مطابقة ولا يوجد نقص ✓');
+  if(d.has_fixes && Array.isArray(d.fixed_segments)){
+    const fixBtn=el('button','btn good block','✨ إصلاح تلقائي للنقص وأرقام الآيات');
+    fixBtn.type='button';
+    fixBtn.onclick=()=>{
+      if(window.__applyAiSegments) window.__applyAiSegments(d.fixed_segments, 'تم إصلاح النقص وأرقام الآيات ✓ (يمكنك التراجع بـ Ctrl+Z)');
+      fixBtn.disabled=true; fixBtn.textContent='تم التطبيق ✓';
+    };
+  }
+  for(const x of list){
+    const c=el('div','ai-card');
+    const head=el('div','ai-card-head',null,c);
+    el('span','chip '+(x.level==='مؤكد'?'err':'busy'),x.level,head);
+    el('span','chip',tm(x.start)+' ('+Number(x.start).toFixed(1)+' ث)',head);
+    if(x.text) el('p','ai-ayah',x.text,c);
+    el('div','hint',x.message,c);
+    const btns=el('div','row',null,c);
+    const pb=el('button','btn small','▶ سماع الموضع',btns); pb.type='button'; pb.onclick=()=>play('/preview/audio',Math.max(0,x.start-2),x.start+4,'موضع الملاحظة');
+    const ig=el('button','btn small','تجاهل',btns); ig.type='button'; ig.onclick=()=>c.remove();
+  }
+});
 g('R').onclick=()=>run(g('R'), '⏳ جاري الاستعادة…', '↺ العودة للأصل', async()=>{
   await post('restore');
   reload();

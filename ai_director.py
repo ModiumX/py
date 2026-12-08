@@ -717,9 +717,20 @@ def sync_repeats_with_asr(segs, asr_words, ref):
             cur_pass.append(item)
     passes.append(cur_pass)
 
+    orig_end_max = max((float(s.get("end") or 0) for s in segs), default=0.0)
     out = []
     for idx, p in enumerate(passes):
         j_lo, j_hi = _complete_phrase_bounds(p[0]["j"], p[-1]["j"], ref_items)
+        # منع سقوط كلمات بين هذا المقطع والمقطع التالي (مثل: توبة [نصوحا] عسى)
+        if idx + 1 < len(passes):
+            next_lo = passes[idx + 1][0]["j"]
+            if j_hi < next_lo <= j_hi + 5:
+                j_hi = next_lo - 1
+        else:
+            # في المقطع الأخير: إذا تبقى <= 5 كلمات حتى نهاية آخر آية، أكملها ولا تقصها
+            if len(ref_items) - 1 - j_hi <= 5:
+                j_hi = len(ref_items) - 1
+
         if j_hi < j_lo:
             continue
         by_j = {}
@@ -729,7 +740,11 @@ def sync_repeats_with_asr(segs, asr_words, ref):
 
         pass_end = p[-1]["end"]
         if idx + 1 < len(passes):
-            pass_end = min(pass_end + 0.35, max(pass_end, passes[idx + 1][0]["start"] - 0.05))
+            next_st = passes[idx + 1][0]["start"]
+            if next_st > pass_end:
+                pass_end = max(pass_end, next_st - 0.05)
+        elif orig_end_max > pass_end and orig_end_max - pass_end <= 5.0:
+            pass_end = orig_end_max
 
         words_txt = []
         word_starts = []
@@ -739,8 +754,9 @@ def sync_repeats_with_asr(segs, asr_words, ref):
             words_txt.append(ri["orig"])
             t = by_j.get(k)
             if t is None:
-                t = last_t + 0.08
-            t = max(last_t, min(t, pass_end - 0.05))
+                rem = max(1, (j_hi - k + 1))
+                t = last_t + max(0.05, (pass_end - last_t) / (rem + 1))
+            t = max(last_t, min(t, pass_end - 0.04))
             word_starts.append(round(t, 3))
             last_t = t
         if ref_items[j_hi]["mark"] and " " not in str(ref_items[j_hi]["mark"]).strip():
@@ -1032,6 +1048,144 @@ def sync_repeats_with_asr(segs, asr_words, ref):
     return out
 
 
+
+def verify_and_fix_segments(segs, ref, duration=0.0):
+    """فحص وإصلاح أرقام السور/الآيات الخاطئة والكلام الناقص داخل المقاطع أو بينها."""
+    issues = []
+    fixed = []
+
+    def best_ayah_match(w_list, hint_order=None, hint_ayah=None):
+        if not w_list:
+            return None
+        w_set = set(w_list)
+        # 1) فحص الآيات القريبة أولًا في نفس السورة
+        cands = []
+        if hint_order and hint_order in ref.by_order:
+            if hint_ayah is not None:
+                for da in range(-5, 6):
+                    a2 = hint_ayah + da
+                    if ref.ayah_span(hint_order, a2):
+                        cands.append((hint_order, a2))
+            for o, a in ref.iter_ayahs():
+                if o == hint_order and (o, a) not in cands:
+                    cands.append((o, a))
+        else:
+            cands = list(ref.iter_ayahs())
+
+        best_k, best_sc = None, 0.0
+        for o, a in cands:
+            aw = ref.ayah_norm_words(o, a)
+            if not aw:
+                continue
+            aw_set = set(aw)
+            inter = len(w_set & aw_set)
+            if inter == 0:
+                continue
+            sc = inter / max(len(w_set), 1)
+            if ref.find_in_ayah(o, a, w_list):
+                sc += 0.5
+            if sc > best_sc:
+                best_sc, best_k = sc, (o, a)
+        return (best_k, best_sc) if best_k and best_sc >= 0.55 else None
+
+    for idx, s in enumerate(segs):
+        s_fix = dict(s)
+        try:
+            st_t = float(s.get("start", 0))
+            en_t = float(s.get("end") if s.get("end") is not None else st_t + 1.0)
+        except (TypeError, ValueError):
+            st_t, en_t = 0.0, 1.0
+        txt_str = str(s.get("text", "")).strip()
+        w_list = norm_words(txt_str)
+
+        su = ref.surah_by_name(s.get("surah"))
+        ayah_val = s.get("ayah")
+        a_num = None
+        if ayah_val is not None:
+            try:
+                a_num = int(ayah_val)
+            except (TypeError, ValueError):
+                a_num = None
+
+        cur_ok = bool(su and a_num is not None and w_list and ref.find_in_ayah(su["order"], a_num, w_list))
+        if not cur_ok and w_list:
+            m = best_ayah_match(w_list, su["order"] if su else None, a_num)
+            if m:
+                (bo, ba), sc = m
+                b_surah = ref.surah_name(bo)
+                if not su or su["order"] != bo or a_num != ba:
+                    old_lbl = f"{s.get('surah') or 'غير محدد'} آية {ayah_val if ayah_val is not None else '?'}"
+                    issues.append({
+                        "type": "ayah_fix", "level": "مؤكد", "start": st_t,
+                        "text": txt_str,
+                        "message": f"رقم السورة/الآية غير مطابق ({old_lbl}) ← الصحيح: {b_surah} آية {ba}",
+                    })
+                    s_fix["surah"] = b_surah
+                    s_fix["ayah"] = ba
+                    su, a_num = ref.by_order[bo], ba
+
+        # فحص النقص داخل المقطع مقارنة بالآية
+        if su and a_num is not None and w_list:
+            span = ref.ayah_span(su["order"], a_num)
+            hit = ref.find_in_ayah(su["order"], a_num, w_list)
+            if span and hit:
+                lo, hi = span
+                j_lo, j_hi = hit
+                s_obj = ref.by_order[su["order"]]
+                # هل يسبق هذا المقطع مقطع من نفس الآية؟
+                prev_same = idx > 0 and fixed[-1].get("surah") == su["name"] and fixed[-1].get("ayah") == a_num
+                next_same = idx + 1 < len(segs) and ref.surah_by_name(segs[idx + 1].get("surah")) == su and segs[idx + 1].get("ayah") == a_num
+                miss_start = (j_lo > lo) and not prev_same
+                miss_end = (j_hi < hi) and not next_same
+                if miss_start or miss_end:
+                    missing_parts = []
+                    new_lo, new_hi = j_lo, j_hi
+                    if miss_start and j_lo - lo <= 4:
+                        missing_parts.append("من البداية: " + " ".join(s_obj["original"][lo:j_lo]))
+                        new_lo = lo
+                    elif miss_start:
+                        missing_parts.append("بداية الآية غير موجودة")
+                    if miss_end and hi - j_hi <= 4:
+                        missing_parts.append("من النهاية: " + " ".join(s_obj["original"][j_hi + 1:hi + 1]))
+                        new_hi = hi
+                    elif miss_end:
+                        missing_parts.append("نهاية الآية ناقصة (" + " ".join(s_obj["original"][j_hi + 1:min(hi + 1, j_hi + 5)]) + "...)")
+                    if missing_parts:
+                        issues.append({
+                            "type": "missing_words", "level": "محتمل", "start": st_t,
+                            "text": txt_str,
+                            "message": f"نقص في {su['name']} آية {a_num}: " + " | ".join(missing_parts),
+                        })
+                    if (new_lo, new_hi) != (j_lo, j_hi):
+                        words_txt = [s_obj["original"][k] for k in range(new_lo, new_hi + 1)]
+                        mk = s_obj["marks"][new_hi]
+                        if mk and " " not in str(mk).strip():
+                            words_txt[-1] = words_txt[-1] + mk.strip()
+                        s_fix["text"] = " ".join(words_txt)
+                        n_w = len(words_txt)
+                        dur = max(0.1, en_t - st_t)
+                        s_fix["word_starts"] = [round(st_t + dur * i / max(1, n_w), 3) for i in range(n_w)]
+            elif span and not hit:
+                issues.append({
+                    "type": "mismatch", "level": "مؤكد", "start": st_t,
+                    "text": txt_str,
+                    "message": f"كلمات المقطع لا تطابق تسلسل {su['name']} آية {a_num} (قد تكون كلمة ناقصة أو زائدة في المنتصف): " + ref.ayah_text(su["order"], a_num, True),
+                })
+        fixed.append(s_fix)
+
+    # فحص سقوط آية كاملة بين مقطعين متتاليين
+    for i in range(len(fixed) - 1):
+        a1, a2 = fixed[i], fixed[i + 1]
+        if a1.get("surah") and a1.get("surah") == a2.get("surah") and isinstance(a1.get("ayah"), int) and isinstance(a2.get("ayah"), int):
+            if a2["ayah"] - a1["ayah"] > 1:
+                issues.append({
+                    "type": "missing_ayah", "level": "محتمل", "start": float(a1.get("end", 0)),
+                    "text": f"بين آية {a1['ayah']} وآية {a2['ayah']}",
+                    "message": f"الآية {a1['ayah'] + 1} (أو حتى {a2['ayah'] - 1}) غير موجودة بين المقطعين في {a1['surah']}",
+                })
+    return {"issues": issues, "fixed_segments": fixed}
+
+
 def build_router(get_state, get_surahs, get_duration):
     router = APIRouter(prefix="/ai", tags=["8. AI Quran Director"])
     cache = {}
@@ -1206,6 +1360,14 @@ def build_router(get_state, get_surahs, get_duration):
         segs = load(state.json_file_path)
         cleaned = clean_segment_repeats(segs, engine())
         return {"before": len(segs), "after": len(cleaned), "merged": len(segs) - len(cleaned), "segments": cleaned}
+
+    @router.post("/verify-fix")
+    async def verify_fix_ep(state=Depends(get_state)):
+        segs = load(state.json_file_path)
+        dur = get_duration(state.audio_file_path) if state.audio_file_path else 0
+        res = await asyncio.to_thread(verify_and_fix_segments, segs, engine(), dur)
+        changed = res["fixed_segments"] != segs
+        return {"issues": res["issues"], "fixed_segments": res["fixed_segments"], "has_fixes": changed}
 
     @router.post("/audit-transcript")
     async def check(state=Depends(get_state)):
