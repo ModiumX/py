@@ -553,6 +553,343 @@ def clean_segment_repeats(segs, ref):
 
 
 
+def _complete_phrase_bounds(j_lo, j_hi, ref_items):
+    """إكمال العبارة (مثل الوضع الذكي): يكمل بداية/نهاية الآية أو حتى أقرب علامة وقف."""
+    o, a = ref_items[j_lo]["o"], ref_items[j_lo]["a"]
+    ayah_lo = j_lo
+    while ayah_lo > 0 and (ref_items[ayah_lo - 1]["o"], ref_items[ayah_lo - 1]["a"]) == (o, a):
+        ayah_lo -= 1
+    ayah_hi = j_hi
+    while ayah_hi + 1 < len(ref_items) and (ref_items[ayah_hi + 1]["o"], ref_items[ayah_hi + 1]["a"]) == (o, a):
+        ayah_hi += 1
+
+    if j_lo - ayah_lo <= 2:
+        j_lo = ayah_lo
+    if ayah_hi - j_hi <= 2:
+        j_hi = ayah_hi
+    else:
+        for k in range(j_hi, min(ayah_hi + 1, j_hi + 3)):
+            if ref_items[k]["mark"]:
+                j_hi = k
+                break
+    return j_lo, j_hi
+
+
+def complete_segments_from_ref(segs, ref):
+    """إكمال العبارات الناقصة في المقاطع الحالية بسرعة فائقة وبدون تشغيل Whisper."""
+    out = []
+    for s in segs:
+        s = dict(s)
+        su = ref.surah_by_name(s.get("surah"))
+        if not su or s.get("ayah") is None:
+            out.append(s)
+            continue
+        try:
+            o, a = su["order"], int(s["ayah"])
+        except (TypeError, ValueError):
+            out.append(s)
+            continue
+        span = ref.ayah_span(o, a)
+        w = norm_words(s.get("text", ""))
+        hit = ref.find_in_ayah(o, a, w) if span and w else None
+        if not hit:
+            out.append(s)
+            continue
+        s_obj = ref.by_order[o]
+        lo, hi = span
+        j_lo, j_hi = hit
+        if j_lo - lo <= 2:
+            j_lo = lo
+        if hi - j_hi <= 2:
+            j_hi = hi
+        else:
+            for k in range(j_hi, min(hi + 1, j_hi + 3)):
+                if s_obj["marks"][k]:
+                    j_hi = k
+                    break
+        if (j_lo, j_hi) != hit:
+            words_txt = [s_obj["original"][k] for k in range(j_lo, j_hi + 1)]
+            mk = s_obj["marks"][j_hi]
+            if mk and " " not in str(mk).strip():
+                words_txt[-1] = words_txt[-1] + mk.strip()
+            s["text"] = " ".join(words_txt)
+            st_t = float(s.get("start", 0))
+            en_t = float(s.get("end") if s.get("end") is not None else st_t + 1.0)
+            n_w = len(words_txt)
+            dur = max(0.1, en_t - st_t)
+            s["word_starts"] = [round(st_t + dur * i / max(1, n_w), 3) for i in range(n_w)]
+        out.append(s)
+    return out
+
+
+def sync_repeats_with_asr(segs, asr_words, ref):
+    """إعادة مزامنة المقاطع مع كلمات التفريغ (asr_words) مع إكمال العبارات وتتبع كل تكرار."""
+    if not asr_words:
+        return None
+    ayah_keys = []
+    for s in segs:
+        su = ref.surah_by_name(s.get("surah"))
+        if su and s.get("ayah") is not None:
+            try:
+                k = (su["order"], int(s["ayah"]))
+                if k not in ayah_keys and ref.ayah_span(*k):
+                    ayah_keys.append(k)
+            except (TypeError, ValueError):
+                pass
+    if not ayah_keys:
+        return None
+
+    ref_items = []
+    for o, a in ayah_keys:
+        lo, hi = ref.ayah_span(o, a)
+        s_obj = ref.by_order[o]
+        for j in range(lo, hi + 1):
+            ref_items.append({
+                "o": o, "a": a, "surah": s_obj["name"],
+                "norm": s_obj["normalized"][j],
+                "orig": s_obj["original"][j],
+                "mark": s_obj["marks"][j] or "",
+            })
+    if not ref_items:
+        return None
+
+    aligned = []
+    cur_idx = 0
+    n_ref = len(ref_items)
+
+    def sim(w1, w2):
+        if not w1 or not w2:
+            return 0.0
+        if w1 == w2:
+            return 1.0
+        if w1 in w2 or w2 in w1:
+            return 0.8
+        s1, s2 = set(w1), set(w2)
+        return len(s1 & s2) / max(len(s1), len(s2), 1) * 0.6
+
+    for aw in asr_words:
+        w_txt = str(aw.get("word") or aw.get("text") or "").strip()
+        nw = tf.normalize_arabic(w_txt)
+        if not nw:
+            continue
+        try:
+            st_t = float(aw["start"])
+            en_t = float(aw.get("end", st_t + 0.3))
+        except (TypeError, ValueError, KeyError):
+            continue
+        if en_t <= st_t:
+            en_t = st_t + 0.2
+
+        best_j, best_sc = None, 0.0
+        for j in range(cur_idx, min(n_ref, cur_idx + 8)):
+            sc = sim(nw, ref_items[j]["norm"])
+            if sc > best_sc:
+                best_sc, best_j = sc, j
+
+        if best_sc < 0.75:
+            back_j, back_sc = None, 0.0
+            for j in range(0, cur_idx):
+                sc = sim(nw, ref_items[j]["norm"])
+                if sc > back_sc:
+                    back_sc, back_j = sc, j
+            if back_sc >= 0.8 and (best_j is None or back_sc > best_sc + 0.1):
+                best_j, best_sc = back_j, back_sc
+
+        if best_j is not None and best_sc >= 0.55:
+            aligned.append({"j": best_j, "start": st_t, "end": en_t})
+            cur_idx = best_j + 1
+
+    if not aligned:
+        return None
+
+    # تقسيم فقط عند الرجوع للخلف (تكرار فعلي) أو تغيير الآية أو توقف طويل > 5 ثوانٍ
+    passes = []
+    cur_pass = [aligned[0]]
+    for item in aligned[1:]:
+        prev = cur_pass[-1]
+        is_repeat_jump = item["j"] <= prev["j"]
+        same_ayah = (ref_items[item["j"]]["o"], ref_items[item["j"]]["a"]) == (ref_items[prev["j"]]["o"], ref_items[prev["j"]]["a"])
+        big_gap = item["start"] - prev["end"] > 5.0
+        if is_repeat_jump or not same_ayah or big_gap:
+            passes.append(cur_pass)
+            cur_pass = [item]
+        else:
+            cur_pass.append(item)
+    passes.append(cur_pass)
+
+    out = []
+    for idx, p in enumerate(passes):
+        j_lo, j_hi = _complete_phrase_bounds(p[0]["j"], p[-1]["j"], ref_items)
+        if j_hi < j_lo:
+            continue
+        by_j = {}
+        for x in p:
+            if x["j"] not in by_j:
+                by_j[x["j"]] = x["start"]
+
+        pass_end = p[-1]["end"]
+        if idx + 1 < len(passes):
+            pass_end = min(pass_end + 0.35, max(pass_end, passes[idx + 1][0]["start"] - 0.05))
+
+        words_txt = []
+        word_starts = []
+        last_t = p[0]["start"]
+        for k in range(j_lo, j_hi + 1):
+            ri = ref_items[k]
+            words_txt.append(ri["orig"])
+            t = by_j.get(k)
+            if t is None:
+                t = last_t + 0.08
+            t = max(last_t, min(t, pass_end - 0.05))
+            word_starts.append(round(t, 3))
+            last_t = t
+        if ref_items[j_hi]["mark"] and " " not in str(ref_items[j_hi]["mark"]).strip():
+            words_txt[-1] = words_txt[-1] + ref_items[j_hi]["mark"].strip()
+        out.append({
+            "surah": ref_items[j_lo]["surah"],
+            "ayah": ref_items[j_lo]["a"],
+            "start": round(p[0]["start"], 3),
+            "end": round(max(pass_end, last_t + 0.1), 3),
+            "text": " ".join(words_txt),
+            "word_starts": word_starts,
+        })
+    return out
+
+
+def clean_segment_repeats(segs, ref):
+    """دمج تكرارات القارئ المتتالية مع الحفاظ على التوقيت الدقيق للكلمات (word_starts)."""
+    if not segs:
+        return []
+
+    def norm_list(words):
+        return [tf.normalize_arabic(w) for w in words]
+
+    def valid_ws(s, n_words):
+        ws = s.get("word_starts")
+        if isinstance(ws, list) and len(ws) == n_words:
+            try:
+                return [float(x) for x in ws]
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    # 1) تنظيف التكرار المتلاصق داخل نفس المقطع إذا خالف نص الآية المرجعي
+    pre = []
+    for s in segs:
+        s = dict(s)
+        try:
+            st_t = float(s.get("start", 0))
+            en_t = float(s.get("end") if s.get("end") is not None else st_t + 1.0)
+        except (TypeError, ValueError):
+            continue
+        if en_t <= st_t:
+            continue
+        s["start"], s["end"] = round(st_t, 3), round(en_t, 3)
+        words = str(s.get("text", "")).split()
+        ws = valid_ws(s, len(words))
+        su = ref.surah_by_name(s.get("surah"))
+        if su and s.get("ayah") is not None and len(words) > 1:
+            try:
+                a_num = int(s["ayah"])
+                nw = norm_list(words)
+                if not ref.find_in_ayah(su["order"], a_num, nw):
+                    # إزالة التكرار المتتالي لكلمة أو كلمتين إذا كان ذلك يطابق الآية
+                    dedup_w, dedup_ws = [], []
+                    i = 0
+                    while i < len(words):
+                        if dedup_w and tf.normalize_arabic(words[i]) == tf.normalize_arabic(dedup_w[-1]):
+                            i += 1
+                            continue
+                        dedup_w.append(words[i])
+                        if ws:
+                            dedup_ws.append(ws[i])
+                        i += 1
+                    if len(dedup_w) < len(words) and ref.find_in_ayah(su["order"], a_num, norm_list(dedup_w)):
+                        s["text"] = " ".join(dedup_w)
+                        if ws:
+                            s["word_starts"] = [round(x, 3) for x in dedup_ws]
+            except (TypeError, ValueError):
+                pass
+        pre.append(s)
+
+    # 2) دمج المقاطع المتتالية المكررة (نفس النص / بداية ناقصة / نهاية مكررة / تداخل جزئي)
+    out = []
+    for cur in pre:
+        if not out:
+            out.append(cur)
+            continue
+        prev = out[-1]
+        gap = cur["start"] - prev["end"]
+        if gap > 3.5:
+            out.append(cur)
+            continue
+
+        pw_raw = str(prev.get("text", "")).split()
+        cw_raw = str(cur.get("text", "")).split()
+        pw = norm_list(pw_raw)
+        cw = norm_list(cw_raw)
+        pws = valid_ws(prev, len(pw_raw))
+        cws = valid_ws(cur, len(cw_raw))
+
+        is_same = bool(pw) and pw == cw
+        is_prefix = bool(pw) and len(cw) >= len(pw) and cw[:len(pw)] == pw
+        is_suffix = bool(cw) and len(pw) >= len(cw) and pw[len(pw) - len(cw):] == cw
+
+        overlap_k = 0
+        if not (is_same or is_prefix or is_suffix) and pw and cw:
+            max_k = min(len(pw), len(cw))
+            for k in range(max_k, 0, -1):
+                if pw[-k:] == cw[:k]:
+                    overlap_k = k
+                    break
+
+        if is_same:
+            prev["end"] = round(max(prev["end"], cur["end"]), 3)
+            if cws:
+                cws_fixed = list(cws)
+                cws_fixed[0] = prev["start"]
+                prev["word_starts"] = [round(x, 3) for x in cws_fixed]
+            elif pws:
+                prev["word_starts"] = [round(x, 3) for x in pws]
+        elif is_prefix:
+            prev["end"] = round(max(prev["end"], cur["end"]), 3)
+            prev["text"] = cur["text"]
+            if cws:
+                cws_fixed = list(cws)
+                cws_fixed[0] = prev["start"]
+                prev["word_starts"] = [round(x, 3) for x in cws_fixed]
+            else:
+                prev.pop("word_starts", None)
+        elif is_suffix:
+            prev["end"] = round(max(prev["end"], cur["end"]), 3)
+            if pws:
+                prev["word_starts"] = [round(x, 3) for x in pws]
+            else:
+                prev.pop("word_starts", None)
+        elif overlap_k > 0:
+            prev["end"] = round(max(prev["end"], cur["end"]), 3)
+            merged_words = pw_raw + cw_raw[overlap_k:]
+            prev["text"] = " ".join(merged_words)
+            if pws and cws:
+                prev["word_starts"] = [round(x, 3) for x in (pws + cws[overlap_k:])]
+            else:
+                prev.pop("word_starts", None)
+        else:
+            out.append(cur)
+
+    # 3) ضمان عدم وجود تداخل زمني بين المقاطع المتتالية
+    for i in range(len(out) - 1):
+        if out[i]["end"] > out[i + 1]["start"]:
+            mid = round((out[i]["end"] + out[i + 1]["start"]) / 2, 3)
+            if mid > out[i]["start"] + 0.05 and out[i + 1]["end"] > mid + 0.05:
+                out[i]["end"] = mid
+                out[i + 1]["start"] = mid
+                if "word_starts" in out[i + 1] and out[i + 1]["word_starts"]:
+                    out[i + 1]["word_starts"][0] = mid
+    return out
+
+
+
 def sync_repeats_with_asr(segs, asr_words, ref):
     """إعادة مزامنة المقاطع مع كلمات التفريغ (asr_words) بحيث يتبع النص كل تكرار للقارئ بتوقيته الحقيقي."""
     if not asr_words:
@@ -845,7 +1182,6 @@ def build_router(get_state, get_surahs, get_duration):
         segs = load(state.json_file_path)
         asr_words = getattr(state, "asr_words", None) or []
         if not asr_words and os.path.isdir(state.temp_dir):
-            # البحث عن نسخة محفوظة من تفريغ الكلمات في مجلد الجلسة
             import glob
             cand = sorted(glob.glob(os.path.join(state.temp_dir, "*_كلمات.json")), key=os.path.getmtime, reverse=True)
             if cand:
@@ -857,32 +1193,13 @@ def build_router(get_state, get_surahs, get_duration):
                         state.asr_words = asr_words
                 except Exception:
                     pass
-        if not asr_words:
-            # تشغيل التفريغ التلقائي على الصوت الحالي وحفظ نسخة منه في الجلسة
-            audio_p = state.audio_file_path
-            if not audio_p or not os.path.isfile(audio_p):
-                raise HTTPException(400, "ارفع ملف الصوت أولًا.")
-            try:
-                import asr as _asr
-            except ImportError:
-                _asr = None
-            if _asr is None or not _asr.is_available():
-                raise HTTPException(400, "لا توجد بيانات تفريغ كلمة بكلمة ومكتبة Whisper غير متاحة على السيرفر.")
-            dur = get_duration(audio_p)
-            models_dir = os.path.abspath(os.getenv("MODELS_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "models")))
-            cpu_th = int(os.getenv("ASR_CPU_THREADS", "0") or 0)
-            res = await asyncio.to_thread(_asr.transcribe_words, audio_p, _asr.DEFAULT_MODEL, models_dir, dur, cpu_th, False, None)
-            asr_words = res.get("words") or []
-            if not asr_words:
-                raise HTTPException(400, "تعذر استخراج كلمات من الصوت.")
-            state.asr_words = asr_words
-            backup = os.path.join(state.temp_dir, "asr_sync_كلمات.json")
-            with open(backup, "w", encoding="utf-8") as f:
-                json.dump(asr_words, f, ensure_ascii=False, indent=2)
-        synced = await asyncio.to_thread(sync_repeats_with_asr, segs, asr_words, engine())
-        if not synced:
-            raise HTTPException(400, "تعذر مطابقة المقاطع مع التفريغ الصوتي.")
-        return {"before": len(segs), "after": len(synced), "segments": synced}
+        if asr_words:
+            synced = await asyncio.to_thread(sync_repeats_with_asr, segs, asr_words, engine())
+            if synced:
+                return {"before": len(segs), "after": len(synced), "mode": "asr", "segments": synced}
+        # مسار فوري بدون أي ضغط أو وقت على السيرفر: إكمال العبارات الناقصة من المصحف
+        completed = await asyncio.to_thread(complete_segments_from_ref, segs, engine())
+        return {"before": len(segs), "after": len(completed), "mode": "ref", "segments": completed}
 
     @router.post("/clean-repeats")
     async def clean_repeats_ep(state=Depends(get_state)):
