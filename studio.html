@@ -323,7 +323,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
         <button class="btn" data-up="wizard">🤖 AI — تفريغ وفلترة تلقائية</button>
         <button class="btn" data-up="youtube">▶️ من يوتيوب (لصق لينك)</button>
         <button class="btn" data-up="audio">🔊 ملف الصوت فقط</button>
-        <button class="btn" data-up="json">📄 ملف JSON (النصوص والتوقيت)</button>
+        <button class="btn" data-up="json">📄 ملف ترجمة / نص (SRT, TXT, AR, JSON)</button>
         <button class="btn" data-up="media">🖼 خلفيات (صور أو فيديوهات)</button>
         <button class="btn" data-up="font">➕ إضافة خط (TTF/OTF)</button>
       </div>
@@ -335,7 +335,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
 <div class="statusrow"><span class="fstat" id="fileStatus" style="display:inline-flex;gap:6px"></span></div>
 
 <input type="file" id="fAudio" accept="audio/*" hidden>
-<input type="file" id="fJson" accept=".json" hidden>
+<input type="file" id="fJson" hidden>
 <input type="file" id="fMedia" accept="image/*,video/*" multiple hidden>
 <input type="file" id="fFont" accept=".ttf,.otf" hidden>
 <input type="file" id="fTextFont" accept=".ttf,.otf" hidden>
@@ -532,7 +532,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
         </div>
         <div hidden id="legacyFiles">
         <div class="upgrid">
-          <button class="btn upbtn" data-up="json">📄 JSON<small id="stJson">—</small></button>
+          <button class="btn upbtn" data-up="json">📄 ترجمة/JSON<small id="stJson">—</small></button>
           <button class="btn upbtn" data-up="audio">🔊 الصوت<small id="stAudio">—</small></button>
           <button class="btn upbtn" data-up="font">🔤 الخط<small id="stFont">—</small></button>
         </div>
@@ -557,7 +557,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
           <p class="hint">حدد السورة أو السور. سيتم إنشاء JSON واعتماده تلقائيًا بدلًا من رفع ملف JSON يدويًا.</p>
           <label class="chk" id="useAsrRow" style="display:none"><input type="checkbox" id="useAsr" checked> استخدام نتيجة التفريغ التلقائي (من الصندوق أعلاه) بدلًا من رفع ملف</label>
           <label class="lbl">ملف التفريغ (TXT / SRT)</label>
-          <input type="file" id="transcriptFile" accept=".txt,.srt,text/plain,application/x-subrip">
+          <input type="file" id="transcriptFile">
           <label class="lbl">ابحث عن السورة</label>
           <input type="text" id="surahSearch" placeholder="اكتب اسم السورة للبحث...">
           <label class="lbl">السورة أو السور (يمكن تحديد أكثر من سورة)</label>

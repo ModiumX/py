@@ -2019,19 +2019,118 @@ async def do_generate_video(state: "AppState", output_filename: str, design: str
 
 # --- نقاط النهاية (API Endpoints) ---
 
+# --- قراءة ملفات الترجمة/النص وتحويلها إلى JSON المقاطع ---
+_BIDI_RE = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c\ufeff]")
+_T = r"(?:(\d+):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?"
+_ARROW_RE = re.compile(rf"({_T})\s*-->\s*({_T})")
+_BRACKET_RE = re.compile(rf"^\s*\[\s*({_T})\s*\]\s*(.*)$")
+_TAGS_RE = re.compile(r"<[^>]+>|\{\\[^}]*\}")
+
+
+def decode_text_bytes(raw: bytes) -> str:
+    """فك ترميز ملف نصي (UTF-8 مع/بدون BOM، UTF-16، أو cp1256) وإزالة رموز الاتجاه الخفية."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16")
+    else:
+        text = None
+        for enc in ("utf-8-sig", "utf-8", "cp1256"):
+            try:
+                text = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            raise ValueError("تعذر قراءة الملف. احفظه بترميز UTF-8 ثم أعد المحاولة.")
+    return _BIDI_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _ts_to_sec(h, m, s, frac) -> float:
+    return int(h or 0) * 3600 + int(m) * 60 + int(s) + (float("0." + frac) if frac else 0.0)
+
+
+def subtitle_to_segments(text: str) -> list:
+    """تحويل SRT / VTT / سطور [mm:ss] إلى مقاطع {start, end, text}. الامتداد لا يهم (.srt .vtt .txt .ar ...)."""
+    lines = text.split("\n")
+    segs = []
+    i = 0
+    while i < len(lines):
+        m = _ARROW_RE.search(lines[i])
+        if not m:
+            i += 1
+            continue
+        g = m.groups()  # 5 مجموعات للبداية ثم 5 للنهاية (الأولى في كل مجموعة هي النص الكامل)
+        start = _ts_to_sec(*g[1:5])
+        end = _ts_to_sec(*g[6:10])
+        i += 1
+        buf = []
+        while i < len(lines) and lines[i].strip():
+            if lines[i].strip().isdigit() and i + 1 < len(lines) and "-->" in lines[i + 1]:
+                break
+            buf.append(_TAGS_RE.sub("", lines[i]).strip())
+            i += 1
+        t = " ".join(x for x in buf if x).strip()
+        if t and end > start:
+            segs.append({"start": round(start, 3), "end": round(end, 3), "text": t})
+    if segs:
+        return segs
+
+    # صيغة بسيطة: [00:12] نص ...  (النهاية = بداية السطر التالي)
+    rows = []
+    for ln in lines:
+        m = _BRACKET_RE.match(ln)
+        if m:
+            g = m.groups()
+            t = _TAGS_RE.sub("", g[5]).strip()
+            if t:
+                rows.append((_ts_to_sec(*g[1:5]), t))
+    for k, (st, t) in enumerate(rows):
+        en = rows[k + 1][0] if k + 1 < len(rows) else st + 3.0
+        if en > st:
+            segs.append({"start": round(st, 3), "end": round(en, 3), "text": t})
+    return segs
+
+
+def uploaded_text_to_segments(raw: bytes):
+    """يرجع (segments, format_name) من JSON أو ملف ترجمة/نص بأي امتداد."""
+    text = decode_text_bytes(raw)
+    stripped = text.lstrip()
+    if stripped[:1] in ("[", "{"):
+        try:
+            data = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"ملف JSON غير صالح: {exc}")
+        if isinstance(data, dict):
+            data = data.get("segments") or data.get("data") or []
+        if not isinstance(data, list) or not any(isinstance(x, dict) for x in data):
+            raise ValueError("ملف JSON يجب أن يحتوي على قائمة مقاطع فيها start و end و text.")
+        return data, "JSON"
+    segs = subtitle_to_segments(text)
+    if not segs:
+        raise ValueError("لم أجد توقيتات مفهومة في الملف. المطلوب ملف ترجمة بصيغة SRT/VTT "
+                         "(00:00:01,000 --> 00:00:03,000) أو سطور مثل [00:12] النص.")
+    return segs, "ترجمة"
+
+
 @app.post("/upload/json", tags=["1. Upload Files"])
-async def upload_json_file(*, state: AppState = Depends(get_state), file: UploadFile = File(..., description="ملف JSON يحتوي على مقاطع النص والتوقيت")):
+async def upload_json_file(*, state: AppState = Depends(get_state), file: UploadFile = File(..., description="ملف JSON أو ملف ترجمة (SRT/VTT/TXT/AR...) فيه النصوص والتوقيت")):
     """
-    تحميل ملف JSON. سيتم حفظه مؤقتاً على الخادم.
+    رفع ملف JSON أو ملف ترجمة بأي امتداد. يتم تحويله تلقائيًا إلى JSON المقاطع واعتماده للتوليد.
     """
-    if not file.filename.endswith('.json'):
-        raise HTTPException(status_code=400, detail="Invalid file type. Please upload a .json file.")
-    
-    temp_path = os.path.join(state.temp_dir, clean_filename(file.filename))
-    await save_upload(file, temp_path)
-    
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="ملف النصوص كبير جدًا.")
+    try:
+        segments, kind = uploaded_text_to_segments(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    stem = os.path.splitext(clean_filename(file.filename, "transcript"))[0] or "transcript"
+    temp_path = os.path.join(state.temp_dir, clean_filename(stem + "_نصوص.json"))
+    with open(temp_path, "w", encoding="utf-8") as f:
+        json.dump(segments, f, ensure_ascii=False, indent=2)
+
     state.json_file_path = temp_path
-    return JSONResponse(content={"message": "JSON file uploaded successfully", "path": temp_path})
+    return JSONResponse(content={"message": f"تم اعتماد ملف ({kind}) — {len(segments)} مقطع", "segments_count": len(segments), "path": temp_path})
 
 
 @app.get("/filter/surahs", tags=["1. Upload Files"])
@@ -2064,8 +2163,6 @@ async def filter_transcript_to_json(*, state: AppState = Depends(get_state),
         if file is None:
             raise HTTPException(status_code=400, detail="ارفع ملف التفريغ أو استخدم التفريغ التلقائي.")
         filename = os.path.basename(file.filename or "transcript.txt")
-        if not filename.lower().endswith((".txt", ".srt")):
-            raise HTTPException(status_code=400, detail="ارفع ملف تفريغ بصيغة TXT أو SRT.")
 
     try:
         selected_orders = []
@@ -2094,15 +2191,7 @@ async def filter_transcript_to_json(*, state: AppState = Depends(get_state),
             transcript_text = state.asr_srt_text
         else:
             raw_content = await file.read()
-            transcript_text = None
-            for encoding in ("utf-8-sig", "utf-8", "cp1256"):
-                try:
-                    transcript_text = raw_content.decode(encoding)
-                    break
-                except UnicodeDecodeError:
-                    continue
-            if transcript_text is None:
-                raise ValueError("تعذر قراءة ملف التفريغ. احفظه بترميز UTF-8 ثم أعد المحاولة.")
+            transcript_text = decode_text_bytes(raw_content)
 
         input_tokens, untimed_lines = transcript_filter.parse_timestamped_transcript(transcript_text)
         if not input_tokens:
