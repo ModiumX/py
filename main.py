@@ -2481,10 +2481,38 @@ async def transcribe_use_raw(
 VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv", ".3gp")
 
 
-def extract_audio_from_video(video_path: str, out_path: str):
-    """استخراج مسار الصوت من فيديو إلى ملف m4a (AAC)."""
+def _stream_start_times(path: str) -> dict:
+    """بداية كل مسار (فيديو/صوت) داخل الملف بالثواني، عبر ffprobe."""
+    out = {}
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time",
+                            "-of", "csv=p=0", path], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        for line in r.stdout.splitlines():
+            kind, _, val = line.partition(",")
+            try:
+                out.setdefault(kind.strip(), float(val))
+            except ValueError:
+                pass
+    except Exception:
+        pass
+    return out
+
+
+def extract_audio_from_video(video_path: str, out_path: str, align_to_video: bool = False):
+    """استخراج مسار الصوت من فيديو إلى ملف m4a (AAC).
+    align_to_video: عند استخدام الفيديو نفسه كخلفية، يُحاذى الصوت مع أول فريم من الفيديو
+    (يضيف صمتًا لو الصوت يبدأ متأخرًا، أو يقص المقدمة لو يبدأ مبكرًا) فلا يسبق الفيديو الصوت بعد التصدير."""
+    af = "asetpts=PTS-STARTPTS"
+    if align_to_video:
+        st = _stream_start_times(video_path)
+        if "audio" in st and "video" in st:
+            delta = st["audio"] - st["video"]
+            if delta > 0.02:
+                af = f"adelay={int(round(delta * 1000))}:all=1,asetpts=PTS-STARTPTS"
+            elif delta < -0.02:
+                af = f"atrim=start={abs(delta):.3f},asetpts=PTS-STARTPTS"
     cmd = ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-i", video_path,
-           "-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "192k", out_path]
+           "-vn", "-map", "0:a:0", "-af", af, "-c:a", "aac", "-b:a", "192k", out_path]
     res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0 or not os.path.isfile(out_path):
         raise RuntimeError((res.stderr or "").strip()[-300:] or "ffmpeg فشل في استخراج الصوت.")
@@ -2517,7 +2545,7 @@ async def _finish_audio(state: "AppState", safe_name: str, temp_path: str, use_v
         stem = os.path.splitext(safe_name)[0] or "audio"
         audio_path = os.path.join(state.temp_dir, clean_filename(stem + "_صوت.m4a"))
         try:
-            await asyncio.to_thread(extract_audio_from_video, temp_path, audio_path)
+            await asyncio.to_thread(extract_audio_from_video, temp_path, audio_path, use_video_as_background)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"تعذر استخراج الصوت من الفيديو (قد لا يحتوي على صوت): {exc}")
         if use_video_as_background:
@@ -2708,7 +2736,7 @@ def run_youtube_import(state: "AppState", url: str, as_background: bool, vip: bo
         stem = clean_filename(title.replace("/", "-").replace("\\", "-"), "youtube")
         stem = os.path.splitext(stem)[0] if stem.lower().endswith((".mp4", ".m4a", ".webm")) else stem
         audio_path = os.path.join(state.temp_dir, clean_filename(stem + "_صوت.m4a"))
-        extract_audio_from_video(src, audio_path)
+        extract_audio_from_video(src, audio_path, bool(as_background))
 
         if as_background:
             video_path = os.path.join(state.temp_dir, clean_filename(stem + ".mp4"))
