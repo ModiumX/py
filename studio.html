@@ -321,7 +321,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
       <button class="btn" id="uploadMenuBtn" aria-haspopup="true">⬆ <span class="t">رفع</span></button>
       <div class="menu-pop">
         <button class="btn" data-up="wizard">🤖 AI — تفريغ وفلترة تلقائية</button>
-        <button class="btn" data-up="youtube">▶️ من يوتيوب (لصق لينك)</button>
+        <button class="btn" data-up="youtube">▶️ تنزيل من يوتيوب (الجودة + المقاطع + الترجمة)</button>
         <button class="btn" data-up="audio">🔊 ملف الصوت فقط</button>
         <button class="btn" data-up="json">📄 ملف ترجمة / نص (SRT, TXT, AR, JSON)</button>
         <button class="btn" data-up="media">🖼 خلفيات (صور أو فيديوهات)</button>
@@ -750,6 +750,88 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
   </div>
 </div>
 
+<!-- ======================================================================= -->
+<!-- تنزيل يوتيوب (بديل إضافة Chrome): الجودة + المقاطع + الترجمة + الحفظ         -->
+<!-- ======================================================================= -->
+<div class="sheet-bg top" id="ytSheet">
+  <div class="sheet" role="dialog" aria-label="تنزيل من يوتيوب">
+    <div class="sheet-head"><h2>▶️ تنزيل من يوتيوب</h2><button class="btn x" id="ytX" aria-label="إغلاق">✕</button></div>
+    <div class="sheet-body">
+      <div class="hint" id="ytAgent" style="margin:0 0 4px"></div>
+      <div class="hint" id="ytHelp" style="display:none;line-height:1.8">
+        التنزيل بيتم من <b>جهازك</b> (يوتيوب بيرفض السيرفر). شغّل <b>تشغيل_أداة_الاستوديو.bat</b> وسيب نافذته مفتوحة، وبعدين اضغط «فحص الأداة».<br>
+        لو الأداة شغّالة وبرضه بتظهر مش شغّالة: كروم بيطلب إذن «الشبكة المحلية» — اضغط على 🔒 جنب العنوان واختار Local network access ← Allow، أو وافق على رسالة الإذن لما تظهر.
+        <button class="btn" id="ytRecheck" style="margin-top:6px">🔄 فحص الأداة</button>
+      </div>
+
+      <label class="lbl">رابط الفيديو</label>
+      <div class="row" style="flex-wrap:nowrap;gap:6px">
+        <input type="url" id="ytUrl" dir="ltr" placeholder="https://www.youtube.com/watch?v=..." style="flex:1;min-width:0">
+        <button class="btn" id="ytInfoBtn">📋 معلومات</button>
+      </div>
+      <div class="hint" id="ytTitle" style="color:var(--accent2);margin-top:4px"></div>
+
+      <label class="lbl">اللي هتنزّله</label>
+      <label class="chk"><input type="radio" name="ytScope" value="clips" checked> مقاطع بالوقت</label>
+      <label class="chk"><input type="radio" name="ytScope" value="full"> الفيديو كله</label>
+      <div id="ytClipsBox">
+        <div id="ytClips"></div>
+        <button class="btn" id="ytAddClip" style="margin-top:6px">➕ إضافة مقطع</button>
+        <div class="hint">الوقت بصيغة 90 أو 1:30 أو 01:02:03. «إلى» فاضية = لحد النهاية.</div>
+      </div>
+
+      <label class="lbl">النوع</label>
+      <label class="chk"><input type="radio" name="ytKind" value="video" checked> 🎬 فيديو</label>
+      <label class="chk"><input type="radio" name="ytKind" value="audio"> 🔊 صوت فقط</label>
+      <div id="ytVideoOpts">
+        <label class="lbl">الجودة</label>
+        <select id="ytQuality"><option value="best">أعلى جودة</option><option value="1080">1080p</option><option value="720" selected>720p</option><option value="480">480p</option><option value="360">360p</option></select>
+        <label class="lbl">الصيغة</label>
+        <select id="ytContainer"><option value="mp4" selected>MP4 (أنسب للتشغيل)</option><option value="mkv">MKV</option></select>
+        <label class="chk"><input type="checkbox" id="ytPrecise"> قص دقيق (أبطأ — بيعيد ترميز الفيديو)</label>
+      </div>
+      <div id="ytAudioOpts" style="display:none">
+        <label class="lbl">صيغة الصوت</label>
+        <select id="ytAcodec"><option value="mp3">MP3</option><option value="m4a" selected>M4A</option><option value="opus">Opus</option><option value="wav">WAV</option></select>
+        <label class="lbl">جودة الصوت (kbps)</label>
+        <select id="ytAbitrate"><option>320</option><option>256</option><option selected>192</option><option>128</option><option>96</option></select>
+      </div>
+
+      <label class="lbl">الترجمة</label>
+      <label class="chk"><input type="checkbox" id="ytSubs"> تنزيل الترجمة (SRT) جنب كل مقطع</label>
+      <div id="ytSubOpts" style="display:none">
+        <input type="text" id="ytSubLang" dir="ltr" value="ar" placeholder="كود اللغة (ar, en…)" style="max-width:160px">
+        <label class="chk"><input type="checkbox" id="ytSubMT" checked> اقبل الترجمة الآلية لو مفيش غيرها</label>
+      </div>
+
+      <label class="lbl">فولدر الحفظ على جهازك</label>
+      <div class="row" style="flex-wrap:nowrap;gap:6px">
+        <input type="text" id="ytOut" dir="ltr" placeholder="(الافتراضي)" style="flex:1;min-width:0">
+        <button class="btn" id="ytPick">📁 اختيار</button>
+        <button class="btn" id="ytOpen">↗ فتح</button>
+      </div>
+      <details style="margin-top:8px"><summary class="hint" style="cursor:pointer">إعدادات متقدمة</summary>
+        <label class="lbl">أجزاء متوازية</label><input type="number" id="ytFrag" min="1" max="16" value="8">
+        <label class="lbl">عدد المحاولات عند الفشل</label><input type="number" id="ytRetries" min="0" max="50" value="10">
+      </details>
+
+      <label class="lbl">بعد التنزيل</label>
+      <label class="chk"><input type="checkbox" id="ytSend"> ابعت أول مقطع للاستوديو (يتجهّز للتفريغ والتوليد)</label>
+      <label class="chk" id="ytAsBgRow" style="display:none"><input type="checkbox" id="ytAsBg"> استخدم الفيديو كخلفية</label>
+      <label class="chk" id="ytUseSubsRow" style="display:none"><input type="checkbox" id="ytUseSubs"> استخدم الترجمة كنص (بدل التفريغ)</label>
+
+      <div class="hint" id="ytMsg" style="margin-top:8px"></div>
+      <div class="pbar" id="ytBar" style="display:none"><div id="ytFill">0%</div></div>
+      <pre id="ytLog" dir="auto" style="display:none;max-height:130px;overflow:auto;font-size:11px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;margin:8px 0 0;white-space:pre-wrap"></pre>
+      <div class="row" style="margin-top:14px;justify-content:flex-end">
+        <button class="btn" id="ytClose">إغلاق</button>
+        <button class="btn" id="ytCancelBtn" style="display:none">⏹ إلغاء التنزيل</button>
+        <button class="btn good" id="ytStart">⬇ ابدأ التنزيل</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -801,8 +883,8 @@ function setSTab(name) {
 }
 document.querySelectorAll('#stabs button').forEach(b => b.addEventListener('click', () => setSTab(b.dataset.stab)));
 document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => closeSheet(b.dataset.close)));
-document.querySelectorAll('.sheet-bg').forEach(bg => bg.addEventListener('pointerdown', e => { if (e.target === bg && bg.id !== 'wizSheet') closeSheet(bg.id); }));
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { const o = [...document.querySelectorAll('.sheet-bg.open')].pop(); if (o && !(o.id === 'wizSheet' && A.busy)) closeSheet(o.id); } });
+document.querySelectorAll('.sheet-bg').forEach(bg => bg.addEventListener('pointerdown', e => { if (e.target === bg && bg.id !== 'wizSheet' && bg.id !== 'ytSheet') closeSheet(bg.id); }));
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { const o = [...document.querySelectorAll('.sheet-bg.open')].pop(); if (o && !(o.id === 'wizSheet' && A.busy) && !(o.id === 'ytSheet' && YT.busy)) closeSheet(o.id); } });
 $('btnSettings').addEventListener('click', () => openSheet('settingsSheet'));
 
 /* ====================== لوحة الجانب (تبويبات) ====================== */
@@ -1718,7 +1800,7 @@ document.addEventListener('click', e => { if (!e.target.closest('#uploadMenu')) 
 document.querySelectorAll('[data-up]').forEach(b => b.addEventListener('click', () => {
   $('uploadMenu').classList.remove('open');
   if (b.dataset.up === 'wizard') { aOpen(); return; }
-  if (b.dataset.up === 'youtube') { aOpen(); setTimeout(() => $('aYt').focus(), 150); return; }
+  if (b.dataset.up === 'youtube') { ytOpenSheet(); return; }
   $(UP_INPUT[b.dataset.up]).click();
 }));
 async function upload(endpoint, inputId, field = 'file', multi = false) {
@@ -1943,7 +2025,7 @@ function parseClock(s) {   // "90" | "1:30" | "01:02:03" | "1:30.5"  ->  ثوا�
   let v = 0; s.split(':').forEach(x => v = v * 60 + Number(x)); return v;
 }
 function aRaw2(p, msg) { $('aBar').style.display = ''; $('aFill').style.width = p + '%'; $('aFill').textContent = Math.round(p) + '%'; if (msg) $('aMsg').textContent = msg; }
-async function agentUploadChunks(file, asBg) {   // يسحب الملف من الأداة قطعة قطعة (4MB) ويرفعه على /upload/chunk
+async function agentUploadChunks(file, asBg, onp) {   // يسحب الملف من الأداة قطعة قطعة (4MB) ويرفعه على /upload/chunk
   const CH = 4 * 1048576, total = Math.max(1, Math.ceil(file.size / CH));
   const uid = ((crypto.randomUUID ? crypto.randomUUID() : Date.now() + '' + Math.random()) + '').replace(/[^a-zA-Z0-9]/g, '');
   for (let i = 0; i < total; i++) {
@@ -1957,7 +2039,7 @@ async function agentUploadChunks(file, asBg) {   // يسحب الملف من ا�
       try { await api('/upload/chunk', { method: 'POST', body: fd }); break; }
       catch (e) { if (tr >= 2) throw e; await sleep(1500 * (tr + 1)); }
     }
-    aRaw2(60 + 39 * (i + 1) / total, `رفع للسيرفر: ${(Math.min((i + 1) * CH, file.size) / 1048576).toFixed(1)} من ${(file.size / 1048576).toFixed(1)} MB`);
+    (onp || aRaw2)(60 + 39 * (i + 1) / total, `رفع للسيرفر: ${(Math.min((i + 1) * CH, file.size) / 1048576).toFixed(1)} من ${(file.size / 1048576).toFixed(1)} MB`);
   }
 }
 async function agentUploadSrt(f) {
@@ -1997,6 +2079,140 @@ async function ytImportLocal(url, asBg, wantSubs) {
   }
   return res;
 }
+/* ====== شاشة تنزيل يوتيوب (بديل إضافة Chrome): كل تحكم الإضافة هنا، والتنفيذ على جهازك عبر الأداة المحلية ====== */
+const YT = { busy: false, info: null, agent: null };
+const YT_KEY = 'ytdl_prefs_v1';
+const ytRadio = n => { const r = document.querySelector(`input[name=${n}]:checked`); return r ? r.value : ''; };
+const YT_FIELDS = ['ytUrl', 'ytQuality', 'ytContainer', 'ytAcodec', 'ytAbitrate', 'ytSubLang', 'ytOut', 'ytFrag', 'ytRetries'];
+const YT_CHECKS = ['ytPrecise', 'ytSubs', 'ytSubMT', 'ytSend', 'ytAsBg', 'ytUseSubs'];
+function ytSave() {
+  try {
+    const o = { scope: ytRadio('ytScope'), kind: ytRadio('ytKind') };
+    YT_FIELDS.filter(k => k !== 'ytUrl').forEach(k => o[k] = $(k).value); YT_CHECKS.forEach(k => o[k] = $(k).checked);
+    localStorage.setItem(YT_KEY, JSON.stringify(o));
+  } catch (_) {}
+}
+function ytLoad() {
+  try {
+    const o = JSON.parse(localStorage.getItem(YT_KEY) || 'null'); if (!o) return;
+    YT_FIELDS.filter(k => k !== 'ytUrl').forEach(k => { if (o[k] != null) $(k).value = o[k]; });
+    YT_CHECKS.forEach(k => { if (o[k] != null) $(k).checked = !!o[k]; });
+    ['ytScope', 'ytKind'].forEach(n => { const v = o[n.slice(2).toLowerCase()]; const el = document.querySelector(`input[name=${n}][value="${v}"]`); if (el) el.checked = true; });
+  } catch (_) {}
+}
+function ytAddClip(f = '', t = '') {
+  const row = document.createElement('div'); row.className = 'row yt-clip'; row.style.cssText = 'flex-wrap:nowrap;gap:6px;margin-bottom:6px';
+  row.innerHTML = '<input type="text" dir="ltr" inputmode="decimal" placeholder="من (0:00)" style="flex:1;min-width:0"><input type="text" dir="ltr" inputmode="decimal" placeholder="إلى (فاضي = النهاية)" style="flex:1;min-width:0"><button class="btn" type="button" title="حذف">✕</button>';
+  const [a, b, x] = row.children; a.value = f; b.value = t;
+  x.addEventListener('click', () => { if (document.querySelectorAll('.yt-clip').length > 1) row.remove(); else { a.value = ''; b.value = ''; } });
+  $('ytClips').appendChild(row);
+}
+function ytSync() {
+  const full = ytRadio('ytScope') === 'full', video = ytRadio('ytKind') === 'video';
+  $('ytClipsBox').style.display = full ? 'none' : '';
+  $('ytVideoOpts').style.display = video ? '' : 'none'; $('ytAudioOpts').style.display = video ? 'none' : '';
+  $('ytPrecise').closest('label').style.display = full ? 'none' : '';
+  $('ytAsBgRow').style.display = video && $('ytSend').checked ? '' : 'none';
+  $('ytSubOpts').style.display = $('ytSubs').checked ? '' : 'none';
+  $('ytUseSubsRow').style.display = $('ytSubs').checked && $('ytSend').checked ? '' : 'none';
+}
+async function ytAgentRefresh() {
+  const d = await agentPing(); YT.agent = d;
+  $('ytAgent').textContent = !d ? '⚪ أداة الجهاز مش شغّالة.' : !d.ready ? '🟠 أداة الجهاز شغّالة بس ناقصها: ' + d.missing.join('، ') : '🟢 أداة الجهاز شغّالة — التنزيل من جهازك.';
+  $('ytHelp').style.display = d && d.ready ? 'none' : '';
+  if (d && !$('ytOut').value) $('ytOut').placeholder = d.defaultOutdir || '(الافتراضي)';
+  return d;
+}
+async function ytOpenSheet() {
+  ytLoad(); if (!document.querySelector('.yt-clip')) ytAddClip();
+  ytSync(); openSheet('ytSheet'); await ytAgentRefresh();
+}
+function ytProg(p, msg) { $('ytBar').style.display = ''; $('ytFill').style.width = p + '%'; $('ytFill').textContent = Math.round(p) + '%'; if (msg) $('ytMsg').textContent = msg; }
+function ytBusy(b) { YT.busy = b; $('ytStart').disabled = b; $('ytCancelBtn').style.display = b ? '' : 'none'; }
+async function ytInfo() {
+  const url = $('ytUrl').value.trim(); if (!url) { $('ytMsg').textContent = 'الصق رابط الفيديو الأول.'; return; }
+  if (!(await ytAgentRefresh())) { $('ytMsg').textContent = 'شغّل أداة الجهاز الأول.'; return; }
+  $('ytInfoBtn').disabled = true; $('ytMsg').textContent = 'بجيب معلومات الفيديو…';
+  try {
+    const d = await agentCall('/info', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }, 120000);
+    YT.info = d; const dur = d.duration ? ' — المدة ' + fmtClockOut(d.duration) : '';
+    $('ytTitle').textContent = '✓ ' + (d.title || '') + dur; $('ytMsg').textContent = '';
+    const q = $('ytQuality'), keep = q.value; q.innerHTML = '<option value="best">أعلى جودة</option>';
+    (d.heights || []).forEach(h => { const o = document.createElement('option'); o.value = h; o.textContent = h + 'p'; q.appendChild(o); });
+    q.value = [...q.options].some(o => o.value === keep) ? keep : (([...q.options].find(o => o.value === '720') || q.options[0]).value);
+  } catch (e) { $('ytMsg').textContent = 'تعذر جلب المعلومات: ' + e.message; }
+  $('ytInfoBtn').disabled = false;
+}
+function fmtClockOut(s) { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), r = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(r).padStart(2, '0'); }
+function ytCollectClips() {
+  const out = [];
+  for (const row of document.querySelectorAll('.yt-clip')) {
+    const [a, b] = row.querySelectorAll('input'), f = parseClock(a.value), t = parseClock(b.value);
+    if (f == null && t == null) continue;
+    if (Number.isNaN(f) || Number.isNaN(t)) throw new Error('صيغة الوقت غلط — اكتب مثلًا 90 أو 1:30 أو 01:02:03.');
+    if (t != null && (f || 0) >= t) throw new Error('وقت النهاية لازم يكون أكبر من البداية.');
+    out.push([f || 0, t]);
+  }
+  if (!out.length) throw new Error('اكتب وقت البداية (والنهاية) لمقطع واحد على الأقل، أو اختار «الفيديو كله».');
+  return out;
+}
+async function ytStart() {
+  if (YT.busy) return;
+  const url = $('ytUrl').value.trim();
+  try {
+    if (!url) throw new Error('الصق رابط الفيديو الأول.');
+    const ag = await ytAgentRefresh();
+    if (!ag) throw new Error('أداة الجهاز مش شغّالة. شغّل تشغيل_أداة_الاستوديو.bat وجرّب تاني.');
+    if (!ag.ready) throw new Error('أداة الجهاز ناقصها: ' + ag.missing.join('، '));
+    const full = ytRadio('ytScope') === 'full', kind = ytRadio('ytKind'), clips = full ? [] : ytCollectClips();
+    const subs = $('ytSubs').checked, send = $('ytSend').checked;
+    ytSave(); ytBusy(true); $('ytLog').textContent = ''; $('ytLog').style.display = ''; ytProg(0, 'بيبدأ التنزيل على جهازك…');
+    const settings = {
+      kind, quality: $('ytQuality').value, container: $('ytContainer').value, acodec: $('ytAcodec').value, abitrate: $('ytAbitrate').value,
+      precise: $('ytPrecise').checked, outdir: $('ytOut').value.trim(), concurrentFragments: Number($('ytFrag').value) || 8,
+      retries: Number($('ytRetries').value) || 0, subs, subLang: $('ytSubLang').value.trim() || 'ar', subsAllowMT: $('ytSubMT').checked,
+    };
+    await agentCall('/download', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, full, clips, duration: YT.info && YT.info.duration, settings }) });
+    let res = null, bad = 0, since = 0;
+    while (!res) {
+      await sleep(700);
+      let st; try { st = await agentCall('/status?since=' + since, {}, 8000); bad = 0; } catch (_) { if (++bad > 30) throw new Error('انقطع الاتصال بأداة الجهاز — اتأكد إنها لسه شغّالة.'); continue; }
+      since = st.seq || since;
+      if (st.logs && st.logs.length) { const el = $('ytLog'); el.textContent += st.logs.map(l => l[1]).join('\n') + '\n'; el.scrollTop = el.scrollHeight; }
+      const s = st.state || {};
+      ytProg(send ? Math.min((s.progress || 0) * 0.6, 60) : (s.progress || 0), s.status || 'جاري التنزيل…');
+      if (st.result) { if (st.result.status === 'done') res = st.result; else throw new Error(st.result.message || 'فشل التنزيل'); }
+    }
+    const names = (res.files || [res.media]).map(f => f.name).join('\n• ');
+    ytProg(send ? 60 : 100, `تم التنزيل ✔ — اتحفظ في: ${res.outdir}\n• ${names}`);
+    if (send) {
+      const asBg = kind === 'video' && $('ytAsBg').checked;
+      await agentUploadChunks(res.files ? res.files[0] : res.media, asBg, ytProg);
+      if (subs && $('ytUseSubs').checked) {
+        const sb = res.subs;
+        if (sb && sb.status === 'ok' && sb.file) { try { await agentUploadSrt(sb.file); toast('تم اعتماد الترجمة كنص ✓'); } catch (e) { toast('فشل اعتماد الترجمة: ' + e.message, true); } }
+        else toast((sb && sb.message) || 'مفيش ترجمة متاحة للفيديو ده.', true);
+      }
+      await loadAll(false); chip('تم إرسال المقطع للاستوديو ✓', 'ok');
+      ytProg(100, `تم ✔ — اتحفظ على جهازك في: ${res.outdir} واتبعت للاستوديو.`);
+    } else if (subs && res.subs && res.subs.status !== 'ok') toast(res.subs.message || 'مفيش ترجمة متاحة.', true);
+  } catch (e) { $('ytMsg').textContent = 'خطأ: ' + e.message; }
+  ytBusy(false);
+}
+$('ytUrl').addEventListener('input', () => { YT.info = null; $('ytTitle').textContent = ''; });
+$('ytInfoBtn').addEventListener('click', ytInfo);
+$('ytAddClip').addEventListener('click', () => ytAddClip());
+$('ytRecheck').addEventListener('click', ytAgentRefresh);
+$('ytStart').addEventListener('click', ytStart);
+$('ytCancelBtn').addEventListener('click', async () => { try { await agentCall('/cancel', { method: 'POST' }); $('ytMsg').textContent = 'جاري الإلغاء…'; } catch (e) { $('ytMsg').textContent = e.message; } });
+$('ytPick').addEventListener('click', async () => { try { const d = await agentCall('/pick_folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initial: $('ytOut').value.trim() }) }, 620000); if (d.path) { $('ytOut').value = d.path; ytSave(); } } catch (e) { toast(e.message, true); } });
+$('ytOpen').addEventListener('click', async () => { try { await agentCall('/open_folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: $('ytOut').value.trim() }) }, 15000); } catch (e) { toast(e.message, true); } });
+document.querySelectorAll('input[name=ytScope],input[name=ytKind],#ytSubs,#ytSend').forEach(el => el.addEventListener('change', () => { ytSync(); ytSave(); }));
+YT_CHECKS.concat(YT_FIELDS.filter(k => k !== 'ytUrl')).forEach(k => $(k).addEventListener('change', ytSave));
+const ytClose = () => { if (!YT.busy) closeSheet('ytSheet'); };
+$('ytClose').addEventListener('click', ytClose); $('ytX').addEventListener('click', ytClose);
+
 async function ytImport(url, asBg) {
   const fd = new FormData(); fd.append('url', url); fd.append('use_video_as_background', asBg ? 'true' : 'false');
   await api('/upload/youtube', { method: 'POST', body: fd });

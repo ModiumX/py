@@ -40,7 +40,7 @@ except Exception as _e:  # noqa
     print("مش لاقي yt_clip_downloader_host.py جنب الملف ده (أو فيه خطأ فيه):", _e)
     sys.exit(1)
 
-AGENT_VERSION = "1.0.0"
+AGENT_VERSION = "1.1.0"
 DEFAULT_PORT = 8765
 MAX_CHUNK = 16 * 1024 * 1024
 LOCAL_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$")
@@ -111,24 +111,28 @@ class Agent:
         if ev == "error":
             return {"status": "error", "message": str(obj.get("message") or "حصل خطأ.")}
         job = self.last_job
-        media = None
+        paths = []
         if job is not None:
-            media = next((p for p in reversed(job.outputs)
-                          if p and os.path.isfile(p) and not p.lower().endswith(SKIP_EXT + (".srt",))), None)
-        if not media:
-            media = self._newest_since(obj.get("outdir") or self.outdir, self.job_started)
-        media_info = self._register(media)
-        if not media_info:
+            for p in getattr(job, "_all", []):
+                if p and os.path.isfile(p) and p not in paths and not p.lower().endswith(SKIP_EXT + (".srt",)):
+                    paths.append(p)
+        if not paths:
+            newest = self._newest_since(obj.get("outdir") or self.outdir, self.job_started)
+            paths = [newest] if newest else []
+        files = [self._register(p) for p in paths]
+        files = [f for f in files if f]
+        if not files:
             return {"status": "error", "message": "التنزيل خلص بس معرفتش ألاقي الملف الناتج."}
         subs = obj.get("subs")
         subs_info = None
         if subs:
-            srt = next((p for p in (subs.get("files") or []) if p and os.path.isfile(p)), None)
+            srts = [self._register(p) for p in (subs.get("files") or []) if p and os.path.isfile(p)]
+            srts = [f for f in srts if f]
             subs_info = {"status": subs.get("status"), "message": subs.get("message"),
-                         "kind": subs.get("kind"), "file": self._register(srt)}
-            if subs_info["status"] == "ok" and not subs_info["file"]:
-                subs_info["status"], subs_info["message"] = "empty", "مفيش كلام مترجم جوه المقطع ده."
-        return {"status": "done", "outdir": obj.get("outdir"), "media": media_info, "subs": subs_info}
+                         "kind": subs.get("kind"), "file": srts[0] if srts else None, "files": srts}
+            if subs_info["status"] == "ok" and not srts:
+                subs_info["status"], subs_info["message"] = "empty", "مفيش كلام مترجم جوه المقاطع دي."
+        return {"status": "done", "outdir": obj.get("outdir"), "media": files[0], "files": files, "subs": subs_info}
 
     # ---- أوامر
     def health(self):
@@ -144,7 +148,7 @@ class Agent:
         return {"ok": True, "agent": "studio-yt", "agentVersion": AGENT_VERSION,
                 "ready": not missing, "missing": missing, "busy": t.busy,
                 "ytdlp": h.get("ytdlp"), "ffmpeg": h.get("ffmpeg"), "js": h.get("js"),
-                "outdir": self.outdir}
+                "outdir": self.outdir, "defaultOutdir": self.outdir}
 
     def call(self, fn, msg, timeout=60):
         box, ev = {}, threading.Event()
@@ -199,29 +203,36 @@ class Agent:
             start = start or 0.0
             if end is not None and end <= start:
                 return {"ok": False, "error": "وقت النهاية لازم يكون أكبر من وقت البداية."}
-        kind = "video" if body.get("kind") == "video" else "audio"
-        settings = {
-            "kind": kind,
-            "quality": str(body.get("quality") or "720"),
-            "container": "mp4",
-            "acodec": "m4a",
-            "abitrate": "192",
-            "precise": bool(body.get("precise", False)),
-            "outdir": self.outdir,               # الصفحة مش بتحدد مسار الحفظ (أمان)
-            "concurrentFragments": 8,
-            "retries": 10,
-            "subs": bool(body.get("subs", False)),
-            "subLang": str(body.get("subLang") or "ar"),
-            "subsAllowMT": bool(body.get("subsAllowMT", True)),
-        }
-        msg = {"url": url, "full": full, "clips": [] if full else [[start, end]],
-               "duration": duration, "settings": settings}
+        if isinstance(body.get("settings"), dict):
+            # الشاشة الكاملة في الاستوديو: نفس إعدادات الإضافة (الجودة/الصيغة/الترجمة/الفولدر/المقاطع)
+            settings = dict(body["settings"])
+            full = bool(body.get("full"))
+            clips = [] if full else list(body.get("clips") or [])
+        else:
+            # النمط المختصر (نافذة AI): مقطع واحد
+            kind = "video" if body.get("kind") == "video" else "audio"
+            settings = {
+                "kind": kind, "quality": str(body.get("quality") or "720"), "container": "mp4",
+                "acodec": "m4a", "abitrate": "192", "precise": bool(body.get("precise", False)),
+                "concurrentFragments": 8, "retries": 10, "subs": bool(body.get("subs", False)),
+                "subLang": str(body.get("subLang") or "ar"), "subsAllowMT": bool(body.get("subsAllowMT", True)),
+            }
+            clips = [] if full else [[start, end]]
+        folder = str(settings.get("outdir") or "").strip()
+        settings["outdir"] = os.path.abspath(os.path.expanduser(folder)) if folder else self.outdir
+        msg = {"url": url, "full": full, "clips": clips, "duration": duration, "settings": settings}
         with self.lock:
             if self.tool.busy:
                 return {"ok": False, "error": "في تنزيل شغّال دلوقتي على الأداة."}
             self.result, self.files, self.last_job = None, {}, None
             self.job_started = time.time()
         return self.call(self.tool._cmd_download, msg, timeout=30)
+
+    def open_folder(self, body):
+        return self.call(self.tool._cmd_open_folder, {"path": str(body.get("path") or self.outdir)}, timeout=15)
+
+    def pick_folder(self, body):
+        return self.call(self.tool._cmd_pick_folder, {"initial": str(body.get("initial") or self.outdir)}, timeout=620)
 
     def cancel(self):
         return self.call(lambda m, r, f: self.tool._cmd_cancel(r, f), {}, timeout=10)
@@ -237,10 +248,30 @@ class Agent:
 def _install_job_hook(agent):
     Base = H.Job
 
+    class _Track(list):
+        def __init__(self, sink):
+            super().__init__()
+            self._sink = sink
+
+        def append(self, x):
+            super().append(x)
+            self._sink.append(x)
+
     class AgentJob(Base):
         def __init__(self, tool, cfg):
+            self._all = []                      # كل الملفات الناتجة من كل المقاطع
             super().__init__(tool, cfg)
             agent.last_job = self
+
+        @property
+        def outputs(self):
+            return self._out
+
+        @outputs.setter
+        def outputs(self, value):               # Job.run بيصفّرها مع كل مقطع
+            self._out = _Track(self._all)
+            for v in value or []:
+                self._out.append(v)
 
     H.Job = AgentJob
 
@@ -343,6 +374,10 @@ class Handler(BaseHTTPRequestHandler):
             res = self.agent.start_download(body)
         elif path == "/cancel":
             res = self.agent.cancel()
+        elif path == "/open_folder":
+            res = self.agent.open_folder(body)
+        elif path == "/pick_folder":
+            res = self.agent.pick_folder(body)
         else:
             return self._send(404, {"ok": False, "error": "not found"})
         self._send(200 if res.get("ok", True) else 400, res)
