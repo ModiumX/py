@@ -697,9 +697,18 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
       <label class="lbl" style="margin-top:0">1) ملف الصوت أو الفيديو</label>
       <div class="hint" id="aHave" style="display:none;color:var(--accent2)">✓ الصوت مرفوع بالفعل — تقدر تضغط «ابدأ» مباشرة أو تختار ملفًا آخر.</div>
       <input type="file" id="aAudio" accept="audio/*,video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v">
-      <div class="hint" style="margin:8px 0 4px">أو الصق رابط يوتيوب وهينزّله السيرفر بدل الرفع:</div>
+      <div class="hint" style="margin:8px 0 4px">أو الصق رابط يوتيوب — لو أداة الجهاز شغّالة بينزّل من جهازك (وبيرفعه للسيرفر)، وإلا بينزّله السيرفر:</div>
       <input type="url" id="aYt" dir="ltr" placeholder="https://www.youtube.com/watch?v=..." style="width:100%">
       <label class="chk" id="aYtBgRow" style="display:none"><input type="checkbox" id="aYtBg"> تنزيل الفيديو كمان واستخدامه كخلفية</label>
+      <div id="aYtExtra" style="display:none">
+        <div class="hint" id="aAgent" style="margin:6px 0"></div>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <input type="text" id="aYtFrom" dir="ltr" inputmode="decimal" placeholder="من (مثلًا 1:30)" style="flex:1;min-width:0">
+          <input type="text" id="aYtTo" dir="ltr" inputmode="decimal" placeholder="إلى (فاضي = للنهاية)" style="flex:1;min-width:0">
+        </div>
+        <div class="hint">سيب الخانتين فاضيتين لتنزيل الفيديو كله. القص بالوقت بيشتغل مع أداة الجهاز بس. الصيغة: 90 أو 1:30 أو 01:02:03.</div>
+        <label class="chk" id="aYtSubsRow" style="display:none"><input type="checkbox" id="aYtSubs"> جيب ترجمة يوتيوب كمان (SRT) واستخدمها كنص</label>
+      </div>
       <label class="chk" id="aVidBgRow" style="display:none"><input type="checkbox" id="aVidBg" checked> إضافة هذا الفيديو كخلفية أيضًا (الصوت يُستخرج منه للتفريغ والفلترة)</label>
       <label class="lbl">2) طريقة الحصول على النص</label>
       <label class="opt on" data-mode="whisper"><input type="radio" name="aMode" value="whisper" checked>
@@ -1877,6 +1886,7 @@ function aSync() {
   const off = m === 'none' || (m === 'whisper' && $('aRaw').checked);
   const auto = $('aAutoSurah').checked;
   $('aSurahs').disabled = $('aSurahSearch').disabled = off || auto; $('aDisp').style.display = off ? 'none' : '';
+  $('aYtSubsRow').style.display = m === 'none' ? '' : 'none';   // ترجمة يوتيوب بتتحوّل نص الاستوديو (بدل التفريغ)
 }
 function aFilterFields(fd) {
   fd.append('keep_unmatched', $('aKeep').checked); fd.append('display_mode', $('aMode2').value);
@@ -1888,7 +1898,7 @@ function aRenderSurahs() {
   A.surahs.filter(x => !q || x.display.includes(q) || x.name.includes(q)).forEach(x => { const o = document.createElement('option'); o.value = x.order; o.textContent = x.display; o.selected = keep.has(String(x.order)); sel.appendChild(o); });
 }
 function aReset() {
-  $('aAudio').value = ''; $('aYt').value = ''; $('aYtBg').checked = false; $('aYtBgRow').style.display = 'none'; $('aSurahSearch').value = ''; $('aRaw').checked = false; $('aAutoSurah').checked = true; $('aVidBgRow').style.display = 'none'; $('aVidBg').checked = true; $('aKeep').checked = false; $('aMode2').value = 'smart'; $('aMerge').checked = true; $('aAbsorb').checked = false; $('aWaqf').checked = false;
+  $('aAudio').value = ''; $('aYt').value = ''; $('aYtBg').checked = false; $('aYtBgRow').style.display = 'none'; $('aYtExtra').style.display = 'none'; $('aYtFrom').value = ''; $('aYtTo').value = ''; $('aYtSubs').checked = false; $('aSurahSearch').value = ''; $('aRaw').checked = false; $('aAutoSurah').checked = true; $('aVidBgRow').style.display = 'none'; $('aVidBg').checked = true; $('aKeep').checked = false; $('aMode2').value = 'smart'; $('aMerge').checked = true; $('aAbsorb').checked = false; $('aWaqf').checked = false;
   document.querySelector('input[name=aMode][value=whisper]').checked = true;
   $('aMsg').textContent = ''; $('aBar').style.display = 'none'; $('aFill').style.width = '0'; $('aFill').textContent = '0%';
   $('aStart').disabled = false; A.busy = false; aRenderSurahs(); aSync();
@@ -1905,13 +1915,95 @@ async function aOpen() {
     A.surahs = s.surahs || []; A.loaded = true; aRenderSurahs();
   } catch (e) { $('aMsg').textContent = 'تعذر تحميل الخيارات: ' + e.message; }
 }
+/* ====== أداة الجهاز (yt_local_agent.py): التنزيل من جهازك بدل السيرفر ======
+   يوتيوب بيرفض IP السيرفر، فالأداة بتنزّل (بالوقت والترجمة) من جهازك وهنا بنرفع الناتج للسيرفر على أجزاء. */
+const AGENT = 'http://127.0.0.1:8765';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function agentCall(path, opts = {}, timeoutMs = 0) {
+  const ctl = new AbortController(), t = timeoutMs ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+  try {
+    const r = await fetch(AGENT + path, { ...opts, signal: ctl.signal, cache: 'no-store' });
+    let d = null; try { d = await r.json(); } catch (_) {}
+    if (!r.ok) throw new Error((d && (d.error || d.detail)) || ('خطأ ' + r.status));
+    return d;
+  } finally { if (t) clearTimeout(t); }
+}
+async function agentPing() { try { const d = await agentCall('/ping', {}, 1500); return d && d.ok ? d : null; } catch (_) { return null; } }
+let agentTimer = null;
+async function agentRefresh() {
+  const el = $('aAgent'), d = await agentPing();
+  el.textContent = !d ? '⚪ أداة الجهاز مش شغّالة — هينزّل السيرفر (ويوتيوب ممكن يرفض). شغّل yt_local_agent.py على جهازك عشان التنزيل منه + القص بالوقت + الترجمة.'
+    : !d.ready ? '🟠 أداة الجهاز شغّالة بس ناقصها: ' + d.missing.join('، ')
+    : '🟢 أداة الجهاز شغّالة — التنزيل هيتم من جهازك.';
+  return d;
+}
+function parseClock(s) {   // "90" | "1:30" | "01:02:03" | "1:30.5"  ->  ثواني (أو null لو فاضي، NaN لو غلط)
+  s = (s || '').trim(); if (!s) return null;
+  if (!/^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(s)) return NaN;
+  let v = 0; s.split(':').forEach(x => v = v * 60 + Number(x)); return v;
+}
+function aRaw2(p, msg) { $('aBar').style.display = ''; $('aFill').style.width = p + '%'; $('aFill').textContent = Math.round(p) + '%'; if (msg) $('aMsg').textContent = msg; }
+async function agentUploadChunks(file, asBg) {   // يسحب الملف من الأداة قطعة قطعة (4MB) ويرفعه على /upload/chunk
+  const CH = 4 * 1048576, total = Math.max(1, Math.ceil(file.size / CH));
+  const uid = ((crypto.randomUUID ? crypto.randomUUID() : Date.now() + '' + Math.random()) + '').replace(/[^a-zA-Z0-9]/g, '');
+  for (let i = 0; i < total; i++) {
+    const r = await fetch(`${AGENT}/file/${file.token}?offset=${i * CH}&length=${CH}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('الأداة مرجعتش جزء الملف (' + r.status + ')');
+    const blob = await r.blob();
+    for (let tr = 0; ; tr++) {
+      const fd = new FormData();
+      fd.append('upload_id', uid); fd.append('index', i); fd.append('total', total); fd.append('filename', file.name);
+      fd.append('use_video_as_background', asBg ? 'true' : 'false'); fd.append('chunk', blob, 'chunk');
+      try { await api('/upload/chunk', { method: 'POST', body: fd }); break; }
+      catch (e) { if (tr >= 2) throw e; await sleep(1500 * (tr + 1)); }
+    }
+    aRaw2(60 + 39 * (i + 1) / total, `رفع للسيرفر: ${(Math.min((i + 1) * CH, file.size) / 1048576).toFixed(1)} من ${(file.size / 1048576).toFixed(1)} MB`);
+  }
+}
+async function agentUploadSrt(f) {
+  const r = await fetch(`${AGENT}/file/${f.token}?offset=0&length=${Math.min(f.size, 8 * 1048576)}`, { cache: 'no-store' });
+  if (!r.ok) throw new Error('مقدرتش أقرا ملف الترجمة من الأداة');
+  const txt = (await r.text()).replace(/^\uFEFF/, '').replace(/\u200f/g, '');   // علامات الاتجاه دي للمشغّلات بس
+  const fd = new FormData(); fd.append('file', new File([txt], 'youtube_subs.srt', { type: 'text/plain' }));
+  return api('/upload/json', { method: 'POST', body: fd });
+}
+async function ytImportLocal(url, asBg, wantSubs) {
+  const from = parseClock($('aYtFrom').value), to = parseClock($('aYtTo').value);
+  if (Number.isNaN(from) || Number.isNaN(to)) throw new Error('صيغة الوقت غلط — اكتب مثلًا 90 أو 1:30 أو 01:02:03.');
+  if (to != null && (from || 0) >= to) throw new Error('وقت النهاية لازم يكون أكبر من وقت البداية.');
+  aRaw2(0, 'بيبدأ التنزيل على جهازك…');
+  await agentCall('/download', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, start: from, end: to, kind: asBg ? 'video' : 'audio', quality: '720', subs: wantSubs }) });
+  let res = null, bad = 0;
+  while (!res) {
+    await sleep(700);
+    let st = null;
+    try { st = await agentCall('/status', {}, 8000); bad = 0; } catch (_) { if (++bad > 30) throw new Error('انقطع الاتصال بأداة الجهاز — اتأكد إنها لسه شغّالة.'); continue; }
+    const s = st.state || {};
+    aRaw2(Math.min((s.progress || 0) * 0.6, 60), s.status || 'جاري التنزيل…');
+    if (st.result) {
+      if (st.result.status === 'done') res = st.result;
+      else throw new Error(st.result.message || 'فشل التنزيل على الجهاز');
+    }
+  }
+  aRaw2(60, 'تم التنزيل على جهازك ✔ — جاري الرفع للسيرفر…');
+  await agentUploadChunks(res.media, asBg);
+  if (wantSubs) {
+    const sb = res.subs;
+    if (sb && sb.status === 'ok' && sb.file) {
+      try { await agentUploadSrt(sb.file); toast('تم اعتماد ترجمة يوتيوب كنص ✓ (' + (sb.message || '') + ')'); }
+      catch (e) { toast('الترجمة اتنزّلت بس فشل اعتمادها: ' + e.message, true); }
+    } else toast((sb && sb.message) || 'مفيش ترجمة متاحة للفيديو ده — الصوت اترفع عادي.', true);
+  }
+  return res;
+}
 async function ytImport(url, asBg) {
   const fd = new FormData(); fd.append('url', url); fd.append('use_video_as_background', asBg ? 'true' : 'false');
   await api('/upload/youtube', { method: 'POST', body: fd });
   for (;;) {
     await new Promise(r => setTimeout(r, 1200));
     const st = await api('/upload/youtube/status');
-    if (st.status === 'failed') throw new Error(st.message || 'فشل التحميل من يوتيوب');
+    if (st.status === 'failed') throw new Error((st.message || 'فشل التحميل من يوتيوب') + ' — لو السبب إن يوتيوب رفض السيرفر، شغّل أداة الجهاز (yt_local_agent.py) وجرّب تاني.');
     aProgress(Math.min(st.progress || 0, 99), st.message);
     if (st.status === 'completed') return st;
   }
@@ -1948,8 +2040,13 @@ async function aRun() {
   try {
     let fd = new FormData();
     if (ytUrl && !audio) {
-      aProgress(0, 'جاري التحميل من يوتيوب…');
-      await ytImport(ytUrl, $('aYtBg').checked);
+      const wantRange = !!($('aYtFrom').value.trim() || $('aYtTo').value.trim());
+      const wantSubs = m === 'none' && $('aYtSubs').checked;
+      const agent = await agentPing();
+      if (agent && !agent.ready) throw new Error('أداة الجهاز شغّالة بس ناقصها: ' + agent.missing.join('، '));
+      if (agent) await ytImportLocal(ytUrl, $('aYtBg').checked, wantSubs);
+      else if (wantRange || wantSubs) throw new Error('القص بالوقت وتنزيل الترجمة محتاجين أداة الجهاز (yt_local_agent.py). شغّلها وجرّب تاني.');
+      else { aProgress(0, 'جاري التحميل من يوتيوب (من السيرفر)…'); await ytImport(ytUrl, $('aYtBg').checked); }
     } else if (audio) {
       aProgress(0, 'جاري رفع الصوت…');
         fd.append('file', audio);
@@ -1978,7 +2075,11 @@ async function aRun() {
 }
 document.querySelectorAll('input[name=aMode]').forEach(r => r.addEventListener('change', aSync));
 $('aRaw').addEventListener('change', aSync); $('aAutoSurah').addEventListener('change', aSync);
-$('aYt').addEventListener('input', () => { $('aYtBgRow').style.display = $('aYt').value.trim() ? '' : 'none'; });
+$('aYt').addEventListener('input', () => {
+  const has = !!$('aYt').value.trim();
+  $('aYtBgRow').style.display = has ? '' : 'none'; $('aYtExtra').style.display = has ? '' : 'none';
+  clearTimeout(agentTimer); if (has) agentTimer = setTimeout(agentRefresh, 400);
+});
 $('aAudio').addEventListener('change', () => { $('aVidBgRow').style.display = isVideoFile($('aAudio').files[0]) ? '' : 'none'; }); $('aSurahSearch').addEventListener('input', aRenderSurahs); $('aStart').addEventListener('click', aRun);
 const aClose = () => { if (!A.busy) { closeSheet('wizSheet'); aReset(); } };
 $('aCancel').addEventListener('click', aClose); $('aCancelX').addEventListener('click', aClose);
