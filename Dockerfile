@@ -56,7 +56,8 @@ RUN python -c "import urllib.request as u; u.urlretrieve('https://huggingface.co
 COPY --from=quran /out/ /opt/models/
 
 # بيانات كلمات المصحف QPC v2 (qcf2.py بيقرأ qpc-v2.json مباشرة)
-COPY main.py ai_director.py botta_kid.py exe_addon.py asr.py ambiance.py transcript_filter.py qcf2.py fetch_qcf2.py index.html studio.html mobile.html vg.js tiktok_vip.js guide.js ARQURAN.TXT qpc-v2.json ./
+# yt_server.py و yt_clip_downloader_host.py: محرك يوتيوب (لازم يتنسخوا جنب main.py)
+COPY main.py ai_director.py botta_kid.py exe_addon.py asr.py ambiance.py transcript_filter.py qcf2.py fetch_qcf2.py yt_server.py yt_clip_downloader_host.py index.html studio.html mobile.html vg.js tiktok_vip.js guide.js ARQURAN.TXT qpc-v2.json ./
 
 # خطوط QCF2 (مجمع الملك فهد): خط لكل صفحة من المصحف، تُنزَّل وقت البناء إلى /app/qcf2 (لا يفشل البناء لو تعذر التنزيل)
 ENV QCF2_FONTS_DIR=/app/qcf2
