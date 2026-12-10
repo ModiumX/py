@@ -652,9 +652,12 @@ class AppState:
         return (self.generation_status.get("status") == "processing"
                 or self.asr_status.get("status") == "processing"
                 or self.yt_status.get("status") == "processing"
-                or bool(getattr(self, "ai_cutting", False)))
+                or bool(getattr(self, "ai_cutting", False))
+                or getattr(self, "audio_status", {}).get("status") == "processing")
 
     def request_cancel(self):
+        if getattr(self, "audio_status", {}).get("status") == "processing":
+            self.cancel.add("aud")
         for kind, status in (("gen", self.generation_status), ("asr", self.asr_status), ("yt", self.yt_status)):
             if status.get("status") == "processing":
                 self.cancel.add(kind)
@@ -3787,6 +3790,17 @@ try:
     app.include_router(ai_director.build_router(get_state, get_filter_surahs, get_media_duration))
 except ImportError as exc:     # الموقع يعمل حتى لو ملف المخرج الذكي ناقص
     print(f"[AI] المخرج القرآني معطل: {exc}")
+
+# استوديو الصوت المدمج
+@app.get("/audio_studio.js", include_in_schema=False)
+async def audio_studio_script():
+    return FileResponse(os.path.join(APP_DIR, "audio_studio.js"), media_type="application/javascript", headers=_HOME_NO_CACHE)
+
+try:
+    import audio_studio
+    app.include_router(audio_studio.build_router(sys.modules[__name__]))
+except ImportError as exc:
+    print(f"[استوديو الصوت] معطل: {exc}")
 
 if __name__ == "__main__":
     import uvicorn
