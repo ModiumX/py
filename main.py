@@ -45,10 +45,12 @@ try:
 except Exception:  # yt-dlp غير مثبت: باقي الأداة تشتغل عادي وزر يوتيوب يبلّغ بالخطأ
     yt_dlp = None
 
+_YT_SRV_ERR = ""
 try:   # محرّك تنزيل يوتيوب (قص بالوقت + ترجمة + جودة) — بيحتاج yt_clip_downloader_host.py جنب main.py
     import yt_server
-except Exception as _yt_srv_exc:
+except BaseException as _yt_srv_exc:
     yt_server = None
+    _YT_SRV_ERR = f"{type(_yt_srv_exc).__name__}: {_yt_srv_exc}"
     print(f"[يوتيوب] تعذّر تحميل yt_server.py / yt_clip_downloader_host.py: {_yt_srv_exc}")
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
@@ -2809,7 +2811,7 @@ def _yt_srv_check():
     if yt_dlp is None:
         raise HTTPException(status_code=503, detail="مكتبة yt-dlp غير مثبتة على الخادم (pip install -U yt-dlp).")
     if yt_server is None:
-        raise HTTPException(status_code=503, detail="ملف yt_server.py أو yt_clip_downloader_host.py ناقص على الخادم (لازم يكونوا جنب main.py).")
+        raise HTTPException(status_code=503, detail="تعذّر تحميل محرك يوتيوب على الخادم — السبب: " + (_YT_SRV_ERR or "غير معروف"))
     if not yt_server.ffmpeg_available():
         raise HTTPException(status_code=503, detail="ffmpeg غير موجود على الخادم.")
 
