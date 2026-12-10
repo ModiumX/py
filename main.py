@@ -19,6 +19,7 @@ import hmac
 import hashlib
 import heapq
 import threading
+import collections
 import html as _html
 from contextlib import asynccontextmanager
 from typing import List, Optional, Dict, Any, Literal
@@ -43,6 +44,12 @@ try:
     import yt_dlp
 except Exception:  # yt-dlp غير مثبت: باقي الأداة تشتغل عادي وزر يوتيوب يبلّغ بالخطأ
     yt_dlp = None
+
+try:   # محرّك تنزيل يوتيوب (قص بالوقت + ترجمة + جودة) — بيحتاج yt_clip_downloader_host.py جنب main.py
+    import yt_server
+except Exception as _yt_srv_exc:
+    yt_server = None
+    print(f"[يوتيوب] تعذّر تحميل yt_server.py / yt_clip_downloader_host.py: {_yt_srv_exc}")
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
 import arabic_reshaper
@@ -625,6 +632,10 @@ class AppState:
         self.asr_srt_text: str = ""
         # --- حالة استيراد يوتيوب ---
         self.yt_status: Dict[str, Any] = {"status": "idle", "message": "", "progress": 0}
+        self.yt_job = None                                   # مهمة التنزيل الجارية (للإلغاء)
+        self.yt_files: Dict[str, Dict[str, Any]] = {}        # الملفات الناتجة المتاحة للتنزيل على جهاز المستخدم
+        self.yt_logs = collections.deque(maxlen=300)         # سطور سجل التنزيل (رقم، نص)
+        self.yt_seq = 0
         # --- نظام تتبع حالة المهمة ---
         self.generation_status: Dict[str, Any] = {
             "status": "idle",  # idle, processing, completed, failed
@@ -648,6 +659,9 @@ class AppState:
                 status["message"] = "جاري الإيقاف…"
         if "gen" in self.cancel and self.gen_task and not self.gen_task.done():
             self.gen_task.cancel()      # run_ffmpeg يقتل عملية FFmpeg عند الإلغاء
+        job = getattr(self, "yt_job", None)
+        if "yt" in self.cancel and job is not None:
+            job.cancel.set()            # تنزيل يوتيوب (محرك yt_server) بيوقف نفسه
 
     def initialize_main_text(self):
         """تهيئة النص الرئيسي كأول عنصر في قائمة النصوص."""
@@ -2783,8 +2797,247 @@ async def upload_from_youtube(
 
 
 @app.get("/upload/youtube/status", tags=["1. Upload Files"])
-async def youtube_import_status(*, state: AppState = Depends(get_state)):
-    return JSONResponse(content=state.yt_status, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+async def youtube_import_status(*, state: AppState = Depends(get_state), since: int = Query(0)):
+    data = dict(state.yt_status)
+    data["logs"] = [[s, l] for s, l in list(state.yt_logs) if s > since][-60:]
+    data["seq"] = state.yt_seq
+    return JSONResponse(content=data, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
+
+# ---------------- تنزيل يوتيوب على السيرفر نفسه: مقاطع بالوقت + جودة + ترجمة (بدل الأداة المحلية) ----------------
+def _yt_srv_check():
+    if yt_dlp is None:
+        raise HTTPException(status_code=503, detail="مكتبة yt-dlp غير مثبتة على الخادم (pip install -U yt-dlp).")
+    if yt_server is None:
+        raise HTTPException(status_code=503, detail="ملف yt_server.py أو yt_clip_downloader_host.py ناقص على الخادم (لازم يكونوا جنب main.py).")
+    if not yt_server.ffmpeg_available():
+        raise HTTPException(status_code=503, detail="ffmpeg غير موجود على الخادم.")
+
+
+def _yt_parse_clips(raw: str):
+    try:
+        data = json.loads(raw or "[]")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="صيغة المقاطع غير صحيحة.")
+    if not isinstance(data, list) or not data:
+        raise HTTPException(status_code=400, detail="اكتب وقت البداية (والنهاية) لمقطع واحد على الأقل.")
+    if len(data) > yt_server.MAX_CLIPS:
+        raise HTTPException(status_code=400, detail=f"أقصى عدد مقاطع في المرة الواحدة {yt_server.MAX_CLIPS}.")
+    clips = []
+    for item in data:
+        try:
+            start = float(item[0])
+            end = None if item[1] is None else float(item[1])
+        except (TypeError, ValueError, IndexError):
+            raise HTTPException(status_code=400, detail="الوقت مش صحيح.")
+        if not math.isfinite(start) or start < 0 or (end is not None and not math.isfinite(end)):
+            raise HTTPException(status_code=400, detail="الوقت مش صحيح.")
+        if end is not None and end <= start:
+            raise HTTPException(status_code=400, detail="وقت النهاية لازم يكون أكبر من وقت البداية.")
+        clips.append((start, end))
+    return clips
+
+
+@app.post("/youtube/info", tags=["1. Upload Files"])
+async def youtube_info(request: Request, *, state: AppState = Depends(get_state), url: str = Form(...)):
+    """عنوان الفيديو ومدته والجودات المتاحة (من السيرفر)."""
+    _yt_srv_check()
+    url = (url or "").strip()
+    if not yt_valid_url(url):
+        raise HTTPException(status_code=400, detail="الرابط ليس رابط يوتيوب صالح.")
+    try:
+        info = await asyncio.to_thread(yt_server.fetch_info, url)
+    except Exception as exc:
+        msg = str(exc) if isinstance(exc, RuntimeError) else yt_friendly_error(exc)
+        raise HTTPException(status_code=502, detail=msg)
+    return {**info, "max_minutes": VIP_YT_MAX_MINUTES if read_vip(request) is not None else YT_MAX_MINUTES}
+
+
+def _yt_cleanup_old(state: "AppState", keep: str):
+    """امسح مجلدات التنزيلات القديمة (إلا اللي لسه الاستوديو مستخدم ملفات منها)."""
+    used = [p for p in ([state.audio_file_path, state.json_file_path] + list(state.media_files or [])) if p]
+    for d in glob.glob(os.path.join(glob.escape(state.temp_dir), "ytdl_*")):
+        if d == keep:
+            continue
+        if any(os.path.abspath(p).startswith(os.path.abspath(d) + os.sep) for p in used):
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def yt_send_to_studio(state: "AppState", media_path: str, kind: str, as_bg: bool):
+    """نفس نتيجة /upload/audio: يجهّز الصوت (وربما الفيديو كخلفية) للتفريغ والتوليد."""
+    is_video = kind == "video" or media_path.lower().endswith(VIDEO_EXTS)
+    if is_video:
+        stem = os.path.splitext(os.path.basename(media_path))[0] or "youtube"
+        audio_path = os.path.join(state.temp_dir, clean_filename(stem + "_صوت.m4a"))
+        extract_audio_from_video(media_path, audio_path, as_bg)
+        if as_bg:
+            state.media_files = [media_path]
+            state.media_plan = None
+        final_audio = audio_path
+    else:
+        final_audio = media_path
+    state.audio_file_path = final_audio
+    state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
+    state.asr_status = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
+
+
+def yt_apply_srt(state: "AppState", srt_path: str) -> int:
+    """ترجمة يوتيوب (SRT) -> نص الاستوديو (نفس /upload/json)."""
+    with open(srt_path, "rb") as f:
+        raw = f.read(50 * 1024 * 1024)
+    txt = raw.decode("utf-8-sig", "replace").replace("\u200f", "")     # علامات الاتجاه دي للمشغّلات بس
+    segments, _kind = uploaded_text_to_segments(txt.encode("utf-8"))
+    stem = os.path.splitext(os.path.splitext(os.path.basename(srt_path))[0])[0] or "youtube"
+    json_path = os.path.join(state.temp_dir, clean_filename(stem + "_نصوص.json"))
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(segments, f, ensure_ascii=False, indent=2)
+    state.json_file_path = json_path
+    return len(segments)
+
+
+def _yt_error_text(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, RuntimeError) else yt_friendly_error(exc)
+
+
+def _yt_worker(state: "AppState", params: Dict[str, Any], outdir: str, vip: bool):
+    st = state.yt_status
+    max_bytes = VIP_MAX_UPLOAD_BYTES if vip else MAX_UPLOAD_BYTES
+    try:
+        res = yt_server.run_job(state, params, outdir, VIP_YT_MAX_MINUTES if vip else YT_MAX_MINUTES, yt_friendly_error)
+        if res["status"] == "cancelled":
+            shutil.rmtree(outdir, ignore_errors=True)
+            st.update({"status": "failed", "message": "تم إيقاف التحميل.", "progress": 0})
+            return
+        if res["status"] == "error":
+            shutil.rmtree(outdir, ignore_errors=True)
+            st.update({"status": "failed", "message": res["message"], "progress": 0})
+            return
+
+        media, srts, subs = res["media"], res["srts"], res["subs"]
+        too_big = [p for p in media if os.path.getsize(p) > max_bytes]
+        if too_big:
+            shutil.rmtree(outdir, ignore_errors=True)
+            st.update({"status": "failed", "progress": 0,
+                       "message": f"حجم الملف الناتج أكبر من الحد المسموح ({max_bytes // (1024 * 1024)}MB). قلّل الجودة أو قصّر المقطع."})
+            return
+
+        files, state.yt_files = [], {}
+        for kind_name, paths in (("media", media), ("subs", srts)):
+            for p in paths:
+                fid = uuid.uuid4().hex[:16]
+                state.yt_files[fid] = {"path": p, "name": os.path.basename(p), "kind": kind_name}
+                files.append({"id": fid, "name": os.path.basename(p), "size": os.path.getsize(p), "kind": kind_name})
+
+        sent, subs_applied, subs_note = False, False, (subs or {}).get("message")
+        if params["send"]:
+            st.update({"progress": 94, "indeterminate": True, "message": "جاري تجهيز الملف للاستوديو…"})
+            yt_send_to_studio(state, media[0], params["kind"], bool(params["as_bg"]))
+            sent = True
+            if params["use_subs"]:
+                if subs and subs.get("status") == "ok" and srts:
+                    try:
+                        n = yt_apply_srt(state, srts[0])
+                        subs_applied, subs_note = True, f"تم اعتماد الترجمة كنص ({n} مقطع) — {subs_note or ''}".strip(" —")
+                    except Exception as exc:
+                        subs_note = "الترجمة اتنزّلت بس فشل اعتمادها: " + str(exc)
+                elif subs is None:
+                    subs_note = "مفيش ترجمة مطلوبة."
+        st.update({"status": "completed", "progress": 100, "indeterminate": False,
+                   "message": "تم التنزيل ✓" + (" وإرساله للاستوديو" if sent else ""),
+                   "files": files, "sent": sent, "video_added_as_background": bool(sent and params["as_bg"] and params["kind"] == "video"),
+                   "subs": ({**subs, "applied": subs_applied, "message": subs_note} if subs else None)})
+    except JobCancelled:
+        shutil.rmtree(outdir, ignore_errors=True)
+        st.update({"status": "failed", "message": "تم إيقاف التحميل.", "progress": 0})
+    except Exception as exc:
+        shutil.rmtree(outdir, ignore_errors=True)
+        st.update({"status": "failed", "message": _yt_error_text(exc), "progress": 0})
+    finally:
+        yt_server.release()
+
+
+@app.post("/youtube/download", tags=["1. Upload Files"])
+async def youtube_download(
+    request: Request,
+    *, state: AppState = Depends(get_state),
+    url: str = Form(..., description="رابط فيديو يوتيوب"),
+    scope: str = Form("full", description="full = الفيديو كله | clips = مقاطع بالوقت"),
+    clips: str = Form("[]", description='JSON: [[بداية, نهاية|null], ...] بالثواني'),
+    kind: str = Form("audio", description="audio | video"),
+    quality: str = Form("720"),
+    container: str = Form("mp4"),
+    acodec: str = Form("m4a"),
+    abitrate: str = Form("192"),
+    precise: bool = Form(False, description="قص دقيق (بيعيد ترميز الفيديو)"),
+    subs: bool = Form(False, description="تنزيل الترجمة (SRT)"),
+    sub_lang: str = Form("ar"),
+    sub_mt: bool = Form(True, description="قبول الترجمة الآلية"),
+    fragments: int = Form(4),
+    retries: int = Form(10),
+    send: bool = Form(True, description="جهّز أول ملف للاستوديو (صوت/خلفية)"),
+    as_bg: bool = Form(False, description="استخدم الفيديو كخلفية"),
+    use_subs: bool = Form(False, description="استخدم الترجمة كنص بدل التفريغ"),
+    duration: float = Form(0.0),
+):
+    """ينزّل من يوتيوب على السيرفر (كله أو مقاطع بالوقت) ويجهّزه للاستوديو، والملفات متاحة كمان للتنزيل على جهازك."""
+    _yt_srv_check()
+    url = (url or "").strip()
+    if not yt_valid_url(url):
+        raise HTTPException(status_code=400, detail="الرابط ليس رابط يوتيوب صالح.")
+    if state.yt_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="في تنزيل من يوتيوب شغّال دلوقتي.")
+    if send and state.asr_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="انتظر انتهاء التفريغ الحالي قبل تغيير الصوت.")
+    full = scope != "clips"
+    clip_list = [] if full else _yt_parse_clips(clips)
+    kind = "video" if kind == "video" else "audio"
+    if not yt_server.try_acquire():
+        raise HTTPException(status_code=503, detail="السيرفر مشغول بتنزيلات تانية دلوقتي. جرّب بعد دقيقة.")
+    outdir = os.path.join(state.temp_dir, "ytdl_" + uuid.uuid4().hex[:8])
+    try:
+        _yt_cleanup_old(state, outdir)
+        os.makedirs(outdir, exist_ok=True)
+        params = {
+            "url": url, "full": full, "clips": clip_list, "kind": kind,
+            "quality": str(quality or "720")[:6], "container": container, "acodec": acodec, "abitrate": str(abitrate),
+            "precise": bool(precise), "subs": bool(subs), "sub_lang": sub_lang, "sub_mt": bool(sub_mt),
+            "fragments": max(1, min(int(fragments), 16)), "retries": max(0, min(int(retries), 20)),
+            "send": bool(send), "as_bg": bool(as_bg) and kind == "video" and bool(send),
+            "use_subs": bool(use_subs) and bool(subs) and bool(send),
+            "duration": float(duration) if duration and math.isfinite(duration) and duration > 0 else 0.0,
+        }
+        state.cancel.discard("yt")
+        state.yt_files = {}
+        state.yt_logs.clear()
+        state.yt_status = {"status": "processing", "progress": 0, "message": "تم قبول الطلب…", "indeterminate": True}
+        threading.Thread(target=_yt_worker, args=(state, params, outdir, read_vip(request) is not None), daemon=True).start()
+    except BaseException:
+        yt_server.release()
+        raise
+    return JSONResponse(status_code=202, content={"message": "بدأ التنزيل على السيرفر.", "check_status_url": "/upload/youtube/status"})
+
+
+@app.post("/youtube/cancel", tags=["1. Upload Files"])
+async def youtube_cancel(*, state: AppState = Depends(get_state)):
+    if state.yt_status.get("status") != "processing":
+        return {"message": "مفيش تنزيل شغّال."}
+    state.cancel.add("yt")
+    state.yt_status["message"] = "جاري الإيقاف…"
+    job = getattr(state, "yt_job", None)
+    if job is not None:
+        job.cancel.set()
+    return {"message": "جاري الإيقاف"}
+
+
+@app.get("/youtube/file/{fid}", tags=["1. Upload Files"])
+async def youtube_file(fid: str, *, state: AppState = Depends(get_state)):
+    """تنزيل الملف الناتج على جهاز المستخدم (الملفات المسجّلة لجلسته بس)."""
+    f = state.yt_files.get(re.sub(r"[^0-9a-f]", "", fid))
+    if not f or not os.path.isfile(f["path"]):
+        raise HTTPException(status_code=404, detail="الملف غير موجود (ممكن يكون اتمسح).")
+    mt = mimetypes.guess_type(f["name"])[0] or "application/octet-stream"
+    return FileResponse(f["path"], filename=f["name"], media_type=mt)
 
 
 @app.post("/upload/font", tags=["1. Upload Files"])
