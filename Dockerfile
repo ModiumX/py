@@ -42,11 +42,9 @@ WORKDIR /app
 
 RUN pip install --no-cache-dir "faster-whisper>=1.1.0" fastapi uvicorn python-multipart numpy Pillow arabic-reshaper python-bidi requests "yt-dlp[default]" rapidfuzz
 
-# استوديو الصوت + الذكاء الاصطناعي (Demucs على CPU)
-ENV TORCH_HOME=/opt/models/torch
-RUN pip install --no-cache-dir torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
-RUN pip install --no-cache-dir demucs==4.0.1 soundfile scipy nara_wpe noisereduce torch==2.5.1 torchaudio==2.5.1
-RUN python -c "from demucs.pretrained import get_model; get_model('htdemucs')"
+# استوديو الصوت: موديل فصل خفيف (ONNX) بدل Demucs
+RUN pip install --no-cache-dir onnxruntime scipy nara_wpe noisereduce
+ADD https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR_MDXNET_9482.onnx /opt/models/vocals.onnx
 # DeepFilterNet (ملف تنفيذي جاهز)
 ADD https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-x86_64-unknown-linux-musl /usr/local/bin/deep-filter
 RUN chmod +x /usr/local/bin/deep-filter

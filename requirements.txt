@@ -5,7 +5,4 @@ numpy
 scipy
 nara_wpe
 noisereduce
-demucs==4.0.1
-soundfile
-torch==2.5.1
-torchaudio==2.5.1
+onnxruntime

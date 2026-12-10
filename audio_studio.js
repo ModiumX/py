@@ -3,7 +3,7 @@ const G=[["🧹 إزالة الشوائب والمؤثرات",[["hum_freq","طن
 ["nr_strength","قوة إزالة الضوضاء",0,1,.05],["nr_mode","نوع الضوضاء",[[0,"ثابتة (مراوح/هسهسة)"],[1,"متغيّرة (جمهور - قد تؤثر على المدود الطويلة)"]]],
 ["dereverb","قوة إزالة الصدى",0,1,.05],["dereverb_rt60","زمن صدى المكان (ث)",.5,8,.1],
 ["lowpass_hz","قطع الهسهسة العالية",[[0,"إيقاف"],[16000,"16 kHz"],[12000,"12 kHz"],[10000,"10 kHz"],[8000,"8 kHz"]]],
-["ai_vocals","فصل الموسيقى/الخلفية (AI)",[[0,"إيقاف"],[1,"تشغيل - Demucs"]]],["ai_denoise","تنظيف بالذكاء الاصطناعي",[[0,"إيقاف"],[1,"تشغيل - DeepFilterNet"]]]]],
+["ai_vocals","فصل الموسيقى/الخلفية (AI)",[[0,"إيقاف"],[1,"تشغيل - AI خفيف"]]],["ai_denoise","تنظيف بالذكاء الاصطناعي",[[0,"إيقاف"],[1,"تشغيل - DeepFilterNet"]]]]],
 ["التنظيف",[["pre_gain","خفض مبدئي (dB)",-12,0,.5],["highpass","قطع الرمبل (Hz)",20,200,5],["denoise","إزالة الضوضاء",0,30,1]]],
 ["الإيكولايزر",[["warmth","دفء الجهير 140Hz",-3,8,.5],["mud_cut","تخفيف الاحتقان 250Hz",-6,3,.5],["presence","وضوح الصوت 3kHz",-3,6,.5],["harsh_cut","تخفيف الحدة 6.5kHz",-6,3,.5],["air","لمعة 9kHz+",-3,6,.5],["deesser","De-esser",0,1,.05]]],
 ["الضغط",[["comp_ratio","نسبة الضغط",1,6,.1],["comp_threshold","عتبة الضغط (dB)",-40,-6,1],["saturation","تشبّع دافئ",0,12,.5]]],
@@ -38,7 +38,7 @@ function apply(map,name,clean){const o=map[name];Object.keys(D).filter(k=>CK.inc
 const ai=k=>(k==='ai_vocals'&&!I.caps.demucs)||(k==='ai_denoise'&&!I.caps.deepfilter);
 function draw(){if(!I.defaults)return;document.querySelectorAll('#asTabs button').forEach(b=>b.classList.toggle('on',+b.dataset.t===tab));
  const m=$('asM');
- if(tab<2){const groups=tab?CG:PG;m.innerHTML=(tab?`<p>فصل الصوت (Demucs): ${I.caps.demucs?'جاهز ✅':'غير مثبت ❌'} | DeepFilterNet: ${I.caps.deepfilter?'جاهز ✅':'غير مثبت ❌'}</p>`:'')+groups.map(([t,o])=>`<h3>${t}</h3><div class="chips">${Object.keys(o).map(n=>`<button data-p="${n}" class="${picked[!!tab]===n?'on':''}">${n}</button>`).join('')}</div>`).join('');
+ if(tab<2){const groups=tab?CG:PG;m.innerHTML=(tab?`<p>فصل الصوت (AI خفيف): ${I.caps.demucs?'جاهز ✅':'غير مثبت ❌'} | DeepFilterNet: ${I.caps.deepfilter?'جاهز ✅':'غير مثبت ❌'}</p>`:'')+groups.map(([t,o])=>`<h3>${t}</h3><div class="chips">${Object.keys(o).map(n=>`<button data-p="${n}" class="${picked[!!tab]===n?'on':''}">${n}</button>`).join('')}</div>`).join('');
   m.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>apply(tab?C:P,b.dataset.p,!!tab));return}
  m.innerHTML=G.map(([t,rows])=>`<h3>${t}</h3>`+rows.map(([k,l,a,b,s])=>`<label class="r"><span>${l}</span>${Array.isArray(a)?`<select data-k="${k}" ${ai(k)?'disabled':''}>${a.map(o=>`<option value="${o[0]}" ${+o[0]===+V[k]?'selected':''}>${o[1]}</option>`).join('')}</select>`:`<input type="range" data-k="${k}" min="${a}" max="${b}" step="${s}" value="${V[k]}">`}<b>${V[k]}</b></label>`).join('')).join('');
  m.querySelectorAll('[data-k]').forEach(e=>e.oninput=()=>{V[e.dataset.k]=+e.value;e.parentNode.querySelector('b').textContent=e.value;picked={}})}

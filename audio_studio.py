@@ -3,13 +3,6 @@ import os, sys, json, signal, shutil, asyncio, subprocess
 from fastapi import APIRouter, Depends, HTTPException, Request, Body
 import audio_engine as E
 
-def _avail_mb():
-    try:
-        mx = open("/sys/fs/cgroup/memory.max").read().strip()
-        if mx != "max": return (int(mx) - int(open("/sys/fs/cgroup/memory.current").read())) // 1048576
-    except Exception: pass
-    return None
-
 def build_router(M):
     r = APIRouter(prefix="/audio")
     def source(st):
@@ -76,9 +69,6 @@ def build_router(M):
         vip = M.read_vip(request) is not None
         if mode != "preview" and not vip and dur > M.VG_FREE_MAX_SECONDS:
             raise HTTPException(413, f"الحد للحساب العادي {M.VG_FREE_MAX_SECONDS // 60} دقائق")
-        need = int(os.getenv("AUDIO_AI_MIN_MB", "1500")); free = _avail_mb()
-        if params.get("ai_vocals") and free is not None and free < need:
-            raise HTTPException(507, f"فصل الصوت بالذكاء الاصطناعي يحتاج {need}MB رام فارغة، والمتاح {free}MB. كبّر خطة السيرفر.")
         ext = {"preview": "mp3", "apply": "m4a", "export": fmt}[mode]
         name = {"preview": "معاينة", "apply": "محسن", "export": "ماستر"}[mode]
         job = {"src": src, "out": os.path.join(st.temp_dir, f"{name}_{os.urandom(3).hex()}.{ext}"), "params": params}
