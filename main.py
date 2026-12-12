@@ -25,7 +25,8 @@ from contextlib import asynccontextmanager
 from typing import List, Optional, Dict, Any, Literal
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Query, Depends, Request, Body
-from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse, StreamingResponse, Response, HTMLResponse
+from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse, StreamingResponse, Response, HTMLResponse, RedirectResponse
+import db_store   # تخزين المشاريع على Neon (يتعطل تلقائيًا لو المتغيرات ناقصة)
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -77,7 +78,7 @@ APP_USER = os.getenv("APP_USER", "admin")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")               # فارغ = بدون حماية (لا تفعل ذلك على سيرفر عام!)
 MAX_UPLOAD_BYTES = _env_int("MAX_UPLOAD_MB", 500) * 1024 * 1024
 MAX_CONCURRENT_JOBS = max(1, _env_int("MAX_CONCURRENT_JOBS", 1))   # عدد الفيديوهات التي تُولَّد في نفس الوقت
-SESSION_TTL_SECONDS = _env_int("SESSION_TTL_HOURS", 6) * 3600      # حذف الجلسات الخاملة وملفاتها
+SESSION_TTL_SECONDS = _env_int("SESSION_TTL_HOURS", 2) * 3600      # حذف الجلسات الخاملة وملفاتها
 MAX_SESSIONS = _env_int("MAX_SESSIONS", 50)
 FFMPEG_PRESET = os.getenv("FFMPEG_PRESET", "veryfast")
 FFMPEG_THREADS = _env_int("FFMPEG_THREADS", 0)             # 0 = تلقائي
@@ -444,6 +445,13 @@ async def lifespan(_app: FastAPI):
     if not os.path.isfile(VG_WATERMARK_FILE):
         print("⚠️  تحذير: watermark.png غير موجود بجوار main.py — فيديوهات الحساب المجاني ستخرج بدون علامة مائية!")
 
+    if db_store.ENABLED:
+        try:
+            await asyncio.to_thread(db_store.init_schema)
+            print("[DB] تخزين Neon جاهز.")
+        except Exception as exc:
+            print(f"[DB] تعذر تجهيز قاعدة البيانات: {exc}")
+
     async def purge_loop():
         while True:
             await asyncio.sleep(600)
@@ -453,6 +461,11 @@ async def lifespan(_app: FastAPI):
                 if not busy and now - st.last_seen > SESSION_TTL_SECONDS:
                     SESSIONS.pop(sid, None)
                     await asyncio.to_thread(st.destroy)
+            if db_store.ENABLED:
+                try:
+                    await asyncio.to_thread(db_store.purge_old_exports)
+                except Exception as exc:
+                    print(f"[DB] فشل تنظيف الفيديوهات القديمة: {exc}")
 
     async def leave_loop():
         expired: List[Any] = []
@@ -605,6 +618,9 @@ class JobCancelled(BaseException):
 class AppState:
     def __init__(self, sid: str):
         self.sid = sid
+        self.uid = sid                           # معرّف الجهاز الدائم (مالك المشاريع في Neon)
+        self.project_id: Optional[str] = None    # المشروع الحالي في قاعدة البيانات
+        self.exports: Dict[str, str] = {}        # اسم الفيديو المصدّر -> معرّف الملف في التخزين
         self.last_seen = time.time()
         self.left_at: Optional[float] = None      # وقت الخروج من الصفحة
         self.cancel: set = set()                  # {"gen", "asr", "yt"}
@@ -691,6 +707,31 @@ class AppState:
             self.extra_texts.insert(0, main_text_config)
 
 
+def db_project_id(state: "AppState") -> str:
+    pid = db_store.ensure_project(state.uid, state.project_id)
+    state.project_id = pid
+    return pid
+
+
+def db_persist(state: "AppState", items, replace_first: bool = False):
+    """يرفع الملفات للتخزين في خيط خلفي (لا يبطّئ الاستجابة). items = [(kind, path), ...]"""
+    if not db_store.ENABLED:
+        return
+    items = [(k, pth) for k, pth in items if pth and os.path.isfile(pth)]
+    if not items:
+        return
+
+    def run():
+        try:
+            pid = db_project_id(state)
+            for i, (kind, pth) in enumerate(items):
+                db_store.save_file(pid, kind, pth, replace_kind=(replace_first and i == 0))
+        except Exception as exc:
+            print(f"[DB] تعذر حفظ الملفات: {exc}")
+    import threading as _th
+    _th.Thread(target=run, daemon=True).start()
+
+
 def get_state(request: Request) -> AppState:
     """يرجع حالة المستخدم الحالي (تُنشأ عند أول طلب)."""
     sid = request.state.sid
@@ -706,6 +747,7 @@ def get_state(request: Request) -> AppState:
             idle[0].destroy()
         st = AppState(sid)
         SESSIONS[sid] = st
+    st.uid = getattr(request.state, "uid", sid)
     st.last_seen = time.time()
     return st
 
@@ -1991,6 +2033,24 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         if rc != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
             fail(rc, err, "الدمج النهائي")
             return
+        # نقل الفيديو النهائي للتخزين ومسحه من السيرفر فورًا (يقل استهلاك القرص)
+        if db_store.ENABLED:
+            state.generation_status.update({"progress": 99, "message": "جاري حفظ الفيديو في التخزين..."})
+            job_id = None
+            try:
+                pid = await asyncio.to_thread(db_project_id, state)
+                job_id = await asyncio.to_thread(db_store.start_export_job, pid)
+                fid = await asyncio.to_thread(db_store.save_file, pid, "export", output_path, output_filename)
+                await asyncio.to_thread(db_store.finish_export_job, job_id, True, fid)
+                state.exports[output_filename] = fid
+                os.remove(output_path)
+            except Exception as exc:
+                print(f"[DB] تعذر رفع الفيديو للتخزين، سيبقى محليًا: {exc}")
+                if job_id:
+                    try:
+                        await asyncio.to_thread(db_store.finish_export_job, job_id, False, None, str(exc)[:300])
+                    except Exception:
+                        pass
         state.generation_status = {"status": "completed", "message": "اكتمل توليد الفيديو بنجاح.", "filename": output_filename, "progress": 100}
     except Exception as exc:
         import traceback
@@ -2149,6 +2209,7 @@ async def upload_json_file(*, state: AppState = Depends(get_state), file: Upload
         json.dump(segments, f, ensure_ascii=False, indent=2)
 
     state.json_file_path = temp_path
+    db_persist(state, [("json", temp_path)], replace_first=True)
     return JSONResponse(content={"message": f"تم اعتماد ملف ({kind}) — {len(segments)} مقطع", "segments_count": len(segments), "path": temp_path})
 
 
@@ -2576,6 +2637,9 @@ async def _finish_audio(state: "AppState", safe_name: str, temp_path: str, use_v
         final_audio = temp_path
 
     state.audio_file_path = final_audio
+    db_persist(state, [("audio", final_audio)], replace_first=True)
+    if video_added:
+        db_persist(state, [("video", temp_path)])
     # صوت جديد = تفريغ قديم لم يعد صالحًا
     state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
     state.asr_status = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
@@ -3057,6 +3121,7 @@ async def upload_font_file(*, state: AppState = Depends(get_state), file: Upload
     await save_upload(file, temp_path)
         
     state.font_file_path = temp_path
+    db_persist(state, [("font", temp_path)], replace_first=True)
     return JSONResponse(content={"message": "Global font file uploaded successfully", "path": temp_path})
 
 class FontSelect(BaseModel):
@@ -3122,6 +3187,8 @@ async def upload_media_files(*, state: AppState = Depends(get_state), files: Lis
         temp_path = os.path.join(state.temp_dir, safe_name)
         await save_upload(file, temp_path)
         state.media_files.append(temp_path)
+    _mk = "image" if kinds == {"images"} else "video"
+    db_persist(state, [(_mk, pth) for pth in state.media_files], replace_first=True)
     return JSONResponse(content={"message": f"{len(files)} media files uploaded.", "paths": state.media_files})
 
 @app.post("/fetch/pexels", tags=["2. Fetch Media"])
@@ -3717,6 +3784,11 @@ async def get_generated_video(*, state: AppState = Depends(get_state), filename:
     file_path = os.path.join(state.output_dir, safe)
     if os.path.isfile(file_path):
         return FileResponse(path=file_path, media_type='video/mp4', filename=filename)
+    elif db_store.ENABLED and safe in state.exports:
+        url = await asyncio.to_thread(db_store.presigned_download, state.exports[safe], safe)
+        if url:
+            return RedirectResponse(url, status_code=302)
+        return JSONResponse(status_code=404, content={"message": "Video not found."})
     else:
         return JSONResponse(status_code=404, content={"message": "Video not found. It might still be processing or failed to generate."})
 
@@ -3775,6 +3847,80 @@ async def cleanup_state(*, state: AppState = Depends(get_state)):
     SESSIONS.pop(state.sid, None)
     await asyncio.to_thread(state.destroy)
     return {"message": "Your session has been reset."}
+
+
+# --- مشاريع Neon: حفظ / قائمة / فتح / حذف ---
+class ProjectSave(BaseModel):
+    name: Optional[str] = Field(None, max_length=200)
+
+
+def _need_db():
+    if not db_store.ENABLED:
+        raise HTTPException(status_code=503, detail="تخزين المشاريع غير مفعّل (DATABASE_URL / S3_* غير مضبوطة).")
+
+
+@app.get("/project/status", tags=["7. Projects"])
+async def project_status(*, state: AppState = Depends(get_state)):
+    return {"enabled": db_store.ENABLED, "project_id": state.project_id}
+
+
+@app.get("/project/list", tags=["7. Projects"])
+async def project_list(*, state: AppState = Depends(get_state)):
+    _need_db()
+    return {"projects": await asyncio.to_thread(db_store.list_projects, state.uid)}
+
+
+@app.post("/project/save", tags=["7. Projects"])
+async def project_save(*, state: AppState = Depends(get_state), body: ProjectSave = Body(default=ProjectSave())):
+    """يحفظ النصوص وخطة الخلفيات واسم المشروع (الملفات المرفوعة تُحفظ تلقائيًا عند رفعها)."""
+    _need_db()
+    pid = await asyncio.to_thread(db_project_id, state)
+    await asyncio.to_thread(db_store.save_project_data, pid, name=body.name,
+                            texts=state.extra_texts, media_plan=state.media_plan)
+    return {"project_id": pid, "message": "تم حفظ المشروع."}
+
+
+@app.post("/project/open/{project_id}", tags=["7. Projects"])
+async def project_open(*, state: AppState = Depends(get_state), project_id: str):
+    _need_db()
+    if state.busy():
+        raise HTTPException(status_code=409, detail="لا يمكن فتح مشروع أثناء توليد فيديو أو تفريغ صوت.")
+    proj = await asyncio.to_thread(db_store.load_project, state.uid, project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="المشروع غير موجود.")
+    media: List[str] = []
+    for f in proj["files"]:
+        dest = os.path.join(state.temp_dir, clean_filename(f["filename"]))
+        await asyncio.to_thread(db_store.download_file, f["id"], dest)
+        k = f["kind"]
+        if k == "audio":
+            state.audio_file_path = dest
+        elif k == "json":
+            state.json_file_path = dest
+        elif k == "font":
+            state.font_file_path = dest
+        elif k in ("image", "video"):
+            media.append(dest)
+    state.media_files = media
+    texts = proj.get("texts")
+    if isinstance(texts, list) and texts and any(t.get("id") == 0 for t in texts if isinstance(t, dict)):
+        state.extra_texts = texts
+        state.next_extra_text_id = max(int(t.get("id", 0)) for t in texts) + 1
+    plan = proj.get("media_plan")
+    state.media_plan = plan if isinstance(plan, list) and len(plan) == len(media) else None
+    state.project_id = proj["id"]
+    return {"project_id": proj["id"], "name": proj["name"], "files": len(proj["files"])}
+
+
+@app.delete("/project/{project_id}", tags=["7. Projects"])
+async def project_delete(*, state: AppState = Depends(get_state), project_id: str):
+    _need_db()
+    ok = await asyncio.to_thread(db_store.delete_project, state.uid, project_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="المشروع غير موجود.")
+    if state.project_id == project_id:
+        state.project_id = None
+    return {"message": "تم حذف المشروع وملفاته."}
 
 
 # إضافة اختيارية: زر تحويل المشروع إلى exe (لو ملف exe_addon.py موجود)

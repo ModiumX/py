@@ -40,7 +40,7 @@ COPY --from=llama /src/build/bin/llama-server /usr/local/bin/llama-server
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 WORKDIR /app
 
-RUN pip install --no-cache-dir "faster-whisper>=1.1.0" fastapi uvicorn python-multipart numpy Pillow arabic-reshaper python-bidi requests "yt-dlp[default]" rapidfuzz
+RUN pip install --no-cache-dir "faster-whisper>=1.1.0" fastapi uvicorn python-multipart numpy Pillow arabic-reshaper python-bidi requests "yt-dlp[default]" rapidfuzz "psycopg[binary]>=3.2" boto3
 
 # استوديو الصوت: موديل فصل خفيف (ONNX) بدل Demucs
 RUN pip install --no-cache-dir onnxruntime scipy nara_wpe noisereduce
