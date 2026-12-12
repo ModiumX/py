@@ -3861,7 +3861,7 @@ def _need_db():
 
 @app.get("/project/status", tags=["7. Projects"])
 async def project_status(*, state: AppState = Depends(get_state)):
-    return {"enabled": db_store.ENABLED, "project_id": state.project_id}
+    return {"enabled": db_store.ENABLED, "missing": db_store.missing_vars(), "project_id": state.project_id}
 
 
 @app.get("/project/list", tags=["7. Projects"])

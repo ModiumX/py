@@ -19,10 +19,15 @@ import json
 import threading
 from typing import Any, Dict, List, Optional
 
-DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
-S3_ENDPOINT = os.getenv("S3_ENDPOINT", "").strip()
-S3_KEY = os.getenv("S3_ACCESS_KEY_ID", "").strip()
-S3_SECRET = os.getenv("S3_SECRET_ACCESS_KEY", "").strip()
+def _env(name: str) -> str:
+    """يقرأ المتغير ويشيل المسافات وعلامات التنصيص اللي ممكن تتلزق مع النسخ واللصق."""
+    return os.getenv(name, "").strip().strip('"').strip("'").strip()
+
+
+DATABASE_URL = _env("DATABASE_URL")
+S3_ENDPOINT = _env("S3_ENDPOINT")
+S3_KEY = _env("S3_ACCESS_KEY_ID")
+S3_SECRET = _env("S3_SECRET_ACCESS_KEY")
 S3_BUCKET = os.getenv("S3_BUCKET", "project-files").strip()
 S3_REGION = os.getenv("S3_REGION", "us-east-1").strip()
 try:
@@ -31,6 +36,12 @@ except ValueError:
     EXPORT_RETENTION_HOURS = 24.0
 
 ENABLED = bool(DATABASE_URL and S3_ENDPOINT and S3_KEY and S3_SECRET)
+
+
+def missing_vars() -> list:
+    """أسماء المتغيرات الفاضية أو الناقصة (بدون عرض قيمها)."""
+    return [n for n, v in (("DATABASE_URL", DATABASE_URL), ("S3_ENDPOINT", S3_ENDPOINT),
+                           ("S3_ACCESS_KEY_ID", S3_KEY), ("S3_SECRET_ACCESS_KEY", S3_SECRET)) if not v]
 
 _KINDS = {"audio", "video", "image", "font", "json", "overlay", "srt", "export"}
 _s3 = None
