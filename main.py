@@ -18,6 +18,8 @@ import glob
 import hmac
 import hashlib
 import heapq
+import gc
+import ctypes
 import threading
 import collections
 import html as _html
@@ -77,7 +79,7 @@ SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
 APP_USER = os.getenv("APP_USER", "admin")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")               # فارغ = بدون حماية (لا تفعل ذلك على سيرفر عام!)
 MAX_UPLOAD_BYTES = _env_int("MAX_UPLOAD_MB", 500) * 1024 * 1024
-MAX_CONCURRENT_JOBS = max(1, _env_int("MAX_CONCURRENT_JOBS", 1))   # عدد الفيديوهات التي تُولَّد في نفس الوقت
+MAX_CONCURRENT_JOBS = max(1, _env_int("MAX_CONCURRENT_JOBS", 2))   # سقف المهام المتزامنة (العدد الفعلي حسب الرام)
 SESSION_TTL_SECONDS = _env_int("SESSION_TTL_HOURS", 2) * 3600      # حذف الجلسات الخاملة وملفاتها
 MAX_SESSIONS = _env_int("MAX_SESSIONS", 50)
 FFMPEG_PRESET = os.getenv("FFMPEG_PRESET", "veryfast")
@@ -273,51 +275,139 @@ class CreditStore:
 CREDITS = CreditStore(os.path.join(DATA_DIR, "credits.json"))
 
 
+# تقدير تقريبي للرام (MB) التي تحتاجها كل مهمة. عدّلها بعد مراقبة الاستهلاك الفعلي.
+VIDEO_COST_MB = {"SD": 250, "HD": 350, "FULLHD": 500, "2K": 700, "4K": 900}
+ASR_COST_MB = {"tiny": 300, "base": 400, "small": 700, "medium": 1500}
+RAM_MARGIN_MB = max(0, _env_int("RAM_MARGIN_MB", 120))     # رام تظل فاضية دائمًا
+
+
+def _read_int(path: str) -> Optional[int]:
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None          # الملف غير موجود أو قيمته "max"
+
+
+def memory_mb():
+    """يرجع (إجمالي، متاح) بالميجا حسب حد الحاوية (cgroup)، أو (None, None) لو تعذر القياس."""
+    for max_f, cur_f, stat_f, key in (
+        ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current",
+         "/sys/fs/cgroup/memory.stat", "inactive_file"),
+        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+         "/sys/fs/cgroup/memory/memory.stat", "total_inactive_file"),
+    ):
+        total, used = _read_int(max_f), _read_int(cur_f)
+        if total is None or used is None or total >= 1 << 50:
+            continue
+        try:
+            with open(stat_f) as f:       # كاش الملفات يمكن للنظام استرجاعه فلا يُحسب
+                for line in f:
+                    k, v = line.split()
+                    if k == key:
+                        used -= int(v)
+                        break
+        except (OSError, ValueError):
+            pass
+        return total // 1048576, max(0, total - used) // 1048576
+    try:
+        with open("/proc/meminfo") as f:
+            info = {l.split(":")[0]: int(l.split()[1]) // 1024 for l in f}
+        return info["MemTotal"], info["MemAvailable"]
+    except (OSError, KeyError, ValueError, IndexError):
+        return None, None
+
+
+def release_memory() -> None:
+    """يرجع الذاكرة المحررة لنظام التشغيل بعد انتهاء المهمة."""
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
 class JobGate:
-    """طابور مهام ثقيلة بأولوية: VIP يتقدم على المستخدمين العاديين (مع بقاء الترتيب العادل داخل كل فئة)."""
+    """طابور ذكي: يبدأ المهمة حسب الرام المتاحة، وVIP يتقدم على العادي.
+    مهمة واحدة تعمل دائمًا (حتى لا يقف الطابور)، والإضافية لا تبدأ إلا لو الرام تكفيها."""
 
     def __init__(self, limit: int):
-        self.limit = limit
+        self.limit = limit          # سقف أقصى مهما كانت الرام
         self.running = 0
+        self.reserved = 0           # مجموع تقديرات المهام الشغالة (لأنها لا تحجز رامها فورًا)
         self._heap: List[Any] = []
         self._seq = 0
+        self._timer = None
 
     @property
     def waiting(self) -> int:
         return sum(1 for e in self._heap if not e[2].done())
 
-    def locked(self) -> bool:
-        return self.running >= self.limit
+    def _fits(self, cost: int) -> bool:
+        if self.running == 0:
+            return True
+        if self.running >= self.limit:
+            return False
+        total, free = memory_mb()
+        if total is None:
+            return False
+        return (free >= cost + RAM_MARGIN_MB
+                and self.reserved + cost + RAM_MARGIN_MB <= total)
 
-    def _release(self) -> None:
+    def locked(self, cost: int = 500) -> bool:
+        return bool(self._heap) or not self._fits(cost)
+
+    def _start(self, cost: int) -> None:
+        self.running += 1
+        self.reserved += cost
+
+    def _drain(self) -> None:
+        while self._heap:
+            _, _, fut, cost = self._heap[0]
+            if fut.done():
+                heapq.heappop(self._heap)
+                continue
+            if not self._fits(cost):
+                break
+            heapq.heappop(self._heap)
+            self._start(cost)
+            fut.set_result(None)
+        if self._heap and self._timer is None:     # نعيد الفحص حتى لو لم تنتهِ أي مهمة
+            self._timer = asyncio.get_running_loop().call_later(5, self._tick)
+
+    def _tick(self) -> None:
+        self._timer = None
+        self._drain()
+
+    def _release(self, cost: int) -> None:
         self.running -= 1
-        while self._heap and self.running < self.limit:
-            _, _, fut = heapq.heappop(self._heap)
-            if not fut.done():
-                self.running += 1
-                fut.set_result(None)
+        self.reserved -= cost
+        release_memory()
+        self._drain()
 
     @asynccontextmanager
-    async def slot(self, vip: bool = False):
-        if self.running < self.limit and not self._heap:
-            self.running += 1
+    async def slot(self, vip: bool = False, cost: int = 500):
+        if not self.locked(cost):
+            self._start(cost)
         else:
             fut = asyncio.get_running_loop().create_future()
             self._seq += 1
-            heapq.heappush(self._heap, (0 if vip else 1, self._seq, fut))
+            heapq.heappush(self._heap, (0 if vip else 1, self._seq, fut, cost))
+            self._drain()
             try:
                 await fut
             except BaseException:
                 if fut.done() and not fut.cancelled():
-                    self._release()      # كان قد حصل على الدور ثم أُلغي
+                    self._release(cost)      # كان قد حصل على الدور ثم أُلغي
                 else:
                     self._heap = [e for e in self._heap if e[2] is not fut]
                     heapq.heapify(self._heap)
+                    self._drain()
                 raise
         try:
             yield
         finally:
-            self._release()
+            self._release(cost)
 
 
 JOB_GATE = JobGate(MAX_CONCURRENT_JOBS)
@@ -448,6 +538,7 @@ async def lifespan(_app: FastAPI):
     if db_store.ENABLED:
         try:
             await asyncio.to_thread(db_store.init_schema)
+            await asyncio.to_thread(db_store.fail_stale_jobs)
             print("[DB] تخزين Neon جاهز.")
         except Exception as exc:
             print(f"[DB] تعذر تجهيز قاعدة البيانات: {exc}")
@@ -2036,21 +2127,16 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         # نقل الفيديو النهائي للتخزين ومسحه من السيرفر فورًا (يقل استهلاك القرص)
         if db_store.ENABLED:
             state.generation_status.update({"progress": 99, "message": "جاري حفظ الفيديو في التخزين..."})
-            job_id = None
             try:
                 pid = await asyncio.to_thread(db_project_id, state)
-                job_id = await asyncio.to_thread(db_store.start_export_job, pid)
                 fid = await asyncio.to_thread(db_store.save_file, pid, "export", output_path, output_filename)
-                await asyncio.to_thread(db_store.finish_export_job, job_id, True, fid)
+                if state.job_id:
+                    await asyncio.to_thread(db_store.finish_export_job, state.job_id, True, fid)
+                    state.job_id = None
                 state.exports[output_filename] = fid
                 os.remove(output_path)
             except Exception as exc:
                 print(f"[DB] تعذر رفع الفيديو للتخزين، سيبقى محليًا: {exc}")
-                if job_id:
-                    try:
-                        await asyncio.to_thread(db_store.finish_export_job, job_id, False, None, str(exc)[:300])
-                    except Exception:
-                        pass
         state.generation_status = {"status": "completed", "message": "اكتمل توليد الفيديو بنجاح.", "filename": output_filename, "progress": 100}
     except Exception as exc:
         import traceback
@@ -2062,15 +2148,29 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
 async def do_generate_video(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int, fx: Optional[Dict[str, Any]] = None, vip: bool = False, charge: Optional[Dict[str, Any]] = None):
     """غلاف آمن: طابور (حد أقصى للمهام المتزامنة) + تنظيف + منع بقاء الواجهة في processing."""
     try:
-        if JOB_GATE.locked():
+        cost = VIDEO_COST_MB.get(str(quality).upper().replace(" ", ""), 500)
+        if JOB_GATE.locked(cost):
             state.generation_status = {
                 "status": "processing",
-                "message": "في الطابور: يوجد فيديو آخر قيد التوليد، سيبدأ فيديوك تلقائياً بعده...",
+                "message": "في الطابور: السيرفر مشغول، سيبدأ فيديوك تلقائيًا أول ما تتوفر ذاكرة...",
                 "filename": output_filename,
                 "progress": 0,
             }
+        state.job_id = None
+        if db_store.ENABLED:       # سجل الطابور في القاعدة، وأي خطأ فيها لا يوقف التصدير
+            try:
+                pid = await asyncio.to_thread(db_project_id, state)
+                state.job_id = await asyncio.to_thread(db_store.queue_export_job, pid)
+            except Exception as exc:
+                print(f"[DB] تعذر تسجيل المهمة: {exc}")
+
         async def job():
-            async with JOB_GATE.slot(vip):
+            async with JOB_GATE.slot(vip, cost):
+                if state.job_id:
+                    try:
+                        await asyncio.to_thread(db_store.mark_job_processing, state.job_id)
+                    except Exception as exc:
+                        print(f"[DB] تعذر تحديث المهمة: {exc}")
                 await _do_generate_video_impl(state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration, fx, vip)
 
         if "gen" in state.cancel:
@@ -2088,6 +2188,14 @@ async def do_generate_video(state: "AppState", output_filename: str, design: str
             "filename": output_filename,
         }
     finally:
+        if getattr(state, "job_id", None):      # لم تُغلق بعد (فشل أو إلغاء أو تعذر الرفع)
+            try:
+                await asyncio.to_thread(db_store.finish_export_job, state.job_id,
+                                        state.generation_status.get("status") == "completed", None,
+                                        str(state.generation_status.get("message", ""))[:300])
+            except Exception as exc:
+                print(f"[DB] تعذر إغلاق المهمة: {exc}")
+            state.job_id = None
         # استرداد النقاط لو لم يكتمل الفيديو (فشل أو خطأ).
         if state.generation_status.get("status") != "completed":
             vg_refund(charge)
@@ -2426,10 +2534,11 @@ async def run_asr_job(state: "AppState", model_name: str, vad: bool, duration: f
     """يعمل في الخلفية، ويشترك مع توليد الفيديو في نفس الطابور حتى لا تنفد الرام."""
     audio_path = state.audio_file_path
     try:
-        if JOB_GATE.locked():
+        cost = ASR_COST_MB.get(str(model_name).split("-")[0], 700)
+        if JOB_GATE.locked(cost):
             state.asr_status = {"status": "processing", "progress": 0,
                                 "message": "في الطابور: توجد عملية ثقيلة أخرى، سيبدأ التفريغ بعدها تلقائيًا..."}
-        async with JOB_GATE.slot(vip):
+        async with JOB_GATE.slot(vip, cost):
             state.asr_status = {"status": "processing", "progress": 1, "message": "بدء التفريغ..."}
 
             def progress(pct: int, msg: str):

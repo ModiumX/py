@@ -253,6 +253,26 @@ def start_export_job(project_id: str) -> str:
                              (project_id,)).fetchone()[0])
 
 
+def queue_export_job(project_id: str) -> str:
+    """يسجل المهمة في الطابور قبل بدء التنفيذ."""
+    with _conn() as c:
+        return str(c.execute("INSERT INTO export_jobs (project_id, status) VALUES (%s,'queued') RETURNING id",
+                             (project_id,)).fetchone()[0])
+
+
+def mark_job_processing(job_id: str) -> None:
+    with _conn() as c:
+        c.execute("UPDATE export_jobs SET status='processing' WHERE id=%s", (job_id,))
+
+
+def fail_stale_jobs() -> int:
+    """عند تشغيل السيرفر: أي مهمة معلقة من تشغيل سابق لن تكتمل (يفترض نسخة سيرفر واحدة)."""
+    with _conn() as c:
+        return c.execute("""UPDATE export_jobs SET status='failed', finished_at=now(), message=%s
+                            WHERE status IN ('queued','processing')""",
+                         ("السيرفر أعاد التشغيل قبل اكتمال المهمة",)).rowcount
+
+
 def finish_export_job(job_id: str, ok: bool, file_id: Optional[str] = None, message: str = "") -> None:
     with _conn() as c:
         c.execute("""UPDATE export_jobs SET status=%s, progress=%s, output_file_id=%s, message=%s, finished_at=now()
