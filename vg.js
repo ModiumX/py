@@ -11,6 +11,7 @@
 #vgM input{width:100%;box-sizing:border-box;background:#1f2430;border:1px solid #2b3242;border-radius:12px;min-height:46px;padding:8px 12px;color:#f2f4f8;font:inherit;margin-top:8px}
 #vgM button{width:100%;min-height:46px;border:0;border-radius:12px;font:600 15px inherit;margin-top:10px;cursor:pointer;background:#1f2430;color:#f2f4f8}#vgM button.g{background:#2de2a6;color:#032}
 html:not(.vg-admin) #aiFab,html:not(.vg-admin) #aiSheet{display:none!important}
+html:not(.vg-vip) #asBtn,html:not(.vg-vip) #as{display:none!important}
 #vgM .e{color:#ff9aa4;font-size:13px;min-height:18px;margin-top:6px}`;
   document.head.appendChild(css);
   const chip = document.createElement('button'); chip.id = 'vgChip'; chip.textContent = '⭐ ...';
@@ -24,6 +25,7 @@ html:not(.vg-admin) #aiFab,html:not(.vg-admin) #aiSheet{display:none!important}
   };
   function render(c) {
     document.documentElement.classList.toggle('vg-admin', !!c.admin);
+    document.documentElement.classList.toggle('vg-vip', !!c.vip);
     chip.className = (c.vip ? 'vip' : (c.remaining < c.costs.HD ? 'low' : '')) + (chip.classList.contains('fix') ? ' fix' : '');
     chip.textContent = c.vip ? '👑 VIP' : '⭐ ' + c.remaining + '/' + c.daily;
     document.querySelectorAll('select#q,select#quality').forEach(sel => [...sel.options].forEach(o => {

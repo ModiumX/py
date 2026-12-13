@@ -118,17 +118,11 @@ def install(main):
                 return JSONResponse({"detail": "الأداة دي للأدمن فقط."}, 403)
             if path.startswith("/ai/"):
                 return JSONResponse({"detail": "المخرج الذكي للأدمن فقط."}, 403)
-        # الاستوديو وكل أدواته لمشتركي VIP والأدمن فقط
-        public = (request.method == "OPTIONS" or path in M._PUBLIC_PATHS
-                  or path.startswith(("/auth/", "/support", "/admin"))
-                  or path in ("/credits", "/vg.js", "/tiktok_vip.js", "/sw.js", "/version"))
-        if public or M.read_vip(request):
-            res = await call_next(request)
-        elif path in ("/", "/m", "/studio", "/classic"):
-            res = page("gate.html")
-            res.headers["content-length"] = str(os.path.getsize(os.path.join(M.APP_DIR, "gate.html")))
+        # استوديو الصوت لمشتركي VIP والأدمن فقط، والباقي متاح للجميع بنقاطه اليومية
+        if path.startswith("/audio/") and not M.read_vip(request):
+            res = JSONResponse({"detail": "استوديو الصوت لمشتركي VIP فقط."}, 403)
         else:
-            res = JSONResponse({"detail": "الاستوديو لمشتركي VIP فقط."}, 403)
+            res = await call_next(request)
         with lock:
             if uid or len(S["users"]) < 5000:
                 u = S["users"].setdefault(uid or ip, {"up": 0, "down": 0, "hits": 0})

@@ -64,7 +64,7 @@ $('asF').onchange=async e=>{const f=e.target.files[0];if(!f)return;const fd=new 
 async function open(){window.__studioPause&&window.__studioPause();$('as').hidden=false;try{await refresh();if(I.job.status==='processing')watch('preview')}catch(e){say(e.message)}}
 $('asX').onclick=()=>{au.pause();$('as').hidden=true};
 addEventListener('keydown',e=>{if($('as').hidden)return;e.stopImmediatePropagation();if(e.key==='Escape')$('asX').click()},true);
-const btn=document.createElement('button');btn.type='button';btn.className='btn';btn.textContent='🎚️ استوديو الصوت';btn.onclick=open;
+const btn=document.createElement('button');btn.type='button';btn.id='asBtn';btn.className='btn';btn.textContent='🎚️ استوديو الصوت';btn.onclick=open;
 const bar=document.getElementById('actions');if(bar)bar.insertBefore(btn,document.getElementById('btnSettings'));else{btn.style.cssText='position:fixed;bottom:80px;right:12px;z-index:90;padding:12px;border-radius:12px';document.body.appendChild(btn)}
 document.querySelectorAll('#asTabs button').forEach(b=>b.onclick=()=>{tab=+b.dataset.t;draw()});
 })();
