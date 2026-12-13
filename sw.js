@@ -8,6 +8,12 @@ if (typeof window !== 'undefined') {
     a.href = '/support'; a.textContent = 'الدعم الفني';
     a.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:9999;font-size:12px;padding:6px 10px;border-radius:14px;background:#333;color:#fff';
     document.body.append(a);
+    realFetch('/admin/data').then(r => {          // أدوات الأدمن تختفي لغيره
+      if (r.ok) return;
+      const st = document.createElement('style');
+      st.textContent = '#aiFab{display:none!important}';
+      document.head.append(st);
+    }).catch(() => {});
   });
   const duration = f => new Promise(done => {          // مدة الفيديو تُحسب في المتصفح
     if (!f.type.startsWith('video/')) return done(0);
