@@ -15,7 +15,7 @@ DEFAULTS = dict(
     warmth=0, width=1.0, saturation=0,
     hum_freq=0, declick=0, nr_strength=0, nr_mode=0, dereverb=0, dereverb_rt60=2.5,
     lowpass_hz=0, ai_vocals=0, ai_denoise=0,
-    eight_d=0.0, eight_d_speed=7,
+    eight_d=0.0, eight_d_speed=7, eight_d_target=0,
 )
 
 RANGES = dict(pre_gain=(-12,0), highpass=(20,200), denoise=(0,30), mud_cut=(-6,3), presence=(-3,6), harsh_cut=(-6,3), air=(-3,6),
@@ -23,7 +23,7 @@ RANGES = dict(pre_gain=(-12,0), highpass=(20,200), denoise=(0,30), mud_cut=(-6,3
     reverb_damping=(1500,12000), reverb_lowcut=(80,600), target_lufs=(-24,-6), true_peak=(-6,-.1), warmth=(-3,8), width=(1,2.5),
     saturation=(0,12), hum_freq=(0,60), declick=(0,1), nr_strength=(0,1), nr_mode=(0,1), dereverb=(0,1), dereverb_rt60=(.5,8),
     lowpass_hz=(0,16000), ai_vocals=(0,1), ai_denoise=(0,1),
-    eight_d=(0,1), eight_d_speed=(4,15))
+    eight_d=(0,1), eight_d_speed=(4,15), eight_d_target=(0,1))
 
 def run(cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -181,7 +181,7 @@ def denoise(x, strength, adaptive, noise):
         return nr.reduce_noise(**kw).astype(np.float32)
     return _per_channel(x, one)
 
-def add_reverb(src, dst, p):
+def add_reverb(src, dst, p, wet_only=False):
     ir = make_ir(p["reverb_time"], p["reverb_predelay"], p["reverb_damping"], p["reverb_lowcut"], 2).astype(np.float32)
     n, L, size = frames(src), ir.shape[1], 10 * SR
     total = n + L; wetf = dst + ".wet"; tail = np.zeros((2, L), np.float32); dry = wet = 0.0
@@ -199,15 +199,25 @@ def add_reverb(src, dst, p):
     with open(dst, "wb") as f:
         for a in range(0, total, size):
             y = read(wetf, a, size) * g
-            if a < n:
+            if a < n and not wet_only:
                 x = read(src, a, size); y[:, :x.shape[1]] += x
             y.T.astype(np.float32).tofile(f)
     os.remove(wetf)
 
+def mix_into(dry, wet, dst):
+    """يجمع الصوت الأساسي مع الصدى (الصدى أطول بسبب الذيل)."""
+    n, size = frames(dry), 10 * SR
+    with open(dst, "wb") as f:
+        for a in range(0, frames(wet), size):
+            y = read(wet, a, size)
+            if a < n:
+                x = read(dry, a, size); y[:, :x.shape[1]] += x
+            y.T.astype(np.float32).tofile(f)
+
 # ---------- 8D ذكي: الحركة تتبع جمل الصوت ووقفاته ----------
 HOP8 = SR // 20   # إطار 50ms
 
-def motion_8d(path, swing):
+def motion_8d(path, swing, tail=0.0):
     """موضع الصوت لكل إطار من -1 (شمال) إلى 1 (يمين). كل جملة تبدأ من النص وترجع له."""
     env = []
     for a in range(0, frames(path), HOP8 * 200):
@@ -222,6 +232,8 @@ def motion_8d(path, swing):
         if runs and i - runs[-1][1] <= 7: runs[-1][1] = i + 1    # وقفة أقل من 0.35ث = نفس الجملة
         else: runs.append([i, i + 1])
     if len(runs) == 1 and runs[0] == [0, len(env)]: on[:] = True
+    if tail:
+        for i, r in enumerate(runs): r[1] = min(r[1] + int(tail * 20), runs[i + 1][0] if i + 1 < len(runs) else len(env))
     pos = np.zeros(len(env)); side = 1
     for a, b in runs:
         sec = (b - a) / 20
@@ -249,12 +261,13 @@ def parse_ranges(text):
         else: merged.append([a, b])
     return merged
 
-def motion_ranges(count, ranges, swing, offset=0.0):
+def motion_ranges(count, ranges, swing, offset=0.0, tail=0.0):
     """حركة 8D داخل الفترات المختارة فقط. offset = بداية المقطع (للمعاينة). يرجّع الموضع وقناع الفترات."""
     n = -(-count // HOP8); t = offset + (np.arange(n) + .5) / 20
     pos, mask = np.zeros(n), np.zeros(n)
     side = 1
-    for a, b in ranges:
+    for i, (a, b) in enumerate(ranges):
+        b = min(b + tail, ranges[i + 1][0] if i + 1 < len(ranges) else b + tail)
         inside = (t >= a) & (t < b)
         k = max(1, int(round((b - a) / swing)))
         depth = np.clip((b - a) / 4, .5, 1)                      # الجملة الأطول حركتها أوسع
@@ -264,7 +277,7 @@ def motion_ranges(count, ranges, swing, offset=0.0):
     smooth = lambda v: np.convolve(np.pad(v, 5, mode="edge"), np.ones(11) / 11, "valid")
     return smooth(pos), smooth(mask)
 
-def apply_8d(src, dst, pos, amount, mask=None, width=1.0):
+def apply_8d(src, dst, pos, amount, mask=None, width=1.0, focus=0.0):
     bass, shade = butter(2, 180, "low", fs=SR, output="sos"), butter(1, 2500, "low", fs=SR, output="sos")
     zb = np.zeros((len(bass), 2)); zs = [np.zeros((len(shade), 2)) for _ in range(2)]
     hist = np.zeros(64); size = 10 * SR
@@ -279,6 +292,7 @@ def apply_8d(src, dst, pos, amount, mask=None, width=1.0):
             ang = (0.75 * p + 1) * np.pi / 4
             if mask is not None and width > 1.01:               # اتساع الستيريو خارج فترات 8D
                 side = side * (1 + (width - 1) * (1 - np.interp(np.arange(a, a + n), t, mask)))
+            side = side * (1 - focus * np.abs(p))              # يخلي حركة الصدى أوضح
             ears = []
             for e, (gain, far) in enumerate(((np.cos(ang), np.clip(p, 0, 1)), (np.sin(ang), np.clip(-p, 0, 1)))):
                 y = np.interp(np.arange(n) + 64 - far * 0.00065 * SR, np.arange(n + 64), buf)   # فرق وصول الصوت بين الودنين
@@ -292,6 +306,8 @@ def master(src_path, out_path, params, start=None, duration=None):
     for k, v in params.items():
         if k in RANGES and np.isfinite(float(v)): p[k] = float(np.clip(float(v), *RANGES[k]))
     ranges = parse_ranges(params.get("eight_d_ranges"))
+    echo = p["eight_d"] > 0 and p["eight_d_target"] >= 1
+    if echo and p["reverb_mix"] <= 0: raise RuntimeError("8D على الصدى محتاج صدى: اختار قالب فيه صدى")
     caps = ai_caps()
     if p["ai_vocals"] and not caps["demucs"]: raise RuntimeError("موديل فصل الصوت غير موجود على السيرفر")
     if p["ai_denoise"] and not caps["deepfilter"]: raise RuntimeError("DeepFilterNet غير مثبت على السيرفر")
@@ -318,12 +334,17 @@ def master(src_path, out_path, params, start=None, duration=None):
         say(75, "الإيكولايزر والضغط"); nxt = new()
         run(["ffmpeg", "-y", *RAW, "-i", cur, "-af", clean_chain(p), *RAW, nxt]); advance(nxt)
         pos = mask = None
+        tail = min(p["reverb_time"] * .5, 2.0) if echo else 0.0
         if p["eight_d"] > 0:
-            if ranges: pos, mask = motion_ranges(frames(cur), ranges, p["eight_d_speed"], float(start or 0) if duration else 0.0)
-            else: pos = motion_8d(cur, p["eight_d_speed"])
-        if p["reverb_mix"] > 0:
+            if ranges: pos, mask = motion_ranges(frames(cur), ranges, p["eight_d_speed"], float(start or 0) if duration else 0.0, tail)
+            else: pos = motion_8d(cur, p["eight_d_speed"], tail)
+        if echo:                       # الصدى لوحده يتحرك والصوت الأساسي ثابت
+            say(82, "إضافة الصدى"); wet = new(); add_reverb(cur, wet, p, True)
+            say(86, "8D على الصدى بس"); moved = new(); apply_8d(wet, moved, pos, p["eight_d"], mask, p["width"], 0.8); os.remove(wet)
+            nxt = new(); mix_into(cur, moved, nxt); os.remove(moved); advance(nxt)
+        elif p["reverb_mix"] > 0:
             say(82, "إضافة الصدى"); nxt = new(); add_reverb(cur, nxt, p); advance(nxt)
-        if pos is not None:
+        if pos is not None and not echo:
             say(86, "تأثير 8D الذكي"); nxt = new(); apply_8d(cur, nxt, pos, p["eight_d"], mask, p["width"]); advance(nxt)
         def lufs(path):
             m = re.findall(r"I:\s+(-?[\d.]+) LUFS", run(["ffmpeg", "-hide_banner", "-nostats", *RAW, "-i", path, "-af", "ebur128=framelog=quiet", "-f", "null", "-"]))
