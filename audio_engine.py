@@ -16,6 +16,7 @@ DEFAULTS = dict(
     hum_freq=0, declick=0, nr_strength=0, nr_mode=0, dereverb=0, dereverb_rt60=2.5,
     lowpass_hz=0, ai_vocals=0, ai_denoise=0,
     eight_d=0.0, eight_d_speed=7, eight_d_target=0, eight_d_delay=0,
+    phrase_level=0, reverb_breathe=0, early_reflect=0,
 )
 
 RANGES = dict(pre_gain=(-12,0), highpass=(20,200), denoise=(0,30), mud_cut=(-6,3), presence=(-3,6), harsh_cut=(-6,3), air=(-3,6),
@@ -23,7 +24,8 @@ RANGES = dict(pre_gain=(-12,0), highpass=(20,200), denoise=(0,30), mud_cut=(-6,3
     reverb_damping=(1500,12000), reverb_lowcut=(80,600), target_lufs=(-24,-6), true_peak=(-6,-.1), warmth=(-3,8), width=(1,2.5),
     saturation=(0,12), hum_freq=(0,60), declick=(0,1), nr_strength=(0,1), nr_mode=(0,1), dereverb=(0,1), dereverb_rt60=(.5,8),
     lowpass_hz=(0,16000), ai_vocals=(0,1), ai_denoise=(0,1),
-    eight_d=(0,1), eight_d_speed=(4,15), eight_d_target=(0,1), eight_d_delay=(0,45))
+    eight_d=(0,1), eight_d_speed=(4,15), eight_d_target=(0,1), eight_d_delay=(0,45),
+    phrase_level=(0,1), reverb_breathe=(0,1), early_reflect=(0,1))
 
 def run(cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -214,6 +216,50 @@ def mix_into(dry, wet, dst):
                 x = read(dry, a, size); y[:, :x.shape[1]] += x
             y.T.astype(np.float32).tofile(f)
 
+# ---------- اندماج: تثبيت الجمل، انعكاسات المكان، صدى بيتنفس ----------
+def apply_gain(src, dst, g):
+    """يضرب الصوت في منحنى علو (قيمة لكل 50ms)."""
+    t = (np.arange(len(g)) + .5) * (SR // 20); size = 10 * SR
+    with open(dst, "wb") as out:
+        for a in range(0, frames(src), size):
+            x = read(src, a, size)
+            (x * np.interp(np.arange(a, a + x.shape[1]), t, g)).T.astype(np.float32).tofile(out)
+
+def level_curve(path, strength):
+    """الجملة الواطية تعلى والعالية تهدى (بحد أقصى 6dB)، والتغيير في الوقفات."""
+    runs, n = phrase_runs(path); hop = SR // 20; db = np.zeros(n)
+    loud = [10 * np.log10(np.mean(read(path, a * hop, (b - a) * hop) ** 2) + 1e-12) for a, b in runs]
+    if not runs: return np.ones(n)
+    target = np.median(loud); start = 0
+    for k, (a, b) in enumerate(runs):
+        end = (b + runs[k + 1][0]) // 2 if k + 1 < len(runs) else n
+        db[start:end] = np.clip((target - loud[k]) * strength, -6, 6); start = end
+    return 10 ** (np.convolve(np.pad(db, 4, mode="edge"), np.ones(9) / 9, "valid") / 20)
+
+def breathe_curve(dry, total, amount):
+    """الصدى يوطى أثناء الكلام ويفتح بالتدريج في الوقفات."""
+    runs, _ = phrase_runs(dry); g = np.ones(-(-total // (SR // 20)))
+    for a, b in runs: g[a:b] = 1 - .65 * amount
+    for i in range(1, len(g)):                      # ينزل بسرعة ويطلع على مهله
+        k = .6 if g[i] < g[i - 1] else .15
+        g[i] = g[i - 1] + k * (g[i] - g[i - 1])
+    return g
+
+def early_reflections(src, dst, amount):
+    """انعكاسات سريعة من الحيطان يمين وشمال، تحسس المستمع إنه جوه المكان."""
+    taps = (((11, .5), (23, .35), (37, .25)), ((17, .5), (29, .35), (43, .22)))
+    irs = []
+    for side in taps:
+        ir = np.zeros(int(.05 * SR))
+        for ms, gain in side: ir[int(ms * SR / 1000)] = gain * amount * .6
+        irs.append(sosfilt(butter(1, 5000, "low", fs=SR, output="sos"), ir))
+    hist = np.zeros(len(irs[0]) - 1); size = 10 * SR
+    with open(dst, "wb") as out:
+        for a in range(0, frames(src), size):
+            x = read(src, a, size); buf = np.concatenate([hist, x.mean(axis=0)]); hist = buf[-len(hist):]
+            y = x + np.stack([oaconvolve(buf, ir, "full")[len(hist):len(buf)] for ir in irs])
+            y.T.astype(np.float32).tofile(out)
+
 # ---------- 8D ذكي: الحركة تتبع جمل الصوت ووقفاته ----------
 HOP8 = SR // 20   # إطار 50ms
 
@@ -373,6 +419,10 @@ def master(src_path, out_path, params, start=None, duration=None):
             stage(lambda x: denoise(x, p["nr_strength"], p["nr_mode"] >= 1, noise), 65, "إزالة الضوضاء")
         say(75, "الإيكولايزر والضغط"); nxt = new()
         run(["ffmpeg", "-y", *RAW, "-i", cur, "-af", clean_chain(p), *RAW, nxt]); advance(nxt)
+        if p["phrase_level"] > 0:
+            say(77, "تثبيت مستوى الجمل"); nxt = new(); apply_gain(cur, nxt, level_curve(cur, p["phrase_level"])); advance(nxt)
+        if p["early_reflect"] > 0:
+            say(79, "إحساس المكان"); nxt = new(); early_reflections(cur, nxt, p["early_reflect"]); advance(nxt)
         pos = mask = None
         tail = min(p["reverb_time"] * .5, 2.0) if echo else 0.0
         if p["eight_d"] > 0:
@@ -385,12 +435,13 @@ def master(src_path, out_path, params, start=None, duration=None):
             if lead is not None: apply_delay(src, res, lead, p["eight_d_delay"])
             else: apply_8d(src, res, pos, p["eight_d"], mask, p["width"], 0.8 if echo else 0.0)
             return res
-        if echo:                       # الصدى لوحده يتحرك والصوت الأساسي ثابت
+        if p["reverb_mix"] > 0:
             say(82, "إضافة الصدى"); wet = new(); add_reverb(cur, wet, p, True)
-            say(86, "8D على الصدى بس"); moved = move(wet); os.remove(wet)
-            nxt = new(); mix_into(cur, moved, nxt); os.remove(moved); advance(nxt)
-        elif p["reverb_mix"] > 0:
-            say(82, "إضافة الصدى"); nxt = new(); add_reverb(cur, nxt, p); advance(nxt)
+            if p["reverb_breathe"] > 0:
+                nxt = new(); apply_gain(wet, nxt, breathe_curve(cur, frames(wet), p["reverb_breathe"])); os.remove(wet); wet = nxt
+            if echo:                   # الصدى لوحده يتحرك والصوت الأساسي ثابت
+                say(86, "8D على الصدى بس"); moved = move(wet); os.remove(wet); wet = moved
+            nxt = new(); mix_into(cur, wet, nxt); os.remove(wet); advance(nxt)
         if (pos is not None or lead is not None) and not echo:
             say(86, "تأثير 8D الذكي"); advance(move(cur))
         def lufs(path):
