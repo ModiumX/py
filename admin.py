@@ -1,12 +1,18 @@
 """لوحة الأدمن + الحظر + الإحصائيات + الدعم الفني. المفتاح في متغير البيئة ADMIN_KEY."""
 import os, json, time, hmac, hashlib, threading, shutil
 from fastapi import Request, UploadFile, File, HTTPException, Body
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
 
 KEY = os.getenv("ADMIN_KEY", "").strip()
 COOKIE = "vg_admin"
 S = {"users": {}, "visits": [], "blocked": [], "support": {}, "cookies": ""}
 M = None
+LOGIN = """<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>دخول الأدمن</title>
+<body style="font-family:sans-serif;text-align:center;margin-top:15vh"><h2>دخول الأدمن</h2>
+<input id="p" type="password" placeholder="الباسورد" style="padding:10px"> <button id="b" style="padding:10px">دخول</button><p id="m"></p>
+<script>b.onclick=async()=>{const r=await fetch('/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user:'admin',password:p.value})});
+const d=await r.json().catch(()=>({}));if(r.ok&&d.admin)location.reload();else m.textContent=d.detail||'الباسورد غلط أو ADMIN_KEY مش متضاف'};
+p.onkeydown=e=>{if(e.key==='Enter')b.click()}</script>"""
 lock = threading.Lock()
 
 
@@ -91,7 +97,7 @@ def install(main):
         if not admin:
             if (uid in S["blocked"] or ip in S["blocked"]) and not path.startswith(("/support", "/auth/login")):
                 return JSONResponse({"detail": "تم حظر الوصول. تقدر تتواصل مع الدعم من /support"}, 403)
-            if path.startswith("/youtube/"):
+            if path.startswith(("/youtube/", "/upload/youtube")):
                 return JSONResponse({"detail": "الأداة دي للأدمن فقط."}, 403)
             if path.startswith("/ai/"):
                 return JSONResponse({"detail": "المخرج الذكي للأدمن فقط."}, 403)
@@ -114,8 +120,7 @@ def install(main):
 
     @app.get("/admin", include_in_schema=False)
     def admin_page(request: Request):
-        guard(request)
-        return page("admin.html")
+        return page("admin.html") if is_admin(request) else HTMLResponse(LOGIN)
 
     @app.get("/support", include_in_schema=False)
     def support_page():

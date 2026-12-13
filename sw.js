@@ -11,14 +11,24 @@ if (typeof window !== 'undefined') {
     realFetch('/admin/data').then(r => {          // أدوات الأدمن تختفي لغيره
       if (r.ok) {                                   // زرار لوحة الأدمن يظهر للأدمن فقط
         const b = document.createElement('a');
-        b.href = '/admin'; b.textContent = '⚙ لوحة الأدمن';
-        b.style.cssText = 'position:fixed;left:250px;bottom:12px;z-index:9999;font-size:12px;padding:6px 10px;border-radius:14px;background:#b45309;color:#fff';
-        document.body.append(b);
+        b.href = '/admin'; b.textContent = '⚙ دخول اللوحة';
+        b.style.cssText = 'display:inline-block;font-size:14px;padding:10px 14px;margin:0 6px;border-radius:12px;background:#b45309;color:#fff;text-decoration:none;white-space:nowrap';
+        const near = [...document.querySelectorAll('button')].find(x => x.textContent.includes('استوديو الصوت'));
+        if (near) near.before(b);                   // في الشريط العلوي
+        else { b.style.cssText += ';position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:9999'; document.body.append(b); }
         return;
       }
       const st = document.createElement('style');
-      st.textContent = '#aiFab,.ai-fab{display:none!important}';
+      st.textContent = '#aiFab,.ai-fab,[data-up="youtube"],#aYt,#aYtBgRow,.admin-only-hidden{display:none!important}';
       document.head.append(st);
+      const hide = () => {                          // أي زرار أو خانة يوتيوب في أي صفحة
+        document.querySelectorAll('button,a,summary,[role="tab"],.hint,input').forEach(e => {
+          const t = e.tagName === 'INPUT' ? e.placeholder : e.textContent;
+          if (t && t.length < 90 && /يوتيوب|youtu/i.test(t)) e.classList.add('admin-only-hidden');
+        });
+      };
+      hide();
+      new MutationObserver(hide).observe(document.body, { childList: true, subtree: true });
     }).catch(() => {});
   });
   const duration = f => new Promise(done => {          // مدة الفيديو تُحسب في المتصفح
@@ -32,7 +42,7 @@ if (typeof window !== 'undefined') {
     if (input === '/upload/media' && opts && opts.body instanceof FormData)
       for (const f of opts.body.getAll('files')) opts.body.append('dur', String(await duration(f)));
     const res = await realFetch(input, opts);
-    if (input === '/auth/login' && res.ok && (await res.clone().json()).admin) location.href = '/admin';
+    if (input === '/auth/login' && res.ok && (await res.clone().json()).admin) location.reload();   // يظهر زرار اللوحة فوق
     return res;
   };
 } else {
