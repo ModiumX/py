@@ -1,0 +1,18 @@
+<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>:root{color-scheme:light dark}body{font-family:sans-serif;margin:12px}section{border:1px solid #8886;border-radius:8px;padding:10px;margin:10px 0;overflow:auto}td{border-bottom:1px solid #8884;padding:4px;font-size:13px}button,input{padding:8px;margin:2px}</style><title>الأدمن</title><h2>لوحة الأدمن</h2><a href="/">الموقع وكل الأدوات</a>
+<section><h3>السيرفر</h3><div id="srv"></div></section>
+<section><h3>كوكيز يوتيوب <small id="ck"></small></h3><input type="file" id="cf" accept=".txt"></section>
+<section><h3>المستخدمين <small id="n"></small></h3><table id="us"></table></section>
+<section><h3>المحظورين</h3><div id="bl"></div></section>
+<section><h3>الدعم الفني</h3><div id="sp"></div></section>
+<section><h3>آخر الزيارات</h3><table id="vs"></table></section>
+<script>const $=i=>document.getElementById(i),el=(t,x)=>{const e=document.createElement(t);e.textContent=x;return e};const post=async(u,b)=>{const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});if(!r.ok)alert((await r.json()).detail)};
+const row=(t,cells)=>{const r=t.insertRow();cells.forEach(c=>r.insertCell().append(c))},btn=(x,f)=>{const b=el("button",x);b.onclick=async()=>{await f();load()};return b},mb=n=>(n/1048576).toFixed(1)+"MB",when=t=>new Date(t*1000).toLocaleString("ar-EG");
+async function load(){const d=await (await fetch("/admin/data")).json(),s=d.server;
+$("srv").textContent="الرام الفاضية "+s.ram_free_mb+" من "+s.ram_total_mb+"MB · الحمل "+s.load.toFixed(2)+" · القرص الفاضي "+s.disk_free_mb+"MB · شغال "+s.running+" · منتظر "+s.waiting;
+$("ck").textContent=d.has_cookies?"(مرفوع ✓)":"(مفيش)";const U=Object.entries(d.users).sort((a,b)=>b[1].last-a[1].last);$("n").textContent=U.length;
+$("us").replaceChildren();U.slice(0,200).forEach(([id,u])=>row($("us"),[id.slice(0,8),u.ip,when(u.last),"نزّل "+mb(u.down),"رفع "+mb(u.up),btn("حظر",()=>post("/admin/block",{target:id,on:true})),btn("حظر IP",()=>post("/admin/block",{target:u.ip,on:true}))]));
+$("bl").replaceChildren(...d.blocked.map(b=>btn("فك "+b.slice(0,15),()=>post("/admin/block",{target:b,on:false}))));
+$("vs").replaceChildren();d.visits.forEach(v=>row($("vs"),[when(v.t),v.ip,v.path,v.from||"مباشر",v.device]));
+if(!$("sp").contains(document.activeElement))$("sp").replaceChildren(...Object.entries(d.support).map(([id,m])=>{const box=el("section",""),i=document.createElement("input");box.append(el("b",id.slice(0,8)),...m.map(x=>el("div",(x.who=="admin"?"أنت: ":"المستخدم: ")+x.text)),i,btn("رد",()=>post("/admin/reply",{uid:id,text:i.value})));return box}))}
+$("cf").onchange=async e=>{const f=new FormData();f.append("file",e.target.files[0]);const r=await fetch("/admin/cookies",{method:"POST",body:f});if(!r.ok)alert((await r.json()).detail);load()};
+load();setInterval(load,15000)</script></html>

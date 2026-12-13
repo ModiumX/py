@@ -28,6 +28,7 @@ from typing import List, Optional, Dict, Any, Literal
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Query, Depends, Request, Body
 from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse, StreamingResponse, Response, HTMLResponse, RedirectResponse
+import admin
 import db_store   # تخزين المشاريع على Neon (يتعطل تلقائيًا لو المتغيرات ناقصة)
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -437,6 +438,8 @@ def make_vip_token(user: str) -> str:
 
 def read_vip(request: Request) -> Optional[str]:
     """اسم مستخدم VIP من الكوكي الموقَّع، أو None. حذف المستخدم من VIP_USERS يلغي دخوله فورًا."""
+    if admin.is_admin(request):
+        return "admin"
     token = request.cookies.get(VIP_COOKIE, "")
     try:
         b64, _, sig = token.partition(".")
@@ -1021,6 +1024,11 @@ async def vg_login(request: Request, body: VipLogin):
     _login_fails[ip] = fails
     if len(fails) >= 8:
         raise HTTPException(status_code=429, detail="محاولات دخول كثيرة. حاول بعد عدة دقائق.")
+    if admin.KEY and secrets.compare_digest(body.password.encode("utf-8"), admin.KEY.encode("utf-8")):
+        resp = JSONResponse({"ok": True, "user": "admin", "admin": True})
+        resp.set_cookie(admin.COOKIE, admin.token(), httponly=True, samesite="strict",
+                        secure=_is_https(request), max_age=12 * 3600)
+        return resp
     name = body.user.strip()
     expected = VIP_USERS.get(name)
     ok = expected is not None and secrets.compare_digest(body.password.encode("utf-8"), expected.encode("utf-8"))
@@ -1029,6 +1037,7 @@ async def vg_login(request: Request, body: VipLogin):
         raise HTTPException(status_code=401, detail="اسم المستخدم أو كلمة المرور غير صحيحة.")
     _login_fails.pop(ip, None)
     resp = JSONResponse({"ok": True, "user": name})
+    resp.delete_cookie(admin.COOKIE)
     resp.set_cookie(VIP_COOKIE, make_vip_token(name), httponly=True, samesite="lax",
                     secure=_is_https(request), max_age=VG_VIP_DAYS * 86400)
     return resp
@@ -1038,6 +1047,7 @@ async def vg_login(request: Request, body: VipLogin):
 async def vg_logout():
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(VIP_COOKIE)
+    resp.delete_cookie(admin.COOKIE)
     return resp
 
 
@@ -4061,6 +4071,8 @@ try:
     app.include_router(audio_studio.build_router(sys.modules[__name__]))
 except ImportError as exc:
     print(f"[استوديو الصوت] معطل: {exc}")
+
+admin.install(sys.modules[__name__])   # لوحة الأدمن
 
 if __name__ == "__main__":
     import uvicorn

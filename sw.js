@@ -3,6 +3,12 @@
 if (typeof window !== 'undefined') {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(console.warn);
   const realFetch = window.fetch.bind(window);
+  addEventListener('DOMContentLoaded', () => {
+    const a = document.createElement('a');
+    a.href = '/support'; a.textContent = 'الدعم الفني';
+    a.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:9999;font-size:12px;padding:6px 10px;border-radius:14px;background:#333;color:#fff';
+    document.body.append(a);
+  });
   const duration = f => new Promise(done => {          // مدة الفيديو تُحسب في المتصفح
     if (!f.type.startsWith('video/')) return done(0);
     const v = document.createElement('video'), url = URL.createObjectURL(f);
@@ -13,7 +19,9 @@ if (typeof window !== 'undefined') {
   window.fetch = async (input, opts) => {
     if (input === '/upload/media' && opts && opts.body instanceof FormData)
       for (const f of opts.body.getAll('files')) opts.body.append('dur', String(await duration(f)));
-    return realFetch(input, opts);
+    const res = await realFetch(input, opts);
+    if (input === '/auth/login' && res.ok && (await res.clone().json()).admin) location.href = '/admin';
+    return res;
   };
 } else {
   const BOX = 'local-media';
