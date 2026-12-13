@@ -17,6 +17,7 @@ const PG=[["🟢 عادي وطبيعي", {"الافتراضي": {}, "أصلي ن
 let V={},D={},I={},busy=false,tab=0,pStart=0,picked={};
 const css=`#as{position:fixed;inset:0;z-index:105;background:#0b1512;color:#eef5f1;display:flex;flex-direction:column;direction:rtl}#as[hidden]{display:none}
 #as header,#as footer{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 14px;background:#11201b}#as h2{margin:0;font-size:18px;flex:1}
+#as .segs{display:flex;flex-wrap:wrap;gap:8px;max-height:220px;overflow:auto;margin-top:8px}#as .segs>div{display:flex;gap:2px;direction:rtl}
 #as button,#as select{background:#18302a;border:1px solid #2a4a40;color:inherit;border-radius:10px;padding:9px 14px;font:inherit;cursor:pointer}
 #as button.on{background:#d8b45a;border-color:#d8b45a;color:#1c1503;font-weight:700}#as button:disabled{opacity:.4}
 #as main{display:block;flex:1;overflow:auto;padding:14px;max-width:860px;width:100%;margin:auto}#as h3{font-size:14px;color:#d8b45a;margin:18px 0 8px}
@@ -36,19 +37,47 @@ const $=i=>document.getElementById(i),au=$('asAu'),say=t=>$('asS').textContent=t
 async function api(u,o){const r=await fetch(u,o);const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.detail||'خطأ '+r.status);return j}
 const defOf=(k,o)=>o[k]!==undefined?o[k]:D[k];
 function apply(map,name,clean){const o=map[name];Object.keys(D).filter(k=>CK.includes(k)===clean&&!k.startsWith('eight_d')).forEach(k=>V[k]=defOf(k,o));picked[clean]=name;draw();say('تم اختيار: '+name)}
+let segs=null,segKey='',stopAt=null;
+const clock=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
+const sel=()=>new Set(String(V.eight_d_ranges||'').split(',').filter(Boolean));
+const id=([a,b])=>a.toFixed(2)+'-'+b.toFixed(2);
+const PICK={'الصوت كله':()=>[],'كل الجمل':s=>s,'الجمل الطويلة':s=>s.filter(([a,b])=>b-a>=5),'جملة وجملة':s=>s.filter((_,i)=>i%2===0),'أطول 3 جمل':s=>[...s].sort((x,y)=>(y[1]-y[0])-(x[1]-x[0])).slice(0,3).sort((x,y)=>x[0]-y[0])};
+// نفس طريقة اكتشاف الجمل في محرك 8D
+async function findPhrases(){const r=await fetch('/audio/file/original?'+Date.now());if(!r.ok)throw new Error('تعذر تحميل الصوت');
+ const buf=await new OfflineAudioContext(1,1,8000).decodeAudioData(await r.arrayBuffer()),ch=[...Array(buf.numberOfChannels)].map((_,c)=>buf.getChannelData(c)),H=400,env=[];
+ for(let a=0;a<buf.length;a+=H){let e=0;for(let i=a;i<a+H;i++){let v=0;for(const c of ch)v+=c[i]||0;v/=ch.length;e+=v*v}env.push(10*Math.log10(e/H+1e-12))}
+ const s=[...env].sort((x,y)=>x-y),q=p=>s[Math.floor((s.length-1)*p)],top=q(.95),th=Math.min(Math.max(top-28,q(.1)+6),top-10),runs=[];
+ env.forEach((v,i)=>{if(v<=th)return;const l=runs[runs.length-1];if(l&&i-l[1]<=7)l[1]=i+1;else runs.push([i,i+1])});
+ return runs.map(([a,b])=>[a/20,b/20]).filter(([a,b])=>b-a>=1.5)}
+function paint(){const s=sel();document.querySelectorAll('[data-s]').forEach(b=>b.classList.toggle('on',s.has(id(segs[+b.dataset.s]))));
+ document.querySelectorAll('[data-d]').forEach(b=>b.classList.toggle('on',+V.eight_d===+b.dataset.d));
+ $('asN').textContent=s.size?`8D على ${s.size} جملة بس`:'مفيش تحديد: 8D الذكي على الصوت كله'}
+function choose(list){V.eight_d_ranges=list.map(id).join(',');if(list.length&&!+V.eight_d){V.eight_d=.8;V.eight_d_speed=7}paint()}
+function playSeg([a,b]){side='A';isPrev=false;stopAt=b;play('/audio/file/original?'+Date.now(),a)}
+function phrases(){const box=$('asG');if(!box)return;
+ if(!I.has_audio){box.innerHTML='<p>ارفع صوت الأول</p>';return}
+ const key=I.name+'|'+I.duration;if(segKey!==key){if(segKey)V.eight_d_ranges='';segKey=key;segs=null}
+ if(!segs){box.innerHTML='<button id="asFind">اعرض جمل الصوت</button>';
+  $('asFind').onclick=async e=>{const k=segKey;e.target.disabled=true;e.target.textContent='جاري تحليل الصوت...';try{const s=await findPhrases();if(k===segKey)segs=s}catch(x){say('خطأ: '+x.message)}if(tab===0)phrases()};paint();return}
+ if(!segs.length){box.innerHTML='<p>مفيش جمل واضحة أطول من ثانية ونص</p>';return}
+ box.innerHTML=`<div class="chips">${Object.keys(PICK).map(n=>`<button data-q="${n}">${n}</button>`).join('')}</div><div class="segs">${segs.map(([a,b],i)=>`<div><button data-s="${i}">${i+1}) ${clock(a)} - ${clock(b)}</button><button data-l="${i}" aria-label="اسمع الجملة ${i+1}">▶</button></div>`).join('')}</div>`;
+ box.querySelectorAll('[data-q]').forEach(b=>b.onclick=()=>choose(PICK[b.dataset.q](segs)));
+ box.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{const s=sel(),k=id(segs[+b.dataset.s]);s.has(k)?s.delete(k):s.add(k);choose(segs.filter(g=>s.has(id(g))))});
+ box.querySelectorAll('[data-l]').forEach(b=>b.onclick=()=>playSeg(segs[+b.dataset.l]));paint()}
 const ai=k=>(k==='ai_vocals'&&!I.caps.demucs)||(k==='ai_denoise'&&!I.caps.deepfilter);
 function draw(){if(!I.defaults)return;document.querySelectorAll('#asTabs button').forEach(b=>b.classList.toggle('on',+b.dataset.t===tab));
  const m=$('asM');
- if(tab<2){const groups=tab?CG:PG;m.innerHTML=(tab?`<p>فصل الصوت (AI خفيف): ${I.caps.demucs?'جاهز ✅':'غير مثبت ❌'} | DeepFilterNet: ${I.caps.deepfilter?'جاهز ✅':'غير مثبت ❌'}</p>`:'<h3>🎧 8D ذكي (البس السماعة)</h3><div class="chips">'+[[0,'إيقاف'],[.6,'هادي'],[.8,'متوسط'],[1,'واضح']].map(([v,n])=>`<button data-d="${v}" class="${+V.eight_d===v?'on':''}">${n}</button>`).join('')+'</div>')+groups.map(([t,o])=>`<h3>${t}</h3><div class="chips">${Object.keys(o).map(n=>`<button data-p="${n}" class="${picked[!!tab]===n?'on':''}">${n}</button>`).join('')}</div>`).join('');
-  m.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{V.eight_d=+b.dataset.d;draw()});m.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>apply(tab?C:P,b.dataset.p,!!tab));return}
+ if(tab<2){const groups=tab?CG:PG;m.innerHTML=(tab?`<p>فصل الصوت (AI خفيف): ${I.caps.demucs?'جاهز ✅':'غير مثبت ❌'} | DeepFilterNet: ${I.caps.deepfilter?'جاهز ✅':'غير مثبت ❌'}</p>`:'<h3>🎧 8D ذكي (البس السماعة)</h3><div class="chips">'+[[0,'إيقاف',7],[.6,'هادي',10],[.8,'متوسط',7],[1,'واضح',5]].map(([v,n,sp])=>`<button data-d="${v}" data-sp="${sp}" class="${+V.eight_d===v?'on':''}">${n}</button>`).join('')+'</div>'+'<p id="asN"></p><div id="asG"></div>')+groups.map(([t,o])=>`<h3>${t}</h3><div class="chips">${Object.keys(o).map(n=>`<button data-p="${n}" class="${picked[!!tab]===n?'on':''}">${n}</button>`).join('')}</div>`).join('');
+  m.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{V.eight_d=+b.dataset.d;V.eight_d_speed=+b.dataset.sp;draw()});m.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>apply(tab?C:P,b.dataset.p,!!tab));if(!tab)phrases();return}
  m.innerHTML=G.map(([t,rows])=>`<h3>${t}</h3>`+rows.map(([k,l,a,b,s])=>`<label class="r"><span>${l}</span>${Array.isArray(a)?`<select data-k="${k}" ${ai(k)?'disabled':''}>${a.map(o=>`<option value="${o[0]}" ${+o[0]===+V[k]?'selected':''}>${o[1]}</option>`).join('')}</select>`:`<input type="range" data-k="${k}" min="${a}" max="${b}" step="${s}" value="${V[k]}">`}<b>${V[k]}</b></label>`).join('')).join('');
  m.querySelectorAll('[data-k]').forEach(e=>e.oninput=()=>{V[e.dataset.k]=+e.value;e.parentNode.querySelector('b').textContent=e.value;picked={}})}
 function lock(v){busy=v;document.querySelectorAll('#as [data-m],#asR,#asUp').forEach(b=>b.disabled=v||(!I.has_audio&&b.id!=='asUp'));$('asC').hidden=$('asP').hidden=!v}
 async function refresh(){I=await api('/audio/info');D=I.defaults;if(!Object.keys(V).length)V={...D};$('asR').hidden=!I.applied;lock(false);draw();say(I.has_audio?`الملف: ${I.name} (${Math.round(I.duration)} ثانية)${I.applied?' — النسخة المحسنة مطبقة':''}`:'ارفع ملف صوت أو فيديو للبدء')}
 function play(src,t){const keep=t??au.currentTime;au.src=src;au.onloadedmetadata=()=>{au.currentTime=Math.min(keep,au.duration||0);au.play()}}
 let isPrev=false,side='';
-$('asA').onclick=()=>{const t=au.currentTime+(side==='B'&&isPrev?pStart:0);side='A';play('/audio/file/original?'+Date.now(),t)};
-$('asB').onclick=()=>{const t=Math.max(0,au.currentTime-(side==='A'&&isPrev?pStart:0));side='B';play('/audio/file/result?'+Date.now(),t)};
+au.ontimeupdate=()=>{if(stopAt!==null&&au.currentTime>=stopAt){stopAt=null;au.pause()}};
+$('asA').onclick=()=>{stopAt=null;const t=au.currentTime+(side==='B'&&isPrev?pStart:0);side='A';play('/audio/file/original?'+Date.now(),t)};
+$('asB').onclick=()=>{stopAt=null;const t=Math.max(0,au.currentTime-(side==='A'&&isPrev?pStart:0));side='B';play('/audio/file/result?'+Date.now(),t)};
 async function watch(mode,fmt){lock(true);let j;try{do{await new Promise(r=>setTimeout(r,1200));j=await api('/audio/status');$('asP').value=j.progress||0;say(j.message||'')}while(j.status==='processing');
  if(j.status!=='completed')throw new Error(j.message);const info=`الارتفاع: قبل ${j.lufs_in??'?'} ← بعد ${j.lufs_out??'?'} LUFS`;
  if(mode==='export'){const a=document.createElement('a');a.href='/audio/file/result';a.download='mastered.'+fmt;a.click()}
@@ -60,7 +89,7 @@ document.querySelectorAll('#as [data-m]').forEach(b=>b.onclick=async()=>{au.paus
 $('asC').onclick=()=>api('/audio/cancel',{method:'POST'});
 $('asR').onclick=async()=>{try{await api('/audio/revert',{method:'POST'});window.__studioReload&&await window.__studioReload();await refresh()}catch(e){say(e.message)}};
 $('asUp').onclick=()=>$('asF').click();
-$('asF').onchange=async e=>{const f=e.target.files[0];if(!f)return;const fd=new FormData();fd.append('file',f);lock(true);say('جاري الرفع...');
+$('asF').onchange=async e=>{const f=e.target.files[0];if(!f)return;V.eight_d_ranges='';segs=null;segKey='';const fd=new FormData();fd.append('file',f);lock(true);say('جاري الرفع...');
  try{await api('/upload/audio',{method:'POST',body:fd});au.removeAttribute('src');$('asB').disabled=true;window.__studioReload&&await window.__studioReload();await refresh()}catch(x){lock(false);say(x.message)}e.target.value=''};
 async function open(){window.__studioPause&&window.__studioPause();$('as').hidden=false;try{await refresh();if(I.job.status==='processing')watch('preview')}catch(e){say(e.message)}}
 $('asX').onclick=()=>{au.pause();$('as').hidden=true};

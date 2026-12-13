@@ -232,7 +232,39 @@ def motion_8d(path, swing):
         side *= (-1) ** k
     return np.convolve(np.pad(pos, 5, mode="edge"), np.ones(11) / 11, "valid")
 
-def apply_8d(src, dst, pos, amount):
+def parse_ranges(text):
+    """يحوّل "0:30-1:10, 2:00-2:20" إلى [(30, 70), (120, 140)] بالثواني، ويدمج المتداخل."""
+    out = []
+    for part in filter(None, (s.strip() for s in re.split(r"[,،;\n]+", str(text or "")))):
+        m = re.fullmatch(r"([\d:.]+)\s*[-–]\s*([\d:.]+)", part)
+        try:
+            a, b = (sum(float(v) * 60 ** i for i, v in enumerate(reversed(t.split(":")))) for t in m.groups())
+            if not b > a: raise ValueError
+        except (AttributeError, ValueError):
+            raise RuntimeError(f"فترة 8D غير مفهومة: {part} (اكتبها كده 0:30-1:10)")
+        out.append((a, b))
+    merged = []
+    for a, b in sorted(out):
+        if merged and a <= merged[-1][1]: merged[-1][1] = max(merged[-1][1], b)
+        else: merged.append([a, b])
+    return merged
+
+def motion_ranges(count, ranges, swing, offset=0.0):
+    """حركة 8D داخل الفترات المختارة فقط. offset = بداية المقطع (للمعاينة). يرجّع الموضع وقناع الفترات."""
+    n = -(-count // HOP8); t = offset + (np.arange(n) + .5) / 20
+    pos, mask = np.zeros(n), np.zeros(n)
+    side = 1
+    for a, b in ranges:
+        inside = (t >= a) & (t < b)
+        k = max(1, int(round((b - a) / swing)))
+        depth = np.clip((b - a) / 4, .5, 1)                      # الجملة الأطول حركتها أوسع
+        pos[inside] = side * depth * np.sin(np.pi * k * (t[inside] - a) / (b - a))   # يبدأ من النص ويرجع له
+        side *= (-1) ** k
+        mask[inside] = 1
+    smooth = lambda v: np.convolve(np.pad(v, 5, mode="edge"), np.ones(11) / 11, "valid")
+    return smooth(pos), smooth(mask)
+
+def apply_8d(src, dst, pos, amount, mask=None, width=1.0):
     bass, shade = butter(2, 180, "low", fs=SR, output="sos"), butter(1, 2500, "low", fs=SR, output="sos")
     zb = np.zeros((len(bass), 2)); zs = [np.zeros((len(shade), 2)) for _ in range(2)]
     hist = np.zeros(64); size = 10 * SR
@@ -245,6 +277,8 @@ def apply_8d(src, dst, pos, amount):
             buf = np.concatenate([hist, mid - low]); hist = buf[-64:]
             p = np.interp(np.arange(a, a + n), t, pos) * amount
             ang = (0.75 * p + 1) * np.pi / 4
+            if mask is not None and width > 1.01:               # اتساع الستيريو خارج فترات 8D
+                side = side * (1 + (width - 1) * (1 - np.interp(np.arange(a, a + n), t, mask)))
             ears = []
             for e, (gain, far) in enumerate(((np.cos(ang), np.clip(p, 0, 1)), (np.sin(ang), np.clip(-p, 0, 1)))):
                 y = np.interp(np.arange(n) + 64 - far * 0.00065 * SR, np.arange(n + 64), buf)   # فرق وصول الصوت بين الودنين
@@ -257,6 +291,7 @@ def master(src_path, out_path, params, start=None, duration=None):
     p = dict(DEFAULTS)
     for k, v in params.items():
         if k in RANGES and np.isfinite(float(v)): p[k] = float(np.clip(float(v), *RANGES[k]))
+    ranges = parse_ranges(params.get("eight_d_ranges"))
     caps = ai_caps()
     if p["ai_vocals"] and not caps["demucs"]: raise RuntimeError("موديل فصل الصوت غير موجود على السيرفر")
     if p["ai_denoise"] and not caps["deepfilter"]: raise RuntimeError("DeepFilterNet غير مثبت على السيرفر")
@@ -282,11 +317,14 @@ def master(src_path, out_path, params, start=None, duration=None):
             stage(lambda x: denoise(x, p["nr_strength"], p["nr_mode"] >= 1, noise), 65, "إزالة الضوضاء")
         say(75, "الإيكولايزر والضغط"); nxt = new()
         run(["ffmpeg", "-y", *RAW, "-i", cur, "-af", clean_chain(p), *RAW, nxt]); advance(nxt)
-        pos = motion_8d(cur, p["eight_d_speed"]) if p["eight_d"] > 0 else None
+        pos = mask = None
+        if p["eight_d"] > 0:
+            if ranges: pos, mask = motion_ranges(frames(cur), ranges, p["eight_d_speed"], float(start or 0) if duration else 0.0)
+            else: pos = motion_8d(cur, p["eight_d_speed"])
         if p["reverb_mix"] > 0:
             say(82, "إضافة الصدى"); nxt = new(); add_reverb(cur, nxt, p); advance(nxt)
         if pos is not None:
-            say(86, "تأثير 8D الذكي"); nxt = new(); apply_8d(cur, nxt, pos, p["eight_d"]); advance(nxt)
+            say(86, "تأثير 8D الذكي"); nxt = new(); apply_8d(cur, nxt, pos, p["eight_d"], mask, p["width"]); advance(nxt)
         def lufs(path):
             m = re.findall(r"I:\s+(-?[\d.]+) LUFS", run(["ffmpeg", "-hide_banner", "-nostats", *RAW, "-i", path, "-af", "ebur128=framelog=quiet", "-f", "null", "-"]))
             return float(m[-1]) if m else None
