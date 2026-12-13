@@ -911,7 +911,10 @@ def _html_page(name: str, request: Optional[Request] = None, headers: Optional[D
         return FileResponse(html_path, media_type="text/html", headers=hdrs)
     with open(html_path, "r", encoding="utf-8") as f:
         page = f.read()
-    return HTMLResponse(_inject_site_meta(page, request), headers=hdrs)
+    page = _inject_site_meta(page, request)
+    if 'src="/sw.js"' not in page:          # سكربت التخزين المحلي والدعم لكل الصفحات
+        page = page.replace("</head>", '<script src="/sw.js"></script></head>', 1)
+    return HTMLResponse(page, headers=hdrs)
 
 
 def _make_asset_handler(fname: str, mime: str):

@@ -6,12 +6,18 @@ if (typeof window !== 'undefined') {
   addEventListener('DOMContentLoaded', () => {
     const a = document.createElement('a');
     a.href = '/support'; a.textContent = 'الدعم الفني';
-    a.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:9999;font-size:12px;padding:6px 10px;border-radius:14px;background:#333;color:#fff';
+    a.style.cssText = 'position:fixed;left:150px;bottom:12px;z-index:9999;font-size:12px;padding:6px 10px;border-radius:14px;background:#333;color:#fff';
     document.body.append(a);
     realFetch('/admin/data').then(r => {          // أدوات الأدمن تختفي لغيره
-      if (r.ok) return;
+      if (r.ok) {                                   // زرار لوحة الأدمن يظهر للأدمن فقط
+        const b = document.createElement('a');
+        b.href = '/admin'; b.textContent = '⚙ لوحة الأدمن';
+        b.style.cssText = 'position:fixed;left:250px;bottom:12px;z-index:9999;font-size:12px;padding:6px 10px;border-radius:14px;background:#b45309;color:#fff';
+        document.body.append(b);
+        return;
+      }
       const st = document.createElement('style');
-      st.textContent = '#aiFab{display:none!important}';
+      st.textContent = '#aiFab,.ai-fab{display:none!important}';
       document.head.append(st);
     }).catch(() => {});
   });
