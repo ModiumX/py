@@ -1,18 +1,14 @@
 """لوحة الأدمن + الحظر + الإحصائيات + الدعم الفني. المفتاح في متغير البيئة ADMIN_KEY."""
 import os, json, time, hmac, hashlib, threading, shutil
 from fastapi import Request, UploadFile, File, HTTPException, Body
-from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
+from fastapi.responses import JSONResponse, FileResponse
 
 KEY = os.getenv("ADMIN_KEY", "").strip()
 COOKIE = "vg_admin"
 S = {"users": {}, "visits": [], "blocked": [], "support": {}, "cookies": ""}
 M = None
-LOGIN = """<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>دخول الأدمن</title>
-<body style="font-family:sans-serif;text-align:center;margin-top:15vh"><h2>دخول الأدمن</h2>
-<input id="p" type="password" placeholder="الباسورد" style="padding:10px"> <button id="b" style="padding:10px">دخول</button><p id="m"></p>
-<script>b.onclick=async()=>{const r=await fetch('/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user:'admin',password:p.value})});
-const d=await r.json().catch(()=>({}));if(r.ok&&d.admin)location.reload();else m.textContent=d.detail||'الباسورد غلط أو ADMIN_KEY مش متضاف'};
-p.onkeydown=e=>{if(e.key==='Enter')b.click()}</script>"""
+saved = ""
+db_cache = [0, None]
 lock = threading.Lock()
 
 
@@ -52,8 +48,11 @@ def load():
 
 
 def save():
+    global saved
     with lock:
         data = json.dumps(S, ensure_ascii=False)
+        if data == saved:   # لا نوقظ Neon بدون تغيير
+            return
         try:
             if M.db_store.ENABLED:
                 with _db() as c:
@@ -62,8 +61,26 @@ def save():
                 os.makedirs(M.DATA_DIR, exist_ok=True)
                 with open(os.path.join(M.DATA_DIR, "admin.json"), "w", encoding="utf-8") as f:
                     f.write(data)
+            saved = data
         except Exception as exc:
             print(f"[ADMIN] تعذر الحفظ: {exc}")
+
+
+def db_stats():
+    """إحصائيات قاعدة البيانات، مخزنة 10 دقائق حتى لا تظل Neon صاحية."""
+    if not M.db_store.ENABLED:
+        return {"on": False}
+    if time.time() - db_cache[0] > 600:
+        try:
+            with _db() as c:
+                size = c.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+                rows = c.execute("SELECT relname, n_live_tup, pg_total_relation_size(relid) "
+                                 "FROM pg_stat_user_tables ORDER BY 3 DESC LIMIT 12").fetchall()
+            db_cache[:] = [time.time(), {"on": True, "size": size, "tables": [list(r) for r in rows],
+                           "limit": int(os.getenv("DB_LIMIT_MB", "1024")) * 1048576}]
+        except Exception as exc:
+            return {"on": True, "error": str(exc)[:200]}
+    return db_cache[1]
 
 
 def use_cookies(text):
@@ -101,7 +118,17 @@ def install(main):
                 return JSONResponse({"detail": "الأداة دي للأدمن فقط."}, 403)
             if path.startswith("/ai/"):
                 return JSONResponse({"detail": "المخرج الذكي للأدمن فقط."}, 403)
-        res = await call_next(request)
+        # الاستوديو وكل أدواته لمشتركي VIP والأدمن فقط
+        public = (request.method == "OPTIONS" or path in M._PUBLIC_PATHS
+                  or path.startswith(("/auth/", "/support", "/admin"))
+                  or path in ("/credits", "/vg.js", "/tiktok_vip.js", "/sw.js", "/version"))
+        if public or M.read_vip(request):
+            res = await call_next(request)
+        elif path in ("/", "/m", "/studio", "/classic"):
+            res = page("gate.html")
+            res.headers["content-length"] = str(os.path.getsize(os.path.join(M.APP_DIR, "gate.html")))
+        else:
+            res = JSONResponse({"detail": "الاستوديو لمشتركي VIP فقط."}, 403)
         with lock:
             if uid or len(S["users"]) < 5000:
                 u = S["users"].setdefault(uid or ip, {"up": 0, "down": 0, "hits": 0})
@@ -120,7 +147,7 @@ def install(main):
 
     @app.get("/admin", include_in_schema=False)
     def admin_page(request: Request):
-        return page("admin.html") if is_admin(request) else HTMLResponse(LOGIN)
+        return page("admin.html") if is_admin(request) else page("gate.html")
 
     @app.get("/support", include_in_schema=False)
     def support_page():
@@ -131,12 +158,13 @@ def install(main):
         guard(request)
         total, free = M.memory_mb()
         disk = shutil.disk_usage(M.APP_DIR)
+        db = db_stats()
         with lock:
-            return {"server": {"ram_total_mb": total, "ram_free_mb": free,
-                               "load": os.getloadavg()[0], "disk_free_mb": disk.free // 1048576,
+            return json.loads(json.dumps({"db": db, "server": {"ram_total_mb": total, "ram_free_mb": free,
+                               "load": getattr(os, "getloadavg", lambda: (0,))()[0], "disk_free_mb": disk.free // 1048576,
                                "running": M.JOB_GATE.running, "waiting": M.JOB_GATE.waiting},
                     "users": S["users"], "visits": S["visits"][::-1], "blocked": S["blocked"],
-                    "support": S["support"], "has_cookies": bool(S["cookies"])}
+                    "support": S["support"], "has_cookies": bool(S["cookies"])}))
 
     @app.post("/admin/block")
     def block(request: Request, body: dict = Body(...)):

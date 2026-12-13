@@ -1017,7 +1017,7 @@ async def guide_image(n: int):
 @app.get("/credits", tags=["7. VG Credits"])
 async def vg_credits(request: Request):
     """رصيد النقاط الحالي، الجودات المسموحة، التكاليف، وحالة الطابور."""
-    return JSONResponse(content=vg_info(request), headers={"Cache-Control": "no-store"})
+    return JSONResponse(content={**vg_info(request), "admin": admin.is_admin(request)}, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/auth/login", tags=["7. VG Credits"])
@@ -1027,7 +1027,7 @@ async def vg_login(request: Request, body: VipLogin):
     _login_fails[ip] = fails
     if len(fails) >= 8:
         raise HTTPException(status_code=429, detail="محاولات دخول كثيرة. حاول بعد عدة دقائق.")
-    if admin.KEY and secrets.compare_digest(body.password.encode("utf-8"), admin.KEY.encode("utf-8")):
+    if admin.KEY and all(secrets.compare_digest(v.strip().encode("utf-8"), admin.KEY.encode("utf-8")) for v in (body.user, body.password)):
         resp = JSONResponse({"ok": True, "user": "admin", "admin": True})
         resp.set_cookie(admin.COOKIE, admin.token(), httponly=True, samesite="strict",
                         secure=_is_https(request), max_age=12 * 3600)

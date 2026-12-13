@@ -10,6 +10,7 @@
 #vgM h3{margin:0 0 10px}#vgM .r{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #2b3242;font-size:14px}#vgM .r span{color:#8d97ab}
 #vgM input{width:100%;box-sizing:border-box;background:#1f2430;border:1px solid #2b3242;border-radius:12px;min-height:46px;padding:8px 12px;color:#f2f4f8;font:inherit;margin-top:8px}
 #vgM button{width:100%;min-height:46px;border:0;border-radius:12px;font:600 15px inherit;margin-top:10px;cursor:pointer;background:#1f2430;color:#f2f4f8}#vgM button.g{background:#2de2a6;color:#032}
+html:not(.vg-admin) #aiFab,html:not(.vg-admin) #aiSheet{display:none!important}
 #vgM .e{color:#ff9aa4;font-size:13px;min-height:18px;margin-top:6px}`;
   document.head.appendChild(css);
   const chip = document.createElement('button'); chip.id = 'vgChip'; chip.textContent = '⭐ ...';
@@ -22,6 +23,7 @@
     try { const c = VG.c = await jf('/credits'); render(c); VG.cbs.forEach(f => { try { f(c); } catch (_) {} }); } catch (_) {}
   };
   function render(c) {
+    document.documentElement.classList.toggle('vg-admin', !!c.admin);
     chip.className = (c.vip ? 'vip' : (c.remaining < c.costs.HD ? 'low' : '')) + (chip.classList.contains('fix') ? ' fix' : '');
     chip.textContent = c.vip ? '👑 VIP' : '⭐ ' + c.remaining + '/' + c.daily;
     document.querySelectorAll('select#q,select#quality').forEach(sel => [...sel.options].forEach(o => {
@@ -40,6 +42,7 @@
     h += '<div class="r"><span>الطابور الآن</span><b>' + (q ? q + ' طلب' : 'فاضي') + '</b></div>';
     if (c.vip) h += '<button id="vgOut">تسجيل الخروج</button>';
     else h += '<div style="margin-top:14px;color:#8d97ab;font-size:13px">لديك حساب VIP؟ سجّل الدخول:</div><input id="vgU" placeholder="اسم المستخدم" autocomplete="username"><input id="vgP" type="password" placeholder="كلمة المرور" autocomplete="current-password"><div class="e" id="vgE"></div><button class="g" id="vgIn">دخول VIP</button>';
+    if (c.admin) h += '<button class="g" onclick="location.href=\'/admin\'">لوحة الأدمن</button>';
     h += '<button id="vgX">إغلاق</button>';
     body().innerHTML = h; modal.classList.add('o');
     const $ = i => document.getElementById(i);
