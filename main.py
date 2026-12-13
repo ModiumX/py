@@ -985,6 +985,11 @@ async def tiktok_vip_script():
     return FileResponse(path, media_type="application/javascript", headers=_HOME_NO_CACHE)
 
 
+@app.get("/sw.js", include_in_schema=False)
+async def sw_script():
+    return FileResponse(os.path.join(APP_DIR, "sw.js"), media_type="application/javascript", headers=_HOME_NO_CACHE)
+
+
 @app.get("/guide.js", include_in_schema=False)
 async def guide_script():
     path = os.path.join(APP_DIR, "guide.js")
