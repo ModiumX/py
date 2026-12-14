@@ -3463,8 +3463,8 @@ async function handle(text){
   add('user',text); hist.push({role:'user',content:text});
   let mem={}; try{mem=JSON.parse(localStorage.getItem('bottaMem'))||{};}catch(_){}
   const big=geminiOn&&!mem.riddle&&(BIG.test(norm(text))||AUTOJOB.test(norm(text))||/https?:\/\//i.test(text));   // مهمة كبيرة: Gemini يتصرف بنفسه
-  let plan=(mem.riddle||big)?null:(cardCmd(text)||rules(text)||buttonCmd(text)||rules(fixTypos(text)));
-  if(!plan&&!mem.riddle&&!big&&SEARCH.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
+  let plan=(geminiOn||mem.riddle||big)?null:(cardCmd(text)||rules(text)||buttonCmd(text)||rules(fixTypos(text)));
+  if(!plan&&!geminiOn&&!mem.riddle&&!big&&SEARCH.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
   if(plan){
     if(plan.reply){ add('bot',plan.reply); hist.push({role:'assistant',content:plan.reply}); }
     if((plan.actions||[]).length) lastPlan=plan;
