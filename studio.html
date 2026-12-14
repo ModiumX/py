@@ -2649,7 +2649,92 @@ window.__botta = {
       }
       case 'add_text': { $('newTextInput').value = String(a.text || ''); await addStaticText(); return 'أضفت النص'; }
       case 'add_surah_title': { await addSurahTitle(String(a.name || '')); return 'أضفت عنوان السورة'; }
-      case 'generate_video': await startGenerate(); return 'بدأت توليد الفيديو';
+      case 'generate_video': {
+        await startGenerate();
+        const t0 = Date.now(); await sleep(1500);
+        for (;;) {
+          if (window.__botAbort) throw new Error('اتوقف');
+          const st = await api('/generation-status?_=' + Date.now()).catch(() => null);
+          if (st) {
+            if (st.status === 'completed') return 'الفيديو جاهز: ' + st.filename;
+            if (st.status === 'failed') throw new Error('فشل التوليد: ' + (st.message || ''));
+            if (st.status === 'idle' && Date.now() - t0 > 8000) throw new Error('التوليد ما بدأش (راجع الملفات الناقصة)');
+          }
+          if (Date.now() - t0 > 30 * 60 * 1000) throw new Error('انتهت مهلة التوليد');
+          await sleep(2000);
+        }
+      }
+      /* ===== أدوات المخرج المستقل ===== */
+      case 'youtube_search': {
+        const r = await api('/ai/youtube-search', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: String(a.query || ''), count: Math.min(8, Number(a.count) || 5) }) });
+        return (r.results || []).map((x, i) => (i + 1) + '. ' + x.title + ' | ' + (x.minutes != null ? x.minutes + ' د' : '؟') + ' | ' + x.channel + ' | ' + x.url).join('\n') || 'مفيش نتائج';
+      }
+      case 'youtube_info': {
+        const fd = new FormData(); fd.append('url', String(a.url || ''));
+        const d = await api('/youtube/info', { method: 'POST', body: fd });
+        return 'العنوان: ' + d.title + ' | المدة: ' + round2((d.duration || 0) / 60) + ' دقيقة | الحد المسموح: ' + d.max_minutes + ' دقيقة' + (d.live ? ' | بث مباشر!' : '');
+      }
+      case 'youtube_import': {
+        const url = String(a.url || '').trim(); if (!url) throw new Error('الرابط فاضي');
+        const from = a.start != null ? Number(a.start) : null, to = a.end != null ? Number(a.end) : null, range = from != null || to != null;
+        await ytStartJob({ url, scope: range ? 'clips' : 'full', clips: range ? [[from || 0, to]] : [], kind: 'audio', quality: '720', container: 'mp4', acodec: 'm4a', abitrate: '192', precise: false, subs: false, sub_lang: 'ar', sub_mt: true, fragments: 4, retries: 10, send: true, as_bg: false, use_subs: false });
+        await ytPoll(() => { if (window.__botAbort) throw new Error('اتوقف'); });
+        await loadAll(false);
+        return 'تم تنزيل الصوت وتجهيزه في الاستوديو. المدة ' + round2(S.audio.duration || 0) + ' ثانية';
+      }
+      case 'transcribe_align': {
+        if (!S.audio.available) throw new Error('مفيش صوت في الاستوديو. نزّل أو ارفع صوت الأول');
+        const ms = await api('/transcribe/models');
+        const model = (a.model && ms.models.some(x => x.id === a.model)) ? a.model : ms.default;
+        let fd = new FormData(); fd.append('model', model); fd.append('vad', 'true');
+        await api('/transcribe/start', { method: 'POST', body: fd });
+        for (;;) {
+          await sleep(1500); if (window.__botAbort) throw new Error('اتوقف');
+          const st = await api('/transcribe/status').catch(() => ({ status: 'processing' }));
+          if (st.status === 'idle') throw new Error('انتهت الجلسة');
+          if (st.status === 'failed') throw new Error(st.message || 'فشل التفريغ');
+          if (st.status === 'completed') break;
+        }
+        fd = new FormData(); fd.append('surah_orders', a.surah ? String(a.surah) : ''); fd.append('auto_surah', a.surah ? 'false' : 'true');
+        aFilterFields(fd); fd.append('use_asr', 'true');
+        const fr = await api('/filter/transcript', { method: 'POST', body: fd });
+        await addSurahTitle(fr && fr.surah); await loadAll(false);
+        return 'السورة: ' + fr.surah + ' | تغطية ' + fr.coverage + '% | ' + fr.segments_count + ' مقطع | تكرارات ' + fr.repeats + (fr.note ? ' | ' + fr.note : '');
+      }
+      case 'read_segments': {
+        const off = Math.max(0, Math.round(Number(a.offset) || 0)), lim = clamp(Math.round(Number(a.limit) || 40), 1, 80);
+        const rows = S.segments.slice(off, off + lim).map((s, i) => (off + i + 1) + '|' + s.start + '-' + s.end + '|' + (s.surah || '') + ':' + (s.ayah == null ? '' : s.ayah) + '|' + String(s.text).slice(0, 70));
+        return 'إجمالي ' + S.segments.length + ' مقطع، مدة الصوت ' + round2(S.audio.duration || 0) + 'ث. [رقم|وقت|سورة:آية|نص]\n' + rows.join('\n') + (off + lim < S.segments.length ? '\n… باقي ' + (S.segments.length - off - lim) + ' مقطع (offset=' + (off + lim) + ')' : '');
+      }
+      case 'search_topic': {
+        if (S.dirty) { clearTimeout(S.saveTimer); await saveSegments(); }
+        const d = await api('/ai/find-best-clips', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: String(a.query || ''), count: Math.min(20, Number(a.count) || 6), min_s: 0, max_s: 90, pad: 0.25 }) });
+        return (d.results || []).map((r, i) => (i + 1) + '. ' + r.surah + ' آية ' + r.ayah + ' [' + r.start + '-' + r.end + '] تطابق ' + r.score + ': ' + String(r.text).slice(0, 60)).join('\n') || 'مفيش نتائج للموضوع ده';
+      }
+      case 'cut_audio': {
+        const st = Number(a.start), en = Number(a.end);
+        if (!(isFinite(st) && isFinite(en) && en - st >= 0.5)) throw new Error('وقت القص غلط (لازم نص ثانية على الأقل)');
+        if (S.dirty) { clearTimeout(S.saveTimer); await saveSegments(); }
+        await api('/ai/create-clips', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ start: st, end: en }) });
+        await loadAll(false);
+        return 'اتقص الصوت من ' + st + ' لـ ' + en + '. بقى عندك ' + S.segments.length + ' مقطع ومدة ' + round2(S.audio.duration || 0) + 'ث (الأوقات بدأت من 0؛ أي قص تاني بيتحسب من التسجيل الأصلي)';
+      }
+      case 'auto_fix_verses': {
+        if (!S.segments.length) throw new Error('مفيش مقاطع');
+        if (S.dirty) { clearTimeout(S.saveTimer); await saveSegments(); }
+        const d = await api('/ai/verify-fix', { method: 'POST' });
+        const iss = d.issues || []; let applied = 0;
+        if (d.has_fixes && d.auto_fixes > 0 && Array.isArray(d.fixed_segments) && window.__applyAiSegments) { window.__applyAiSegments(d.fixed_segments, 'بوته صحّح ' + d.auto_fixes + ' موضع بدليل صوتي ✓'); applied = d.auto_fixes; }
+        const manual = iss.filter(x => !x.auto).slice(0, 6).map(x => '#' + ((x.seg_idx == null ? -1 : x.seg_idx) + 1) + ' ' + String(x.message).slice(0, 150));
+        return 'مشاكل: ' + iss.length + ' | اتصلّح تلقائيًا: ' + applied + (d.asr_used ? ' (بدليل الصوت)' : '') + (manual.length ? '\nمحتاج مراجعة:\n' + manual.join('\n') : '');
+      }
+      case 'review_audit': {
+        if (!S.segments.length) throw new Error('مفيش مقاطع');
+        if (S.dirty) { clearTimeout(S.saveTimer); await saveSegments(); }
+        const d = await api('/ai/audit-transcript', { method: 'POST' });
+        const iss = d.issues || [], sure = iss.filter(x => x.level === 'مؤكد');
+        return 'مشاكل: ' + iss.length + ' (مؤكد ' + sure.length + ')' + (sure.length ? '\n' + sure.slice(0, 8).map(x => '@' + round2(x.start) + 'ث ' + String(x.message).slice(0, 140)).join('\n') : '');
+      }
       default: throw new Error('أمر غير معروف: ' + name);
     }
   },
@@ -2845,7 +2930,9 @@ document.getElementById('ambInt').addEventListener('input', function(){ document
     </div>
     <div class="sheet-body">
       <div class="bt-box">
-        <div class="bt-head"><strong>🤖 بوته</strong><span class="chip ok" id="btMode">⚡ سريع</span></div>
+        <div class="bt-head"><strong>🤖 بوته</strong><span class="chip ok" id="btMode">⚡ سريع</span>
+          <button type="button" class="chip" id="btAuto" style="cursor:pointer;border:0" title="لو شغّال: بوته ينفّذ التوليد والحذف من غير ما يسألك كل مرة">🚀 طيار آلي: لأ</button>
+          <button type="button" class="chip" id="btStop" hidden style="cursor:pointer;border:0;background:#c0392b;color:#fff">⏹ وقف</button></div>
         <div class="bt-log" id="btLog"></div>
         <div class="ai-sug" id="btSug" hidden>
           <button type="button" data-t="قصّر المقاطع 4 كلمات">قصّر المقاطع</button>
@@ -3099,7 +3186,7 @@ g('R').onclick=()=>run(g('R'), '⏳ جاري الاستعادة…', '↺ الع
 /* ====================== botta: الشات + فهم الأوامر ====================== */
 (()=>{
 const $=id=>document.getElementById(id);
-const log=$('btLog'), inp=$('btIn'), sendB=$('btSend'), modeChip=$('btMode');
+const log=$('btLog'), inp=$('btIn'), sendB=$('btSend'), modeChip=$('btMode'), autoB=$('btAuto'), stopB=$('btStop');
 const hist=[]; let busy=false;
 const add=(cls,text)=>{const d=document.createElement('div'); d.className='bt-msg '+cls; d.textContent=text; log.appendChild(d); log.scrollTop=log.scrollHeight; return d;};
 const norm=s=>String(s||'').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[\u064B-\u0652\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').toLowerCase().trim();
@@ -3108,11 +3195,15 @@ const num=s=>{const m=String(s).match(/\d+(?:\.\d+)?/); if(m) return +m[0]; for(
 const COLORS={احمر:'#ff3b30',اصفر:'#ffd60a',ابيض:'#ffffff',اسود:'#000000',اخضر:'#34c759',ازرق:'#0a84ff',ذهبي:'#d4af37',برتقالي:'#ff9500',بنفسجي:'#af52de',وردي:'#ff2d55',رمادي:'#8e8e93'};
 const AMB={ثلج:'snow',مطر:'rain',كونفيتي:'confetti',فقاعات:'bubbles',يراعات:'fireflies',اوراق:'leaves'};
 const A=(reply,...actions)=>({reply,actions});
-const HELP='أقدر أتحكم في الاستديو بالكلام، مثلًا:\n• «قصّر المقاطع 4 كلمات» · «حسّن التكرار» · «زامن التكرار» · «افحص النقص»\n• «احذف المقطع 3» · «ادمج المقطع 2» · «قسّم المقطع 4 عند 12.5»\n• «غيّر نص المقطع 2 إلى «...»» · «اختار المقطع 5»\n• «كبّر الخط» · «لون النص أصفر» · «حط النص فوق» · «توهج 20»\n• «خلي التصميم تيك توك» · «جودة 4K» · «fps 24» · «حط ثلج»\n• «شغّل» · «وقّف» · «روح لدقيقة 1 ثانية 20» · «تراجع»\n• «طلّع آيات العذاب» للبحث بالمعنى · «ولّد الفيديو»';
+const HELP='أقدر أتحكم في الاستديو بالكلام، مثلًا:\n• «نزّل <رابط يوتيوب> وجهّزه ريلز 45 ثانية» أو «دوّر على تلاوة جميلة وجهّز منها ريلز» (بنفّذ كل الخطوات بنفسي)\n• «قصّر المقاطع 4 كلمات» · «حسّن التكرار» · «زامن التكرار» · «افحص النقص»\n• «احذف المقطع 3» · «ادمج المقطع 2» · «قسّم المقطع 4 عند 12.5»\n• «غيّر نص المقطع 2 إلى «...»» · «اختار المقطع 5»\n• «كبّر الخط» · «لون النص أصفر» · «حط النص فوق» · «توهج 20»\n• «خلي التصميم تيك توك» · «جودة 4K» · «fps 24» · «حط ثلج»\n• «شغّل» · «وقّف» · «روح لدقيقة 1 ثانية 20» · «تراجع»\n• «طلّع آيات العذاب» للبحث بالمعنى · «ولّد الفيديو»';
 
 const pick=a=>a[Math.floor(Math.random()*a.length)];
 const FILL=new Set(['لو','سمحت','ممكن','عايز','عاوز','عايزه','اريد','يا','بوتا','بوته','botta','من','فضلك','يعني','بقي','كده','لي','ليا','انا','عشان','طيب','طب','اوكي','ok','يلا','هو','ده','دي','بس']);
-let lastPlan=null;
+let lastPlan=null, geminiOn=false, AUTO=false;
+try{AUTO=localStorage.getItem('bottaAuto')==='1';}catch(_){}
+const AG=new Set(['youtube_search','youtube_info','youtube_import','transcribe_align','read_segments','search_topic','cut_audio','auto_fix_verses','review_audit']);
+const MAXSTEPS=24;
+const BIG=/(يوتيوب|youtube|youtu\.be|ريلز|reel|نزل|حمل|لينك|رابط|جهز|كل حاجه)/;
 const SUGG=[['قصّر المقاطع 4 كلمات','shorten'],['حسّن التكرار','clean'],['كبّر الخط','font'],['لون النص أصفر','color'],['حط النص فوق','pos'],['جودة 4K','quality'],['ولّد الفيديو','gen']];
 function chat(raw){
   const n=norm(raw); const st=window.__botta.state();
@@ -3253,14 +3344,19 @@ const LOCAL={
   search_ayat:a=>{const q=String(a.query||'').trim(); if(q.length<2) throw new Error('وضّح الموضوع'); $('aiqQ').value=q; clickAi('aiqS',''); setTimeout(placeResults,0); return 'بدوّر على «'+q+'» 👇';},
 };
 async function runActions(actions){
+  const res=[];
   for(const x of actions){
+    if(!x){ res.push('خطأ: أمر أو وسائط غير صالحة'); continue; }
     const name=x.name, args=x.args||{};
-    if(DANGER[name]&&!confirm('بوته عايز ينفّذ: '+DANGER[name]+'\nموافق؟')){add('bot','تمام، ما نفذتش «'+DANGER[name]+'».'); continue;}
+    if(window.__botAbort){ res.push('المستخدم أوقف المهمة'); continue; }
+    const ask=DANGER[name]&&!(AUTO&&(name==='generate_video'||name==='delete_segment'));
+    if(ask&&!confirm('بوته عايز ينفّذ: '+DANGER[name]+'\nموافق؟')){add('bot','تمام، ما نفذتش «'+DANGER[name]+'».'); res.push('المستخدم رفض تنفيذ هذا الأمر'); continue;}
     try{
       const r=LOCAL[name]?await LOCAL[name](args):await window.__botta.exec(name,args);
-      if(r) add('bot ok','✓ '+r);
-    }catch(e){add('bot err','✗ '+(e&&e.message?e.message:'تعذر التنفيذ'));}
+      if(r){ const t=String(r); add('bot ok','✓ '+(t.length>240?t.slice(0,240)+'…':t)); res.push(t); } else res.push('تم');
+    }catch(e){ const m=e&&e.message?e.message:'تعذر التنفيذ'; add('bot err','✗ '+m); res.push('خطأ: '+m); }
   }
+  return res;
 }
 /* أي زر في الاستوديو بالاسم: «افتح ...» أو «اضغط ...» */
 const clean2=s=>norm(s).replace(/[^\u0621-\u064a0-9a-z ]/g,' ').split(/\s+/).filter(Boolean).map(w=>w.replace(/^ال/,''));
@@ -3298,19 +3394,42 @@ document.addEventListener('aiq:done',e=>{
 async function handle(text){
   add('user',text); hist.push({role:'user',content:text});
   let mem={}; try{mem=JSON.parse(localStorage.getItem('bottaMem'))||{};}catch(_){}
-  let plan=mem.riddle?null:(cardCmd(text)||rules(text)||buttonCmd(text)||rules(fixTypos(text)));
-  if(!plan&&!mem.riddle&&SEARCH.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
-  if(!plan){
-    try{
-      const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,memory:mem,history:hist.slice(-7,-1),state:window.__botta.state()})});
-      const d=await r.json();
-      if(r.ok&&d.reply){ plan=d; setChip(d.engine,d.model); try{localStorage.setItem('bottaMem',JSON.stringify(d.memory));}catch(_){} }
-    }catch(_){}
+  const big=geminiOn&&!mem.riddle&&(BIG.test(norm(text))||/https?:\/\//i.test(text));   // مهمة كبيرة: Gemini يتصرف بنفسه
+  let plan=(mem.riddle||big)?null:(cardCmd(text)||rules(text)||buttonCmd(text)||rules(fixTypos(text)));
+  if(!plan&&!mem.riddle&&!big&&SEARCH.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
+  if(plan){
+    if(plan.reply){ add('bot',plan.reply); hist.push({role:'assistant',content:plan.reply}); }
+    if((plan.actions||[]).length) lastPlan=plan;
+    await runActions(plan.actions||[]);
+    return;
   }
-  if(!plan) plan=A('مش عارف أرد دلوقتي، جرّب تاني 🙏');
-  if(plan.reply){ add('bot',plan.reply); hist.push({role:'assistant',content:plan.reply}); }
-  if((plan.actions||[]).length) lastPlan=plan;
-  await runActions(plan.actions||[]);
+  /* Gemini (أو بوته الصغير احتياطي). لو الرد فيه أدوات للمخرج المستقل نكمّل في حلقة: ننفّذ ← نرجّع النتيجة ← يقرر الخطوة اللي بعدها */
+  window.__botAbort=false; stopB.hidden=false;
+  let contents=null, used=false;
+  try{
+    for(let step=0; step<MAXSTEPS; step++){
+      let d=null;
+      try{
+        const body={message:text,memory:mem,history:hist.slice(-7,-1),state:window.__botta.state()};
+        if(contents) body.contents=contents;
+        const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const j=await r.json(); if(r.ok&&j.reply) d=j;
+      }catch(_){}
+      if(!d){ add(step?'bot err':'bot',step?'✗ فقدت الاتصال بـ Gemini في نص المهمة، وقفت هنا.':'مش عارف أرد دلوقتي، جرّب تاني 🙏'); break; }
+      setChip(d.engine,d.model); mem=d.memory||mem; try{localStorage.setItem('bottaMem',JSON.stringify(d.memory));}catch(_){}
+      add('bot',d.reply); hist.push({role:'assistant',content:d.reply});
+      const calls=d.calls||(d.actions||[]).map(x=>({name:x.name,args:x.args,ok:true}));
+      if(!calls.length) break;
+      lastPlan=d;
+      const results=await runActions(calls.map(c=>c.ok?{name:c.name,args:c.args}:null));
+      const follow=(calls.some(c=>AG.has(c.name))||used)&&d.model_content&&!window.__botAbort;
+      if(!follow){ if(window.__botAbort) add('bot','⏹ المهمة اتوقفت.'); break; }
+      used=true;
+      if(step===MAXSTEPS-1){ add('bot','وقفت بعد '+MAXSTEPS+' خطوة. قولّي أكمّل لو عايز.'); break; }
+      const base=contents||[{role:'user',parts:[{text:text.slice(0,500)}]}];
+      contents=base.concat([d.model_content,{role:'user',parts:calls.map((c,i)=>{const fr={name:c.name,response:{result:String(results[i]==null?'':results[i]).slice(0,3500)}}; if(c.id) fr.id=c.id; return {functionResponse:fr};})}]);
+    }
+  } finally { stopB.hidden=true; }
 }
 async function send(){
   const t=inp.value.trim(); if(!t||busy) return;
@@ -3328,7 +3447,11 @@ function setChip(engine,model){
   modeChip.className='chip ok';
 }
 setChip();
-fetch('/ai/botta-status').then(r=>r.json()).then(s=>{ if(s&&s.gemini) setChip('gemini',s.model); }).catch(()=>{});
+fetch('/ai/botta-status').then(r=>r.json()).then(s=>{ if(s&&s.gemini){ geminiOn=true; setChip('gemini',s.model); } }).catch(()=>{});
+const paintAuto=()=>{ autoB.textContent='🚀 طيار آلي: '+(AUTO?'شغّال':'لأ'); autoB.className='chip'+(AUTO?' ok':''); };
+autoB.addEventListener('click',()=>{ AUTO=!AUTO; try{localStorage.setItem('bottaAuto',AUTO?'1':'0');}catch(_){} paintAuto(); });
+stopB.addEventListener('click',()=>{ window.__botAbort=true; fetch('/cancel',{method:'POST'}).catch(()=>{}); add('bot','⏹ بوقف المهمة…'); });
+paintAuto();
 })();
 </script>
 </body>
