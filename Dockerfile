@@ -33,6 +33,9 @@ ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 HOST=0.0.0.0 DATA_DIR=/data \
     AI_ENABLE_EMBED=0 MALLOC_ARENA_MAX=2
 # النموذج المحلي شغال؛ BOTTA_LOCAL=0 يقفله لو الرام مكفتش
 ENV BOTTA_LOCAL=1
+# مخرج Gemini (بوته): المفتاح GEMINI_API_KEY يتضبط من متغيرات البيئة في الاستضافة (مش هنا).
+# gemini-4-hydrogen هو الافتراضي؛ GEMINI_THINKING: low (أسرع) | medium | high | xhigh؛ GEMINI_FALLBACK_MODEL احتياطي لو فشل.
+ENV GEMINI_MODEL=gemini-4-hydrogen GEMINI_THINKING=low GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite
 # معلّم botta: NileChat على سيرفر منفصل (متوافق مع OpenAI). يتضبط من متغيرات البيئة في الاستضافة، مش هنا:
 #   BOTTA_TEACHER_URL=http://HOST:8000/v1  BOTTA_TEACHER_KEY=...  BOTTA_TEACHER_MODEL=UBC-NLP/NileChat-3B
 COPY --from=llama /src/build/bin/llama-server /usr/local/bin/llama-server

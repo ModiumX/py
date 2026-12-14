@@ -3302,9 +3302,9 @@ async function handle(text){
   if(!plan&&!mem.riddle&&SEARCH.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
   if(!plan){
     try{
-      const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,memory:mem,history:hist.slice(-7,-1)})});
+      const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text,memory:mem,history:hist.slice(-7,-1),state:window.__botta.state()})});
       const d=await r.json();
-      if(r.ok&&d.reply){ plan=d; try{localStorage.setItem('bottaMem',JSON.stringify(d.memory));}catch(_){} }
+      if(r.ok&&d.reply){ plan=d; setChip(d.engine,d.model); try{localStorage.setItem('bottaMem',JSON.stringify(d.memory));}catch(_){} }
     }catch(_){}
   }
   if(!plan) plan=A('مش عارف أرد دلوقتي، جرّب تاني 🙏');
@@ -3322,7 +3322,13 @@ sendB.addEventListener('click',send);
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault(); send();}});
 $('btSug').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{inp.value=b.dataset.t; send();}));
 add('bot','أهلًا، أنا بوته 👋 تعالى نتعرف، وقولّي عايز تعمل إيه في الاستديو. اكتب «مساعدة» لو عايز تشوف الأوامر.');
-modeChip.textContent='🧒 بوته'; modeChip.className='chip ok';
+function setChip(engine,model){
+  if(engine==='gemini'){ modeChip.textContent='✨ '+(model||'Gemini'); modeChip.title='بوته شغال بـ Gemini'; }
+  else { modeChip.textContent='🧒 بوته'; modeChip.title='وضع بوته البسيط'; }
+  modeChip.className='chip ok';
+}
+setChip();
+fetch('/ai/botta-status').then(r=>r.json()).then(s=>{ if(s&&s.gemini) setChip('gemini',s.model); }).catch(()=>{});
 })();
 </script>
 </body>

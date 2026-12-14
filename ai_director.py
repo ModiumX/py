@@ -1388,7 +1388,13 @@ from collections import deque
 #  المتغيرات: GEMINI_API_KEY (مطلوب) · GEMINI_MODEL (اختياري)
 # =====================================================================
 _log = logging.getLogger("ai_director.gemini")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
+# موديل احتياطي لو Hydrogen فشل (حد الطلبات/خطأ مؤقت). فاضي = بدون احتياطي.
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
+# Gemini 4 بيطلب thinkingLevel (الافتراضي high بطيء). للأوامر السريعة الأنسب low؛ القيم: low/medium/high/xhigh
+GEMINI_THINKING = os.getenv("GEMINI_THINKING", "low").strip().lower()
+if GEMINI_THINKING not in ("low", "medium", "high", "xhigh"):
+    GEMINI_THINKING = "low"
 GEMINI_LIMIT_PER_MIN = int(os.getenv("GEMINI_LIMIT_PER_MIN", "40"))
 _g_calls, _g_lock = deque(), threading.Lock()
 
@@ -1511,23 +1517,47 @@ def _g_contents(text, history):
             out[-1]["parts"][0]["text"] += "\n" + h["content"]
         else:
             out.append({"role": role, "parts": [{"text": h["content"]}]})
+    while out and out[0]["role"] == "model":     # المحادثة لازم تبدأ بدور المستخدم
+        out.pop(0)
     return out
 
 
-def _g_call(body):
-    """طلب generateContent، أو None لو فشل."""
+def _g_call(body, model):
+    """طلب generateContent لموديل معين، أو None لو فشل."""
     key = os.getenv("GEMINI_API_KEY", "").strip()
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     try:
         req = urllib.request.Request(url, json.dumps(body).encode(),
                                      {"Content-Type": "application/json", "x-goog-api-key": key})
-        with urllib.request.urlopen(req, timeout=25) as r:
+        with urllib.request.urlopen(req, timeout=30) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
-        _log.warning("Gemini HTTP %s: %s", e.code, e.read()[:300])
+        _log.warning("Gemini[%s] HTTP %s: %s", model, e.code, e.read()[:300])
     except (OSError, ValueError) as e:
-        _log.warning("Gemini error: %s", e)
+        _log.warning("Gemini[%s] error: %s", model, e)
     return None
+
+
+def _g_config(model):
+    """إعدادات التوليد: thinkingLevel مطلوب لعائلة Gemini 4 فقط، وmaxOutputTokens بيشمل tokens التفكير."""
+    cfg = {"maxOutputTokens": 2048}
+    if model.startswith("gemini-4"):
+        cfg["thinkingConfig"] = {"thinkingLevel": GEMINI_THINKING}   # بدون temperature/thinkingBudget
+    return cfg
+
+
+def _g_parse(resp):
+    cands = (resp or {}).get("candidates") or []
+    parts = ((cands[0].get("content") or {}).get("parts") if cands else None) or []
+    texts = [p["text"].strip() for p in parts if isinstance(p, dict) and p.get("text") and not p.get("thought")]
+    actions = [a for a in (_g_action(p["functionCall"]) for p in parts
+                           if isinstance(p, dict) and isinstance(p.get("functionCall"), dict)) if a][:6]
+    reply = " ".join(t for t in texts if t)
+    if not reply and actions:
+        reply = "حاضر."
+    if not reply and cands:
+        _log.warning("Gemini رد فاضي، finishReason=%s", cands[0].get("finishReason"))
+    return reply, actions
 
 
 def _g_action(call):
@@ -1570,20 +1600,13 @@ def gemini_reply(text, history, state, memory):
         "contents": _g_contents(text, history),
         "tools": [{"functionDeclarations": GEMINI_TOOLS}],
         "toolConfig": {"functionCallingConfig": {"mode": "AUTO"}},
-        "generationConfig": {"maxOutputTokens": 700},
     }
-    resp = _g_call(body)
-    cands = (resp or {}).get("candidates") or []
-    parts = ((cands[0].get("content") or {}).get("parts") if cands else None) or []
-    texts = [p["text"].strip() for p in parts if isinstance(p, dict) and p.get("text") and not p.get("thought")]
-    actions = [a for a in (_g_action(p["functionCall"]) for p in parts
-                           if isinstance(p, dict) and isinstance(p.get("functionCall"), dict)) if a][:6]
-    reply = " ".join(t for t in texts if t)
-    if not reply and actions:
-        reply = "حاضر."
-    if not reply:
-        return None
-    return {"reply": reply, "actions": actions, "memory": mem, "engine": "gemini"}
+    models = [GEMINI_MODEL] + ([GEMINI_FALLBACK_MODEL] if GEMINI_FALLBACK_MODEL and GEMINI_FALLBACK_MODEL != GEMINI_MODEL else [])
+    for model in models:
+        reply, actions = _g_parse(_g_call(dict(body, generationConfig=_g_config(model)), model))
+        if reply:
+            return {"reply": reply, "actions": actions, "memory": mem, "engine": "gemini", "model": model}
+    return None
 
 
 class BottaIn(BaseModel):
@@ -1635,7 +1658,8 @@ def build_router(get_state, get_surahs, get_duration):
 
     @router.get("/botta-status")
     async def botta_status():
-        return {"gemini": gemini_enabled(), "model": GEMINI_MODEL if gemini_enabled() else None}
+        return {"gemini": gemini_enabled(), "model": GEMINI_MODEL if gemini_enabled() else None,
+                "thinking": GEMINI_THINKING if gemini_enabled() else None}
 
     @router.post("/botta")
     async def botta(req: BottaIn):
