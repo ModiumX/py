@@ -546,6 +546,9 @@ async def lifespan(_app: FastAPI):
         except Exception as exc:
             print(f"[DB] تعذر تجهيز قاعدة البيانات: {exc}")
 
+    if admin_videos is not None:
+        asyncio.create_task(admin_videos.scheduler())   # المواعيد المجدولة
+
     async def purge_loop():
         while True:
             await asyncio.sleep(600)
@@ -3871,6 +3874,7 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
     ambiance_fx: Literal["none", "snow", "rain", "confetti", "bubbles", "fireflies", "leaves"] = Form("none", description="تأثير جوّي فوق الفيديو"),
     ambiance_intensity: int = Form(60, ge=10, le=100, description="كثافة التأثير الجوّي"),
     use_overlays: bool = Form(False, description="استخدام صور النصوص المرسومة في الاستوديو (مطابقة للمعاينة)"),
+    run_at: str = Form("", description="ميعاد التصدير ISO (للأدمن)"),
 ):
     """
     بدء عملية توليد الفيديو في الخلفية.
@@ -3893,6 +3897,19 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
             raise HTTPException(status_code=503, detail="ffprobe غير موجود على الخادم.")
         if audio_len > VG_FREE_MAX_SECONDS:
             raise HTTPException(status_code=413, detail=f"أقصى طول فيديو في الحساب العادي {VG_FREE_MAX_SECONDS // 60} دقائق. قصّ الصوت أو سجّل دخول VIP.")
+    if run_at:
+        if not (admin.is_admin(request) and admin_videos is not None and db_store.ENABLED):
+            raise HTTPException(status_code=403, detail="الجدولة للأدمن ومحتاجة التخزين مفعّل.")
+        name = clean_filename(output_filename.strip(), "final_video.mp4")
+        name += "" if name.lower().endswith(".mp4") else ".mp4"
+        snap = admin_videos.snapshot(state, {
+            "text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect,
+            "image_fade": image_fade, "bloom": bloom, "use_overlays": use_overlays, "ambiance_fx": ambiance_fx,
+            "ambiance_intensity": ambiance_intensity, "design": design, "quality": quality, "fps": fps,
+            "scale_mode": scale_mode, "video_mode": video_mode, "video_clip_duration": video_clip_duration})
+        if not snap or not await asyncio.to_thread(admin_videos.archive, snap, None, name, run_at):
+            raise HTTPException(status_code=502, detail="تعذر حفظ الميعاد.")
+        return {"scheduled": run_at}
     charge = vg_charge(request, quality)
 
     output_filename = clean_filename(output_filename.strip(), "final_video.mp4")

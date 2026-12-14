@@ -2480,7 +2480,9 @@ async function startGenerate() {
     try { await uploadTextOverlays(); fd.append('use_overlays', 'true'); }
     catch (e) { console.warn('overlay upload failed', e); toast('تعذر رسم النصوص من المتصفح؛ سيستخدم السيرفر رسمه الخاص.', true); }
     $('genLabel').textContent = 'جاري بدء التوليد...';
+    if (window.__runAt) fd.append('run_at', window.__runAt);
     const r = await fetch('/generate', { method: 'POST', body: fd }); const j = await r.json().catch(() => ({}));
+    if (j.scheduled) { window.__scheduled = true; setGenBusy(false); toast('⏰ اتحفظ الميعاد'); return; }
     if (r.status !== 202) throw new Error(j.detail || 'تعذر بدء التوليد');
     toast('بدأت المعالجة في الخلفية. سيتم تحديث الحالة تلقائيًا.'); pollGen();
   } catch (e) { toast('خطأ في بدء التوليد: ' + e.message, true); setGenBusy(false); }
@@ -2571,11 +2573,21 @@ const btIdx = n => {
   return i;
 };
 const btSegNo = a => (a && a.number != null && a.number !== '') ? a.number : S.selSeg + 1;
+async function btCheck() {   // يفحص كل المقاطع على دفعات
+  let off = 0, ok = true; const rep = [];
+  while (off != null) {
+    if (window.__botAbort) throw new Error('اتوقف');
+    const r = await api('/ai/check-video?offset=' + off, { method: 'POST' });
+    if (!r.ok) { ok = false; rep.push(r.report); }
+    off = r.next;
+  }
+  return { ok, report: rep.join('\n') || 'لا ملاحظات' };
+}
 window.__botta = {
   state() {
     const sg = S.segments[S.selSeg];
     return {
-      segments_count: S.segments.length, selected: S.selSeg + 1 || null,
+      now: new Date().toString(), segments_count: S.segments.length, selected: S.selSeg + 1 || null,
       audio_seconds: round2(S.audio.duration || 0), playhead: round2(now()), playing: !!S.playing,
       selected_segment: sg ? { start: sg.start, end: sg.end, text: String(sg.text).slice(0, 80) } : null,
       first_segments: S.segments.slice(0, 40).map((s, i) => ({ n: i + 1, start: s.start, end: s.end, text: String(s.text).slice(0, 30) })),
@@ -2661,8 +2673,34 @@ window.__botta = {
       }
       case 'add_text': { $('newTextInput').value = String(a.text || ''); await addStaticText(); return 'أضفت النص'; }
       case 'add_surah_title': { await addSurahTitle(String(a.name || '')); return 'أضفت عنوان السورة'; }
-      case 'generate_video': {
+      case 'generate_video': {   // تصدير ← فحص ← تصليح ← إعادة، من غير تدخل المستخدم
+        const snap = () => JSON.stringify(S.segments.map(({ _id, ...s }) => s));
+        const tryRun = async n => { try { await window.__botta.exec(n); } catch (e) { console.warn(n, e); } };
+        await tryRun('auto_fix_verses');
+        for (let round = 1; ; round++) {
+          const done = await window.__botta.exec('render_video');
+          let c;
+          try { c = await btCheck(); } catch (e) { return done + ' | ⚠️ غير معتمد: تعذر الفحص (' + e.message + ')'; }
+          if (c.ok) return done + ' | ✅ عدّى فحص العين والأذن (محاولة ' + round + ')';
+          const before = snap();
+          if (round < 3) { await tryRun('auto_fix_verses'); await tryRun('sync_repeats'); }
+          if (round >= 3 || snap() === before) return done + ' | ⚠️ غير معتمد، ما تنشروش:\n' + c.report;
+        }
+      }
+      case 'schedule_video': {
+        const when = new Date(String(a.when || '')); if (!(when > new Date())) throw new Error('الميعاد مش صحيح أو فات');
+        for (let id = 0; id < 20 && $('design').value !== 'يوتيوب'; id++) { const t = textById(id); if (t && Number(t.y_ratio) > 0.58) { t.y_ratio = 0.55; await saveTextPos(t.id); renderStage(); } }
+        window.__runAt = when.toISOString(); window.__scheduled = false;
+        try { await startGenerate(); } finally { window.__runAt = ''; }
+        if (!window.__scheduled) throw new Error('الميعاد ما اتحفظش');
+        return 'اتحفظ. هيتصدّر ' + when.toLocaleString('ar-EG') + ' وهتلاقيه في محفظة الفيديوهات';
+      }
+      case 'render_video': {
         const miss = missingFiles(); if (miss.length) throw new Error('ملفات ناقصة: ' + miss.join('، '));
+        if ($('design').value !== 'يوتيوب') for (let id = 0; id < 20; id++) {   // الطولي: نرفع أي نص تحت عن وصف وهاشتاجات تيك توك
+          const t = textById(id);
+          if (t && Number(t.y_ratio) > 0.58) { t.y_ratio = 0.55; await saveTextPos(t.id); renderStage(); }
+        }
         await startGenerate();
         if (!genPollActive) throw new Error('التوليد ما بدأش (شوف رسالة الاستوديو)');   // عشان ما يبلّغش بفيديو قديم
         const t0 = Date.now(); await sleep(1500);
@@ -2677,6 +2715,20 @@ window.__botta = {
           if (Date.now() - t0 > 30 * 60 * 1000) throw new Error('انتهت مهلة التوليد');
           await sleep(2000);
         }
+      }
+      case 'check_video': { const c = await btCheck(); return (c.ok ? '✅ عدّى الفحص\n' : '⚠️ فيه ملاحظات\n') + c.report; }
+      case 'font_options': { const d = await api('/fonts/list'); const t = textById(S.selText); return 'الخطوط: ' + (d.fonts || []).map(f => typeof f === 'string' ? f : f.name).join('، ') + ' | خط المصحف: ' + (t && t.qcf2 ? 'شغال' : 'مقفول'); }
+      case 'set_font': {
+        const t = textById(S.selText); if (!t) throw new Error('مفيش نص محدد');
+        t.qcf2 = false; await saveTextSettings(t.id);
+        await api('/fonts/select', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: String(a.name || ''), text_id: t.id }) });
+        await loadFont(t.id); syncStyleControls(); renderStage(); return 'غيّرت الخط إلى ' + a.name;
+      }
+      case 'set_quran_font': {
+        const t = textById(S.selText); if (!t) throw new Error('مفيش نص محدد');
+        const on = a.enabled === 'on';
+        if (on) { const st = await qcfStatus(); if (!st.available) throw new Error('خطوط المصحف مش جاهزة على السيرفر'); }
+        t.qcf2 = on; if (on) qcfWarm(); await saveTextSettings(t.id); syncStyleControls(); renderStage(); return 'خط المصحف ' + (on ? 'اتفعّل' : 'اتقفل');
       }
       /* ===== أدوات المخرج المستقل ===== */
       case 'youtube_search': {
@@ -3214,8 +3266,8 @@ const HELP='أقدر أتحكم في الاستديو بالكلام، مثلً�
 const pick=a=>a[Math.floor(Math.random()*a.length)];
 const FILL=new Set(['لو','سمحت','ممكن','عايز','عاوز','عايزه','اريد','يا','بوتا','بوته','botta','من','فضلك','يعني','بقي','كده','لي','ليا','انا','عشان','طيب','طب','اوكي','ok','يلا','هو','ده','دي','بس']);
 let lastPlan=null, geminiOn=false, AUTO=false;
-try{AUTO=localStorage.getItem('bottaAuto')==='1';}catch(_){}
-const AG=new Set(['youtube_search','youtube_info','youtube_import','transcribe_align','read_segments','search_topic','cut_audio','auto_fix_verses','review_audit']);
+AUTO=true; try{AUTO=localStorage.getItem('bottaAuto')!=='0';}catch(_){}
+const AG=new Set(['schedule_video','check_video','font_options','youtube_search','youtube_info','youtube_import','transcribe_align','read_segments','search_topic','cut_audio','auto_fix_verses','review_audit']);
 const MAXSTEPS=60;
 /* طلب فيديو كامل («اعمل فيديو لوحدك») يروح لـ Gemini مش لزر التوليد على طول */
 const AUTOJOB=/(لوحدك|من نفسك|من نفسه|فيديوهات|فديوهات|تلاوه|(اعمل|عايز|عاوز|جهز|انتج|سوي|هات)(\s+\S+)?\s+(فيديو|فديو)(\s+(قران|عن|من|جديد|بصوت|لسوره|للشيخ)|$))/;

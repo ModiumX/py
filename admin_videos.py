@@ -12,11 +12,13 @@ M = None
 SCHEMA = """CREATE TABLE IF NOT EXISTS admin_videos (
     id uuid PRIMARY KEY, title text NOT NULL, size_bytes bigint NOT NULL DEFAULT 0,
     video_key text NOT NULL, bundle jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())"""
+MIGRATE = "ALTER TABLE admin_videos ADD COLUMN IF NOT EXISTS run_at timestamptz, ADD COLUMN IF NOT EXISTS status text, ADD COLUMN IF NOT EXISTS report text"
 
 
 def _db():
     c = db_store._conn()
     c.execute(SCHEMA)
+    c.execute(MIGRATE)
     return c
 
 
@@ -32,13 +34,14 @@ def snapshot(state, options):
                 "media_plan": list(state.media_plan) if state.media_plan else None,
                 "asr_words": list(getattr(state, "asr_words", None) or []),
                 "audio": state.audio_file_path, "font": state.font_file_path,
-                "media": list(state.media_files)}
+                "media": list(state.media_files),
+                "overlays": state.text_overlays if options.get("use_overlays") else None}
     except Exception as exc:
         print(f"[LIB] تعذر أخذ لقطة المشروع: {exc}")
         return None
 
 
-def archive(snap, video_path, filename):
+def archive(snap, video_path, filename, run_at=None):
     """يرفع الفيديو وملفات المشروع ويسجلهم. يرجع False لو فشل (ولا يوقف التصدير)."""
     vid = str(uuid.uuid4())
     prefix = f"library/{vid}/"
@@ -65,11 +68,19 @@ def archive(snap, video_path, filename):
         bundle["media"] = [r for r in (put(p) for p in snap["media"]) if r]
         for t in bundle["texts"]:
             t["font_path_specific"] = put(t.get("font_path_specific")) or ""
-        video_key = prefix + "video.mp4"
-        client.upload_file(video_path, db_store.S3_BUCKET, video_key)
+        o = snap.get("overlays")
+        if o:
+            bundle["overlays"] = {**o, **{kind: {k: {**v, "path": put(v["path"])} for k, v in o[kind].items()}
+                                          for kind in ("main", "extra")}}
+        video_key = ""
+        if video_path:
+            video_key = prefix + "video.mp4"
+            client.upload_file(video_path, db_store.S3_BUCKET, video_key)
         with _db() as c:
             c.execute("INSERT INTO admin_videos (id, title, size_bytes, video_key, bundle) VALUES (%s,%s,%s,%s,%s::jsonb)",
-                      (vid, filename, os.path.getsize(video_path), video_key, json.dumps(bundle, ensure_ascii=False)))
+                      (vid, filename, os.path.getsize(video_path) if video_path else 0, video_key, json.dumps(bundle, ensure_ascii=False)))
+            if run_at:
+                c.execute("UPDATE admin_videos SET run_at=%s, status='pending', title=%s WHERE id=%s", (run_at, "⏰ " + filename, vid))
         return True
     except Exception as exc:
         print(f"[LIB] تعذر حفظ الفيديو في المحفظة: {exc}")
@@ -110,7 +121,73 @@ def restore(state, bundle):
     state.next_extra_text_id = max(int(t.get("id", 0)) for t in texts) + 1
     state.asr_words, state.asr_segments, state.asr_srt_text = bundle["asr_words"], [], ""
     state.text_overlays, state.ai_orig, state.ai_clips = None, None, set()
+    o = bundle.get("overlays")
+    if o:
+        state.text_overlays = {**o, **{kind: {k: {**v, "path": get(v["path"])} for k, v in o[kind].items()}
+                                       for kind in ("main", "extra")}}
     state.project_id = None   # عشان التعديل ما يكتبش فوق مشروع تاني
+
+
+def _verify(state, video, work):
+    """فحصين مستقلين لكل المقاطع؛ أي ملاحظة في أي واحد = غير معتمد."""
+    import ai_director
+    ref = ai_director.QuranReferenceEngine(M.get_filter_surahs())
+    with open(state.json_file_path, encoding="utf-8-sig") as f:
+        segs = json.load(f)
+    notes = []
+    for _ in range(2):
+        off = 0
+        while off is not None:
+            r = ai_director.check_video_frames(video, segs, off, work, ref)
+            if not r["ok"]:
+                notes.append(r["report"])
+            off = r["next"]
+    return not notes, "\n".join(notes)[:6000]
+
+
+async def _run(vid, name, bundle):
+    state = M.AppState("sched" + vid[:8])
+    try:
+        await asyncio.to_thread(restore, state, bundle)
+        o = bundle["options"]
+        await M.do_generate_video(state, name, o["design"], o["quality"], o["fps"], o["scale_mode"],
+                                  o["video_mode"], o["video_clip_duration"], o, True, None)
+        if state.generation_status.get("status") != "completed":
+            raise RuntimeError(state.generation_status.get("message"))
+        video = os.path.join(state.output_dir, name)
+        if not os.path.isfile(video):
+            video = await asyncio.to_thread(db_store.download_file, state.exports[name], os.path.join(state.temp_dir, "v.mp4"))
+        key = f"library/{vid}/video.mp4"
+        await asyncio.to_thread(db_store._client().upload_file, video, db_store.S3_BUCKET, key)
+        with _db() as c:
+            c.execute("UPDATE admin_videos SET video_key=%s, size_bytes=%s WHERE id=%s", (key, os.path.getsize(video), vid))
+        ok, report = await asyncio.to_thread(_verify, state, video, state.temp_dir)
+        status, title = ("approved", "✅ " + name) if ok else ("held", "⚠️ " + name)
+    except Exception as exc:
+        status, title, report = "failed", "❌ " + name, str(exc)[:500]
+    with _db() as c:
+        c.execute("UPDATE admin_videos SET status=%s, title=%s, report=%s WHERE id=%s", (status, title, report, vid))
+    state.destroy()
+
+
+async def scheduler():
+    """كل 30 ثانية ينفذ المواعيد اللي جه وقتها (واحد واحد)."""
+    first = True
+    while True:
+        try:
+            if db_store.ENABLED:
+                with _db() as c:
+                    if first:   # مهمة اتقطعت بإعادة تشغيل السيرفر
+                        c.execute("UPDATE admin_videos SET status='pending' WHERE status='running'")
+                        first = False
+                    r = c.execute("UPDATE admin_videos SET status='running' WHERE id=(SELECT id FROM admin_videos "
+                                  "WHERE status='pending' AND run_at<=now() ORDER BY run_at LIMIT 1) "
+                                  "RETURNING id, title, bundle").fetchone()
+                if r:
+                    await _run(str(r[0]), r[1].removeprefix("⏰ "), r[2])
+        except Exception as exc:
+            print(f"[SCHED] {exc}")
+        await asyncio.sleep(30)
 
 
 def install(main):
@@ -146,8 +223,9 @@ def install(main):
     def listing(request: Request):
         need_db(request)
         with _db() as c:
-            rows = c.execute("SELECT id, title, size_bytes, created_at FROM admin_videos ORDER BY created_at DESC").fetchall()
-        return [{"id": str(r[0]), "title": r[1], "size": r[2], "created": r[3].isoformat()} for r in rows]
+            rows = c.execute("SELECT id, title, size_bytes, created_at, run_at, report FROM admin_videos ORDER BY created_at DESC").fetchall()
+        return [{"id": str(r[0]), "title": r[1], "size": r[2], "created": r[3].isoformat(),
+                 "run_at": r[4].isoformat() if r[4] else None, "report": r[5]} for r in rows]
 
     @app.get("/admin/videos/{vid}/file")
     def file(request: Request, vid: str, dl: int = 0):

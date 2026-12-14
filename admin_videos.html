@@ -15,6 +15,8 @@ async function load(){
     const c=el('div','','card'), url='/admin/videos/'+v.id;
     const vd=el('video');vd.controls=true;vd.preload='none';vd.src=url+'/file';
     const dl=el('a','⬇ تحميل','btn');dl.href=url+'/file?dl=1';
+    if(v.run_at)c.append(el('div','الميعاد: '+new Date(v.run_at).toLocaleString('ar-EG')));
+    if(v.report){const r=el('div',v.report);r.style.whiteSpace='pre-wrap';c.append(r)}
     c.append(vd,el('b',v.title),el('div',new Date(v.created).toLocaleString('ar-EG')+' · '+mb(v.size)),dl,
       btn('✏ تعديل',async()=>{
         if(!confirm('هيتفتح المشروع في الاستوديو بدل اللي مفتوح دلوقتي. تكمّل؟'))return;
