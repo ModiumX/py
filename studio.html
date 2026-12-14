@@ -2650,7 +2650,9 @@ window.__botta = {
       case 'add_text': { $('newTextInput').value = String(a.text || ''); await addStaticText(); return 'أضفت النص'; }
       case 'add_surah_title': { await addSurahTitle(String(a.name || '')); return 'أضفت عنوان السورة'; }
       case 'generate_video': {
+        const miss = missingFiles(); if (miss.length) throw new Error('ملفات ناقصة: ' + miss.join('، '));
         await startGenerate();
+        if (!genPollActive) throw new Error('التوليد ما بدأش (شوف رسالة الاستوديو)');   // عشان ما يبلّغش بفيديو قديم
         const t0 = Date.now(); await sleep(1500);
         for (;;) {
           if (window.__botAbort) throw new Error('اتوقف');
@@ -3202,7 +3204,9 @@ const FILL=new Set(['لو','سمحت','ممكن','عايز','عاوز','عايز
 let lastPlan=null, geminiOn=false, AUTO=false;
 try{AUTO=localStorage.getItem('bottaAuto')==='1';}catch(_){}
 const AG=new Set(['youtube_search','youtube_info','youtube_import','transcribe_align','read_segments','search_topic','cut_audio','auto_fix_verses','review_audit']);
-const MAXSTEPS=24;
+const MAXSTEPS=60;
+/* طلب فيديو كامل («اعمل فيديو لوحدك») يروح لـ Gemini مش لزر التوليد على طول */
+const AUTOJOB=/(لوحدك|من نفسك|من نفسه|فيديوهات|فديوهات|تلاوه|(اعمل|عايز|عاوز|جهز|انتج|سوي|هات)(\s+\S+)?\s+(فيديو|فديو)(\s+(قران|عن|من|جديد|بصوت|لسوره|للشيخ)|$))/;
 const BIG=/(يوتيوب|youtube|youtu\.be|ريلز|reel|نزل|حمل|لينك|رابط|جهز|كل حاجه)/;
 const SUGG=[['قصّر المقاطع 4 كلمات','shorten'],['حسّن التكرار','clean'],['كبّر الخط','font'],['لون النص أصفر','color'],['حط النص فوق','pos'],['جودة 4K','quality'],['ولّد الفيديو','gen']];
 function chat(raw){
@@ -3394,7 +3398,7 @@ document.addEventListener('aiq:done',e=>{
 async function handle(text){
   add('user',text); hist.push({role:'user',content:text});
   let mem={}; try{mem=JSON.parse(localStorage.getItem('bottaMem'))||{};}catch(_){}
-  const big=geminiOn&&!mem.riddle&&(BIG.test(norm(text))||/https?:\/\//i.test(text));   // مهمة كبيرة: Gemini يتصرف بنفسه
+  const big=geminiOn&&!mem.riddle&&(BIG.test(norm(text))||AUTOJOB.test(norm(text))||/https?:\/\//i.test(text));   // مهمة كبيرة: Gemini يتصرف بنفسه
   let plan=(mem.riddle||big)?null:(cardCmd(text)||rules(text)||buttonCmd(text)||rules(fixTypos(text)));
   if(!plan&&!mem.riddle&&!big&&SEARCH.test(norm(text))) plan=A('هدوّر لك بالمعنى في التسجيل…',{name:'search_ayat',args:{query:text}});
   if(plan){
@@ -3405,13 +3409,14 @@ async function handle(text){
   }
   /* Gemini (أو بوته الصغير احتياطي). لو الرد فيه أدوات للمخرج المستقل نكمّل في حلقة: ننفّذ ← نرجّع النتيجة ← يقرر الخطوة اللي بعدها */
   window.__botAbort=false; stopB.hidden=false;
-  let contents=null, used=false;
+  let contents=null, used=false, usedModel='';
+  const past=hist.slice(-7,-1);   // تاريخ ما قبل المهمة فقط، عشان ما يتكررش مع contents
   try{
     for(let step=0; step<MAXSTEPS; step++){
       let d=null;
       try{
-        const body={message:text,memory:mem,history:hist.slice(-7,-1),state:window.__botta.state()};
-        if(contents) body.contents=contents;
+        const body={message:text,memory:mem,history:past,state:{autopilot:AUTO,...window.__botta.state()}};
+        if(contents){ body.contents=contents; body.model=usedModel; }
         const r=await fetch('/ai/botta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
         const j=await r.json(); if(r.ok&&j.reply) d=j;
       }catch(_){}
@@ -3420,7 +3425,7 @@ async function handle(text){
       add('bot',d.reply); hist.push({role:'assistant',content:d.reply});
       const calls=d.calls||(d.actions||[]).map(x=>({name:x.name,args:x.args,ok:true}));
       if(!calls.length) break;
-      lastPlan=d;
+      lastPlan=d; usedModel=d.model||usedModel;
       const results=await runActions(calls.map(c=>c.ok?{name:c.name,args:c.args}:null));
       const follow=(calls.some(c=>AG.has(c.name))||used)&&d.model_content&&!window.__botAbort;
       if(!follow){ if(window.__botAbort) add('bot','⏹ المهمة اتوقفت.'); break; }
