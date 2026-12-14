@@ -1,0 +1,30 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>محفظة الفيديوهات</title>
+<style>:root{color-scheme:light dark;--bg:light-dark(#eef4f1,#0d1614);--p:light-dark(#fff,#15211e);--l:light-dark(#d5e2dc,#263833)}*{box-sizing:border-box}body{margin:0 auto;max-width:1040px;padding:16px;background:var(--bg);color:light-dark(#10201b,#e8f2ee);font:15px/1.7 Tahoma,sans-serif}a{color:#1fa878}header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}.card{background:var(--p);border:1px solid var(--l);border-radius:14px;padding:12px;overflow-wrap:anywhere}video{width:100%;height:220px;background:#000;border-radius:10px}button,.btn{font:inherit;color:inherit;background:var(--p);border:1px solid var(--l);border-radius:10px;padding:6px 12px;margin:4px 0 0 4px;cursor:pointer;text-decoration:none;display:inline-block}</style></head><body>
+<header><h2>محفظة الفيديوهات</h2><span><a href="/admin">لوحة الأدمن</a> · <a href="/studio">الاستوديو</a></span></header>
+<p id="msg">جاري التحميل…</p><div id="grid"></div>
+<script>
+const $=i=>document.getElementById(i);
+const el=(t,x='',c='')=>{const e=document.createElement(t);e.textContent=x;e.className=c;return e};
+async function api(u,o){const r=await fetch(u,o);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||('خطأ '+r.status));return d}
+const btn=(x,f)=>{const b=el('button',x);b.onclick=async()=>{b.disabled=true;try{await f()}catch(e){alert(e.message)}b.disabled=false};return b};
+async function load(){
+  const list=await api('/admin/videos/list');
+  const mb=n=>(n/1048576).toFixed(1)+' MB';
+  $('msg').textContent=list.length?list.length+' فيديو · '+mb(list.reduce((s,v)=>s+v.size,0)):'لسه مفيش فيديوهات. أي فيديو تصدّره وإنت داخل كأدمن هيظهر هنا.';
+  $('grid').replaceChildren(...list.map(v=>{
+    const c=el('div','','card'), url='/admin/videos/'+v.id;
+    const vd=el('video');vd.controls=true;vd.preload='none';vd.src=url+'/file';
+    const dl=el('a','⬇ تحميل','btn');dl.href=url+'/file?dl=1';
+    c.append(vd,el('b',v.title),el('div',new Date(v.created).toLocaleString('ar-EG')+' · '+mb(v.size)),dl,
+      btn('✏ تعديل',async()=>{
+        if(!confirm('هيتفتح المشروع في الاستوديو بدل اللي مفتوح دلوقتي. تكمّل؟'))return;
+        const d=await api(url+'/open',{method:'POST'});
+        sessionStorage.setItem('libOpts',JSON.stringify({...d.options,output_filename:v.title}));
+        location.href='/studio';
+      }),
+      btn('اسم جديد',async()=>{const t=prompt('اسم الفيديو',v.title);if(!t)return;await api(url,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:t})});await load()}),
+      btn('🗑 مسح',async()=>{if(!confirm('مسح «'+v.title+'» نهائيًا؟'))return;await api(url,{method:'DELETE'});await load()}));
+    return c}));
+}
+load().catch(e=>$('msg').textContent=e.message);
+</script></body></html>

@@ -1773,6 +1773,9 @@ def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[
             "-pix_fmt", "yuv420p", "-r", str(fps), "-f", "matroska", out_path]
 
 
+admin_videos = None   # يتحمّل في آخر الملف
+
+
 async def _do_generate_video_impl(state: "AppState", output_filename: str, design: str, quality: str, fps: int, scale_mode: str, video_mode: str, video_clip_duration: int, fx: Optional[Dict[str, Any]] = None, vip: bool = False):
     """الدالة الفعلية لتوليد الفيديو، تعمل في الخلفية."""
     _missing = missing_required_files(state)
@@ -1794,6 +1797,12 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
     print(f"[Bloom v4 - عتبة قبل التصغير] قوة توهج الفيديو كله = {bloom}")
 
     state.generation_status = {"status": "processing", "message": "Reading input files...", "filename": output_filename}
+    # لقطة المشروع لمحفظة الأدمن
+    lib_snap = None
+    if admin_videos is not None and getattr(state, "lib_save", False):
+        lib_snap = admin_videos.snapshot(state, {
+            **fx, "design": design, "quality": quality, "fps": fps, "scale_mode": scale_mode,
+            "video_mode": video_mode, "video_clip_duration": video_clip_duration})
     try:
         with open(state.json_file_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -2142,6 +2151,11 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         if rc != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
             fail(rc, err, "الدمج النهائي")
             return
+        lib_note = ""
+        if lib_snap:
+            state.generation_status.update({"progress": 98, "message": "جاري الحفظ في محفظة الأدمن..."})
+            if not await asyncio.to_thread(admin_videos.archive, lib_snap, output_path, output_filename):
+                lib_note = " (تعذر حفظه في المحفظة، حمّله دلوقتي)"
         # نقل الفيديو النهائي للتخزين ومسحه من السيرفر فورًا (يقل استهلاك القرص)
         if db_store.ENABLED:
             state.generation_status.update({"progress": 99, "message": "جاري حفظ الفيديو في التخزين..."})
@@ -2155,7 +2169,7 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
                 os.remove(output_path)
             except Exception as exc:
                 print(f"[DB] تعذر رفع الفيديو للتخزين، سيبقى محليًا: {exc}")
-        state.generation_status = {"status": "completed", "message": "اكتمل توليد الفيديو بنجاح.", "filename": output_filename, "progress": 100}
+        state.generation_status = {"status": "completed", "message": "اكتمل توليد الفيديو بنجاح." + lib_note, "filename": output_filename, "progress": 100}
     except Exception as exc:
         import traceback
         traceback.print_exc()
@@ -3887,6 +3901,7 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
 
     state.cancel.discard("gen")
     state.gen_task = None
+    state.lib_save = admin.is_admin(request)
     state.generation_status = {"status": "processing", "message": "Task accepted, preparing to generate...", "filename": output_filename}
     background_tasks.add_task(do_generate_video, state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration,
                               {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade, "bloom": bloom, "use_overlays": use_overlays, "ambiance_fx": ambiance_fx, "ambiance_intensity": ambiance_intensity}, vip, charge)
@@ -4076,6 +4091,13 @@ except ImportError as exc:
     print(f"[استوديو الصوت] معطل: {exc}")
 
 admin.install(sys.modules[__name__])   # لوحة الأدمن
+
+try:
+    import admin_videos
+    admin_videos.install(sys.modules[__name__])   # محفظة فيديوهات الأدمن
+except ImportError as exc:
+    admin_videos = None
+    print(f"[LIB] محفظة الفيديوهات معطلة: {exc}")
 
 if __name__ == "__main__":
     import uvicorn

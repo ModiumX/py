@@ -2545,8 +2545,20 @@ document.addEventListener('keydown', e => {
 });
 
 /* ====================== بدء التشغيل ====================== */
+/* إعدادات فيديو مفتوح للتعديل من محفظة الأدمن */
+function applyLibOptions() {
+  let o = null; try { o = JSON.parse(sessionStorage.getItem('libOpts') || 'null'); sessionStorage.removeItem('libOpts'); } catch (_) {}
+  if (!o) return;
+  const map = { design:'design', quality:'quality', fps:'fps', scale_mode:'scaleMode', video_mode:'videoMode', video_clip_duration:'clipDur', text_effect:'textFx', text_effect_dur:'textFxDur', image_effect:'imgFx', image_fade:'imgFade', bloom:'bloom', ambiance_fx:'ambFx', ambiance_intensity:'ambInt', output_filename:'outName' };
+  Object.entries(map).forEach(([k, id]) => {
+    const el = $(id); if (!el || o[k] == null) return;
+    if (el.type === 'checkbox') el.checked = !!o[k]; else el.value = o[k];
+    el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  syncRatioBtn(); toast('اتفتح المشروع للتعديل. لما تخلص صدّره من جديد.');
+}
 loadPrefs(); syncRatioBtn();
-loadAll(false).then(() => { const tab = new URLSearchParams(location.search).get('tab'); if (tab === 'panel-generate') openGen(); }).catch(e => { chip('تعذر تحميل البيانات: ' + e.message, 'err'); });
+loadAll(false).then(() => { applyLibOptions(); const tab = new URLSearchParams(location.search).get('tab'); if (tab === 'panel-generate') openGen(); }).catch(e => { chip('تعذر تحميل البيانات: ' + e.message, 'err'); });
 loadFilterSurahs();
 loadAsrModels().then(pollAsr);
 /* ====================== جسر botta: يسمح للمساعد بالتحكم في الاستديو ====================== */
