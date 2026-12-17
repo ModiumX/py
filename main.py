@@ -731,6 +731,7 @@ class AppState:
         self.font_file_path: Optional[str] = default_font_path()   # خط جاهز افتراضي (يمكن استبداله بالرفع أو بالاختيار)
         self.media_files: List[str] = []
         self.media_plan: Optional[List[float]] = None   # مدة كل خلفية بالثواني (من شريط الخلفيات)؛ None = تلقائي
+        self.media_offsets: Optional[List[float]] = None  # بداية الجزء المستخدم من كل فيديو (بعد قص الخلفية بالموس)
         self.media_starts: Optional[List[float]] = None  # بداية كل خلفية بالثواني (الوضع اليدوي)؛ None = بالتتابع بدون فراغات
         self.audio_trim_stack: List[Dict[str, Any]] = []  # لقطات للتراجع عن قص الصوت
         self.extra_texts: List[Dict[str, Any]] = []
@@ -1665,7 +1666,9 @@ def plan_bg_items(raw: List, audio_duration: float, fade_on: bool, fade_dur: flo
     xf = max(0.1, min(5.0, float(fade_dur or IMAGE_XFADE)))
     items: List[Dict[str, Any]] = []
     n = len(raw)
-    for j, (mi, s_, e_) in enumerate(raw):
+    for j, r_ in enumerate(raw):
+        mi, s_, e_ = r_[0], r_[1], r_[2]
+        off0 = float(r_[3]) if len(r_) > 3 else 0.0
         s_, e_ = max(0.0, s_), min(e_, audio_duration)
         if e_ - s_ <= 0.02:
             continue
@@ -1673,11 +1676,11 @@ def plan_bg_items(raw: List, audio_duration: float, fade_on: bool, fade_dur: flo
         fin = min(xf, dur / 2.0) if fade_on else 0.0
         fout, ext = (min(xf, dur / 2.0) if fade_on else 0.0), e_
         if fade_on and not dip and j + 1 < n:
-            nmi, ns, ne = raw[j + 1]
+            ns, ne = raw[j + 1][1], raw[j + 1][2]
             if ns <= e_ + 0.05 and ne - ns > 0.02:      # تلتها خلفية مباشرة: هي اللي تغطيها بالمزج
                 nfin = min(xf, (min(ne, audio_duration) - ns) / 2.0)
                 ext, fout = min(audio_duration, max(e_, ns + nfin)), 0.0
-        items.append({"mi": mi, "kind": kinds[mi], "b0": s_, "b1": ext, "fin": fin, "fout": fout, "src_dur": src_durs[mi]})
+        items.append({"mi": mi, "kind": kinds[mi], "b0": s_, "b1": ext, "fin": fin, "fout": fout, "src_dur": src_durs[mi], "off": off0})
     return items
 
 
@@ -1731,7 +1734,7 @@ def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[
             overlay(f"[bg{k}]", f"0:0:enable='between(t,{gs - t0:.4f},{ge - t0:.4f})'")
         else:
             span_len, ls = ge - gs, gs - t0
-            src_off = max(0.0, min(gs - b0, max(0.0, it["src_dur"] - 0.1)))
+            src_off = max(0.0, min(gs - b0 + it.get("off", 0.0), max(0.0, it["src_dur"] - 0.1)))
             pre = ["-ss", f"{src_off:.3f}"] if src_off > 0.01 else []
             idx = add_input(c["media"][it["mi"]], pre)
             chain = (f"[{idx}:v]fps={fps},{c['scale_filter']},format=yuv420p,"
@@ -2077,15 +2080,17 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
     if video_mode == "manual":
         # يدوي مثل برامج المونتاج: كل خلفية مرة واحدة بدون تكرار، وبعد آخر خلفية (أو في أي فراغ) يظهر أسود
         starts_m = state.media_starts if (state.media_starts and len(state.media_starts) == num_media) else None
+        offs_m = state.media_offsets if (plan and state.media_offsets and len(state.media_offsets) == num_media) else None
         cursor = 0.0
         for i in range(num_media):
             d = plan[i] if plan else src_durs[i]
+            o_ = float(offs_m[i]) if (offs_m and kinds[i] == "video") else 0.0
             if kinds[i] == "video":
-                d = min(d, src_durs[i])         # الفيديو ينتهي بنهايته (بدون تكرار)
+                d = min(d, max(0.3, src_durs[i] - o_))     # الفيديو ينتهي بنهايته (بدون تكرار)
             s_ = starts_m[i] if starts_m else cursor
             cursor = s_ + d
             if s_ < audio_duration - 1e-3:
-                raw.append((i, s_, min(s_ + d, audio_duration)))
+                raw.append((i, s_, min(s_ + d, audio_duration), o_))
     elif plan:
         t_, k_ = 0.0, 0
         while t_ < audio_duration - 1e-6 and k_ < 2000:
@@ -2330,11 +2335,14 @@ def media_append(state: "AppState", paths: List[str]) -> None:
     starts_ok = plan_ok and bool(state.media_starts) and len(state.media_starts) == old_n
     old_plan = list(state.media_plan or [])
     old_starts = list(state.media_starts or [])
+    old_offs = list(state.media_offsets or [])
+    offs_ok = plan_ok and len(old_offs) == old_n
     state.media_files.extend(paths)
     if not plan_ok:
-        state.media_plan, state.media_starts = None, None
+        state.media_plan, state.media_starts, state.media_offsets = None, None, None
         return
     new_d = [_media_default_seconds(pth) for pth in paths]
+    state.media_offsets = (old_offs + [0.0] * len(paths)) if offs_ok else None
     state.media_plan = old_plan + new_d
     if starts_ok:
         end = max(st + d for st, d in zip(old_starts, old_plan)) if old_plan else 0.0
@@ -3540,8 +3548,12 @@ async def delete_media_item(*, state: AppState = Depends(get_state), media_index
         state.media_starts.pop(media_index)
     else:
         state.media_starts = None
+    if state.media_offsets and len(state.media_offsets) == n:
+        state.media_offsets.pop(media_index)
+    else:
+        state.media_offsets = None
     if not state.media_files:
-        state.media_plan, state.media_starts = None, None
+        state.media_plan, state.media_starts, state.media_offsets = None, None, None
     return {"ok": True, "removed": os.path.basename(removed), "left": len(state.media_files)}
 
 
@@ -3877,6 +3889,7 @@ async def studio_data(*, state: AppState = Depends(get_state)):
         "audio": audio,
         "media": media,
         "media_plan": plan,
+        "media_offsets": (state.media_offsets if (plan and state.media_offsets and len(state.media_offsets) == len(media)) else []),
         "media_starts": (state.media_starts if (plan and state.media_starts and len(state.media_starts) == len(media)) else []),
         "can_undo_trim": bool(state.audio_trim_stack),
         "texts": state.extra_texts,
@@ -3887,22 +3900,30 @@ async def studio_data(*, state: AppState = Depends(get_state)):
 class MediaPlanBody(BaseModel):
     durations: List[float] = Field(..., min_length=1, max_length=200)
     starts: Optional[List[float]] = Field(None, max_length=200, description="بداية كل خلفية بالثواني (الوضع اليدوي)")
+    offsets: Optional[List[float]] = Field(None, max_length=200, description="من أي ثانية في الفيديو الأصلي تبدأ كل خلفية (بعد القص بالموس)")
+
+
+def _validate_layout(durations: List[float], starts: Optional[List[float]], offsets: Optional[List[float]], n: int) -> None:
+    if len(durations) != n:
+        raise HTTPException(status_code=400, detail="عدد المدد لا يطابق عدد الخلفيات.")
+    if any((not math.isfinite(d)) or d < 0.3 or d > 3600 for d in durations):
+        raise HTTPException(status_code=400, detail="مدة الخلفية يجب أن تكون بين 0.3 و3600 ثانية.")
+    for name, arr in (("البداية", starts), ("إزاحة الفيديو", offsets)):
+        if arr is None:
+            continue
+        if len(arr) != n:
+            raise HTTPException(status_code=400, detail=f"عدد قيم {name} لا يطابق عدد الخلفيات.")
+        if any((not math.isfinite(x)) or x < 0 or x > 36000 for x in arr):
+            raise HTTPException(status_code=400, detail=f"قيمة {name} يجب أن تكون بين 0 و36000 ثانية.")
 
 
 @app.put("/media/plan", tags=["3. Manage Texts"])
 async def set_media_plan(*, state: AppState = Depends(get_state), body: MediaPlanBody):
     """مدة (وبداية اختياريًا) كل خلفية كما تُضبط من شريط الخلفيات؛ تُستخدم عند التوليد."""
-    if len(body.durations) != len(state.media_files):
-        raise HTTPException(status_code=400, detail="عدد المدد لا يطابق عدد الخلفيات.")
-    if any((not math.isfinite(d)) or d < 0.3 or d > 3600 for d in body.durations):
-        raise HTTPException(status_code=400, detail="مدة الخلفية يجب أن تكون بين 0.3 و3600 ثانية.")
-    if body.starts is not None:
-        if len(body.starts) != len(body.durations):
-            raise HTTPException(status_code=400, detail="عدد نقاط البداية لا يطابق عدد الخلفيات.")
-        if any((not math.isfinite(x)) or x < 0 or x > 36000 for x in body.starts):
-            raise HTTPException(status_code=400, detail="بداية الخلفية يجب أن تكون بين 0 و36000 ثانية.")
+    _validate_layout(body.durations, body.starts, body.offsets, len(state.media_files))
     state.media_plan = [round(float(d), 2) for d in body.durations]
     state.media_starts = [round(float(x), 2) for x in body.starts] if body.starts is not None else None
+    state.media_offsets = [round(float(x), 2) for x in body.offsets] if body.offsets is not None else None
     return {"ok": True, "durations": state.media_plan, "starts": state.media_starts}
 
 
@@ -3910,7 +3931,31 @@ async def set_media_plan(*, state: AppState = Depends(get_state), body: MediaPla
 async def reset_media_plan(*, state: AppState = Depends(get_state)):
     state.media_plan = None
     state.media_starts = None
+    state.media_offsets = None
     return {"ok": True}
+
+
+class MediaSplitBody(BaseModel):
+    index: int = Field(..., ge=0)
+    durations: List[float] = Field(..., min_length=2, max_length=200)
+    starts: List[float] = Field(..., max_length=200)
+    offsets: List[float] = Field(..., max_length=200)
+
+
+@app.post("/media/split", tags=["3. Manage Texts"])
+async def split_media_item(*, state: AppState = Depends(get_state), body: MediaSplitBody):
+    """قص خلفية بالموس: يكرّر عنصر الخلفية (نفس الملف) بعده مباشرة، والواجهة ترسل التوقيت الجديد كاملًا."""
+    if state.generation_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="لا يمكن قص الخلفية أثناء التوليد.")
+    n = len(state.media_files)
+    if body.index >= n:
+        raise HTTPException(status_code=404, detail="الخلفية غير موجودة.")
+    _validate_layout(body.durations, body.starts, body.offsets, n + 1)
+    state.media_files.insert(body.index + 1, state.media_files[body.index])
+    state.media_plan = [round(float(d), 2) for d in body.durations]
+    state.media_starts = [round(float(x), 2) for x in body.starts]
+    state.media_offsets = [round(float(x), 2) for x in body.offsets]
+    return {"ok": True, "total": len(state.media_files)}
 
 
 class AudioTrimBody(BaseModel):
@@ -4344,6 +4389,7 @@ async def project_open(*, state: AppState = Depends(get_state), project_id: str)
     plan = proj.get("media_plan")
     state.media_plan = plan if isinstance(plan, list) and len(plan) == len(media) else None
     state.media_starts = None
+    state.media_offsets = None
     state.audio_trim_stack = []
     state.project_id = proj["id"]
     return {"project_id": proj["id"], "name": proj["name"], "files": len(proj["files"])}

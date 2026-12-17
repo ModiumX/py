@@ -311,6 +311,7 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
 .mitem .xdel{flex:none;border:1px solid var(--line);background:transparent;color:#ff9a93;border-radius:8px;width:30px;height:30px;cursor:pointer;font-size:14px;line-height:1;padding:0}
 .mitem .xdel:hover{background:#ff6b6b22;border-color:var(--danger)}
 .mb.man{cursor:grab;touch-action:none}
+.mb.sel{outline:2px solid #ffd54a;outline-offset:-2px;z-index:2}
 .mb.man:active{cursor:grabbing}
 .uptoast{position:fixed;left:50%;bottom:calc(150px + var(--sb));transform:translateX(-50%);width:min(92vw,460px);background:#222736;border:1px solid var(--line);border-radius:12px;padding:10px 14px;z-index:210;box-shadow:0 8px 28px #0008;display:none}
 .uptoast .uplbl{font-size:13px;line-height:1.7;color:#e8ecfb}
@@ -393,6 +394,9 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
         <button class="btn small" id="fitBtn">ملاءمة الكل</button>
         <button class="btn small" id="mAutoBtn" title="يرجّع توقيت الخلفيات للوضع التلقائي (في اليدوي: بالتتابع بدون فراغات)">↺ توقيت الخلفيات تلقائي</button>
         <button class="btn small" id="trimBtn" title="قص بداية/نهاية الصوت">✂ قص الصوت</button>
+        <button class="btn small" id="razorBgBtn" title="قص الخلفية عند المؤشر (زي الموس في برامج المونتاج)">🔪 قص الخلفية</button>
+        <button class="btn small danger" id="delBgBtn" title="حذف الخلفية المحددة (اضغط عليها في الشريط) أو اللي عليها المؤشر">🗑 حذف الخلفية</button>
+        <button class="btn small" id="razorTextBtn" title="تقسيم نص المقطع اللي عليه المؤشر عند المؤشر">🔪 قص النص</button>
       </div>
       <div class="tl-scroll" id="tlScroll">
         <div class="tl-inner" id="tlInner">
@@ -888,7 +892,7 @@ const isMobile = () => window.matchMedia('(max-width:900px)').matches;
 
 const S = {
   segments: [], texts: [], media: [], audio: { available:false, duration:0 },
-  selSeg: -1, selText: 0, mediaIdx: null, pps: 60, starts: [], canUndoTrim: false,
+  selSeg: -1, selText: 0, mediaIdx: null, pps: 60, starts: [], offs: [], selBg: -1, bgItem: -1, lastAi: -2, canUndoTrim: false,
   playing: false, vBase: 0, vT0: 0, stopAt: null,
   undo: [], redo: [], fonts: {}, activeKey: null, dirty: false, saveTimer: null, saving: false,
 };
@@ -975,7 +979,7 @@ async function loadAll(keepSel = true) {
   const data = await api('/studio/data');
   const prevSel = S.selSeg;
   S.segments = (data.segments || []).map(s => ({ ...s, _id: uid++ })).sort((a, b) => a.start - b.start);
-  S.texts = data.texts || []; S.media = data.media || []; S.plan = data.media_plan || []; S.starts = data.media_starts || []; S.canUndoTrim = !!data.can_undo_trim; Object.keys(thumbs).forEach(k => delete thumbs[k]); S.bgv = Date.now(); S.audio = data.audio || { available:false, duration:0 };
+  S.texts = data.texts || []; S.media = data.media || []; S.plan = data.media_plan || []; S.starts = data.media_starts || []; S.offs = data.media_offsets || []; S.canUndoTrim = !!data.can_undo_trim; Object.keys(thumbs).forEach(k => delete thumbs[k]); S.bgv = Date.now(); S.audio = data.audio || { available:false, duration:0 };
   if (!S.texts.some(t => Number(t.id) === Number(S.selText))) S.selText = 0;
   S.selSeg = keepSel && prevSel < S.segments.length ? prevSel : (S.segments.length ? 0 : -1);
   if (S.audio.available) { audioEl.src = '/preview/audio?v=' + Date.now(); audioEl.load(); } else { audioEl.removeAttribute('src'); }
@@ -1043,7 +1047,7 @@ function syncBg(t) {
   let off = t % v.duration;
   if (isManual()) {   // بدون تكرار: الفيديو يبدأ من أول بداية مكانه في التايم لاين
     const b = (S.tl || bgTL()).find(x => S.media[x.i] && S.media[x.i].index === S.mediaIdx && t >= x.s - 1e-3 && t < x.e + 1e-3);
-    off = b ? clamp(t - b.s, 0, Math.max(0, v.duration - 0.05)) : 0;
+    off = b ? clamp((b.off || 0) + t - b.s, 0, Math.max(0, v.duration - 0.05)) : 0;
   }
   try { v.currentTime = off; } catch (_) {}
 }
@@ -1086,6 +1090,7 @@ function frame() {
   $('timeLbl').textContent = `${fmt(t)} / ${fmt(S.audio.available ? S.audio.duration : total())}`;
   $('seek').value = String(Math.round(t / tot * 1000));
   const ai = activeIndex(t);
+  if (ai !== S.lastAi) { S.lastAi = ai; if (ai >= 0 && ai !== S.selSeg && !drag) selectSeg(ai, false); }   // المقطع تحت المؤشر = المحدد في القائمة
   const key = ai < 0 ? 'none' : S.segments[ai]._id + ':' + S.segments[ai].text;
   if (key !== S.activeKey) {
     S.activeKey = key;
@@ -1245,16 +1250,17 @@ function manualLayout() {   // نفس منطق السيرفر في الوضع ا
   const useStarts = S.starts && S.starts.length === n && pOK();
   for (let i = 0; i < n; i++) {
     const m = S.media[i];
+    const off = (m.kind === 'video' && pOK() && S.offs && S.offs.length === n) ? S.offs[i] : 0;
     let d = pOK() ? S.plan[i] : (m.kind === 'video' ? vdur(m) : 5);
-    if (m.kind === 'video') d = Math.min(d, vdur(m));
+    if (m.kind === 'video') d = Math.min(d, Math.max(.3, vdur(m) - off));
     const st = useStarts ? S.starts[i] : cur; cur = st + d;
-    out.push({ i, s: st, d });
+    out.push({ i, s: st, d, off });
   }
   return out;
 }
 function bgTL() {   // نفس ترتيب التوليد على السيرفر
   const n = S.media.length; if (!n) return []; const D = total(), o = [];
-  if (isManual()) { manualLayout().forEach(x => { if (x.s < D - 1e-3) o.push({ i: x.i, s: x.s, e: Math.min(x.s + x.d, D) }); }); return o; }
+  if (isManual()) { manualLayout().forEach(x => { if (x.s < D - 1e-3) o.push({ i: x.i, s: x.s, e: Math.min(x.s + x.d, D), off: x.off }); }); return o; }
   if (pOK()) { let t = 0, k = 0; while (t < D - 1e-6 && k < 400) { const x = S.plan[k % n]; o.push({ i: k % n, s: t, e: Math.min(t + x, D) }); t += x; k++; } }
   else if (S.media.every(m => m.kind === 'image')) {
     if (n === 1) o.push({ i: 0, s: 0, e: D });
@@ -1267,6 +1273,7 @@ function mdur() {
   if (isManual()) return manualLayout().map(x => +x.d.toFixed(2));
   const tl = bgTL(); return S.media.map((m, i) => { const b = tl.find(x => x.i === i); return b ? Math.max(.5, +(b.e - b.s).toFixed(1)) : (m.kind === 'video' ? vdur(m) : 5); });
 }
+function moffs() { return isManual() ? manualLayout().map(x => +x.off.toFixed(2)) : (S.offs && S.offs.length === S.media.length ? S.offs.slice() : []); }
 function mstarts() { return isManual() ? manualLayout().map(x => +x.s.toFixed(2)) : (S.starts && S.starts.length === S.media.length ? S.starts.slice() : []); }
 function pickMedia(idx) {
   S.mediaIdx = idx; $('mediaSel').value = String(idx);
@@ -1278,11 +1285,12 @@ function bgSync(t) {
   const tl = S.tl || bgTL(); let b;
   if (isManual()) {   // الأحدث فوق، وبدون خلفية = أسود
     for (let k = tl.length - 1; k >= 0; k--) if (t >= tl[k].s && t < tl[k].e) { b = tl[k]; break; }
-    if (!b) { if (S.mediaIdx !== null) { S.mediaIdx = null; bgEl.innerHTML = ''; $('mediaSel').value = ''; renderMediaList(); $('empty').style.display = 'none'; } return; }
+    if (!b) { S.bgItem = -1; if (S.mediaIdx !== null) { S.mediaIdx = null; bgEl.innerHTML = ''; $('mediaSel').value = ''; renderMediaList(); $('empty').style.display = 'none'; } return; }
   } else b = tl.find(x => t >= x.s && t < x.e) || tl[0];
   if (!b || !S.media[b.i]) return;
-  const idx = S.media[b.i].index; if (idx === S.mediaIdx) return;
-  S.mediaIdx = idx; $('mediaSel').value = String(idx); renderMediaList(); showBackground();
+  const idx = S.media[b.i].index;
+  if (idx === S.mediaIdx) { if (isManual() && S.bgItem !== b.i) { S.bgItem = b.i; syncBg(t); } return; }
+  S.bgItem = b.i; S.mediaIdx = idx; $('mediaSel').value = String(idx); renderMediaList(); showBackground();
 }
 async function wfLoad() {
   const k = S.audio.available ? (S.audio.name + '|' + S.audio.duration) : '';
@@ -1329,7 +1337,7 @@ function renderBgTrack() {
   const seen = new Set(), ok = pOK(), man = isManual();
   S.tl.forEach(x => {
     const m = S.media[x.i], b = document.createElement('div'), first = !seen.has(x.i); seen.add(x.i);
-    b.className = 'mb' + (ok || man ? '' : ' auto') + (first ? '' : ' rep') + (man ? ' man' : ''); b.dataset.i = x.i;
+    b.className = 'mb' + (ok || man ? '' : ' auto') + (first ? '' : ' rep') + (man ? ' man' : '') + (man && x.i === S.selBg ? ' sel' : ''); b.dataset.i = x.i;
     b.style.left = x.s * S.pps + 'px'; b.style.width = Math.max(20, (x.e - x.s) * S.pps - 2) + 'px';
     if (m.kind === 'image') b.style.backgroundImage = `url(/preview/media/${m.index})`; else { vthumb(m); if (thumbs[m.index]) b.style.backgroundImage = `url(${thumbs[m.index]})`; }
     b.innerHTML = '<span class="ml"></span>'; b.firstChild.textContent = (m.kind === 'video' ? '🎞 ' : '🖼 ') + (x.i + 1) + ' · ' + (x.e - x.s).toFixed(1) + 'ث';
@@ -1342,39 +1350,40 @@ $('mtrack').addEventListener('pointerdown', e => {
   const h = e.target.closest('.mh');
   if (h) {
     e.preventDefault();
-    const i = Number(h.dataset.i), base = mdur(), mx = S.media[i] && S.media[i].kind === 'video' && isManual() ? vdur(S.media[i]) : 600;
-    bgMd = { i, x0: e.clientX, d0: base[i], base, st: mstarts(), mx }; $('mtrack').setPointerCapture(e.pointerId); return;
+    const i = Number(h.dataset.i), base = mdur(), of0 = moffs(), mx = S.media[i] && S.media[i].kind === 'video' && isManual() ? Math.max(.5, vdur(S.media[i]) - (of0[i] || 0)) : 600;
+    bgMd = { i, x0: e.clientX, d0: base[i], base, st: mstarts(), of: of0, mx }; $('mtrack').setPointerCapture(e.pointerId); return;
   }
   if (!isManual()) return;
   const bl = e.target.closest('.mb'); if (!bl) return; e.preventDefault();
   const i = Number(bl.dataset.i), base = mdur(), st = mstarts();
-  bgMv = { i, x0: e.clientX, s0: st[i], base, st, moved: false }; $('mtrack').setPointerCapture(e.pointerId);
+  bgMv = { i, x0: e.clientX, s0: st[i], base, st, of: moffs(), moved: false }; $('mtrack').setPointerCapture(e.pointerId);
 });
 $('mtrack').addEventListener('pointermove', e => {
   if (bgMd) {
     const p = bgMd.base.slice();
-    p[bgMd.i] = +clamp(bgMd.d0 + (e.clientX - bgMd.x0) / S.pps, .5, bgMd.mx).toFixed(1); S.plan = p; if (isManual()) S.starts = bgMd.st; renderBgTrack(); return;
+    p[bgMd.i] = +clamp(bgMd.d0 + (e.clientX - bgMd.x0) / S.pps, .5, bgMd.mx).toFixed(1); S.plan = p; if (isManual()) { S.starts = bgMd.st; S.offs = bgMd.of; } renderBgTrack(); return;
   }
   if (!bgMv) return;
   const dx = e.clientX - bgMv.x0; if (Math.abs(dx) > 3) bgMv.moved = true; if (!bgMv.moved) return;
   const { i, base, st } = bgMv, d = base[i], th = 8 / S.pps; let v = Math.max(0, bgMv.s0 + dx / S.pps), best = v, bd = th;
   const pts = [0]; st.forEach((a, k) => { if (k !== i) pts.push(a, a + base[k]); });
   pts.forEach(pt => [pt, pt - d].forEach(c => { const dd = Math.abs(c - v); if (c >= 0 && dd < bd) { bd = dd; best = c; } }));
-  const ns = st.slice(); ns[i] = +Math.max(0, best).toFixed(2); S.plan = base.slice(); S.starts = ns; renderBgTrack();
+  const ns = st.slice(); ns[i] = +Math.max(0, best).toFixed(2); S.plan = base.slice(); S.starts = ns; S.offs = bgMv.of; renderBgTrack();
 });
 async function saveBgLayout() {
   const body = { durations: S.plan };
   const st = isManual() ? S.starts : (S.starts && S.starts.length === S.plan.length ? S.starts : null); if (st && st.length === S.plan.length) body.starts = st;
+  const of = isManual() ? S.offs : (S.offs && S.offs.length === S.plan.length ? S.offs : null); if (of && of.length === S.plan.length) body.offsets = of;
   try { await api('/media/plan', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); chip('تم حفظ توقيت الخلفيات ✓', 'ok'); }
   catch (e) { toast('فشل حفظ توقيت الخلفيات: ' + e.message, true); }
 }
 const endBgDrag = async () => {
   if (bgMd) { bgMd = null; await saveBgLayout(); return; }
-  if (bgMv) { const mv = bgMv; bgMv = null; if (mv.moved) await saveBgLayout(); else if (S.media[mv.i]) pickMedia(S.media[mv.i].index); }
+  if (bgMv) { const mv = bgMv; bgMv = null; if (mv.moved) await saveBgLayout(); else if (S.media[mv.i]) { S.selBg = mv.i; pickMedia(S.media[mv.i].index); renderBgTrack(); } }
 };
 $('mtrack').addEventListener('pointerup', endBgDrag); $('mtrack').addEventListener('pointercancel', endBgDrag);
 $('mAutoBtn').addEventListener('click', async () => {
-  try { await api('/media/plan', { method: 'DELETE' }); S.plan = []; S.starts = []; renderBgTrack(); toast(isManual() ? 'الخلفيات صارت بالتتابع بدون فراغات ✓' : 'توقيت الخلفيات صار تلقائيًا ✓'); } catch (e) { toast(e.message, true); }
+  try { await api('/media/plan', { method: 'DELETE' }); S.plan = []; S.starts = []; S.offs = []; renderBgTrack(); toast(isManual() ? 'الخلفيات صارت بالتتابع بدون فراغات ✓' : 'توقيت الخلفيات صار تلقائيًا ✓'); } catch (e) { toast(e.message, true); }
 });
 $('videoMode').addEventListener('change', () => { S.mediaIdx = null; bgEl.innerHTML = ''; renderBgTrack(); bgSync(now()); });
 
@@ -1477,6 +1486,7 @@ function splitWords(txt) { const out = []; const re = /\S+/g; let m; while ((m =
 const hasWT = sg => Array.isArray(sg.word_starts) && sg.word_starts.length === splitWords(sg.text).length && sg.word_starts.length > 1;
 
 $('splitBtn').addEventListener('click', () => {
+  { const ai = activeIndex(now()); if (ai >= 0 && ai !== S.selSeg) selectSeg(ai, false); }   // المقطع اللي عليه المؤشر هو اللي يتقسّم
   const i = S.selSeg, sg = S.segments[i]; if (!sg) return;
   const ta = $('segText'), txt = sg.text, dur = sg.end - sg.start;
   const ws = splitWords(txt), wt = hasWT(sg) ? sg.word_starts : null;
@@ -1520,7 +1530,7 @@ $('splitBtn').addEventListener('click', () => {
     cutAt(k, round2(clamp(time, sg.start, sg.end)), wt ? 'تم القص عند مؤشر الكتابة بتوقيت الكلمة الدقيق' : 'تم القص عند مؤشر الكتابة (الزمن تقديري)');
     return;
   }
-  if (!tIn) { fail('ضع مؤشر التشغيل داخل المقطع، أو المس داخل النص لتحديد مكان القص، أو حدّد جزءًا'); return; }
+  if (!tIn) { fail('المؤشر مش داخل أي مقطع نص (أو قريب جدًا من حافته) — حرّكه جوه المقطع.'); return; }
   if (ws.length < 2) { fail('المقطع كلمة واحدة؛ لا يمكن تقسيم النص'); return; }
   let k = 1, bd = Infinity;
   for (let q = 1; q < ws.length; q++) { const at = wt ? wt[q] : sg.start + dur * nz(txt.slice(0, ws[q].a)) / total; const d = Math.abs(at - t); if (d < bd) { bd = d; k = q; } }
@@ -2353,6 +2363,33 @@ const aClose = () => { if (!A.busy) { closeSheet('wizSheet'); aReset(); } };
 $('aCancel').addEventListener('click', aClose); $('aCancelX').addEventListener('click', aClose);
 $('openWizard').addEventListener('click', aOpen);
 window.__aiCost = aiCostRefresh;
+
+/* ====================== موس الخلفية + حذف الخلفية + موس النص ====================== */
+const JSONH = { 'Content-Type': 'application/json' };
+$('razorBgBtn').addEventListener('click', async () => {
+  if (!S.media.length) { toast('مفيش خلفيات للقص.', true); return; }
+  const t = now();
+  if (!isManual()) { $('videoMode').value = 'manual'; $('videoMode').dispatchEvent(new Event('change')); toast('حوّلت وضع الخلفيات لـ «يدوي» عشان تقدر تقص وتحرّك.'); }
+  const lay = manualLayout(); let b = null; lay.forEach(x => { if (t >= x.s && t < x.s + x.d - 1e-6) b = x; });
+  if (!b) { toast('المؤشر مش على أي خلفية — حرّكه على الخلفية اللي عايز تقصها.', true); return; }
+  const local = t - b.s;
+  if (local < .3 || b.d - local < .3) { toast('المؤشر قريب جدًا من حافة الخلفية (لازم 0.3 ثانية على الأقل من كل جهة).', true); return; }
+  const i = b.i, isV = S.media[i].kind === 'video', r2 = v => +v.toFixed(2);
+  const dur = lay.map(x => r2(x.d)), st = lay.map(x => r2(x.s)), ofs = lay.map(x => r2(x.off));
+  dur.splice(i, 1, r2(local), r2(b.d - local)); st.splice(i, 1, st[i], r2(b.s + local)); ofs.splice(i, 1, ofs[i], isV ? r2(ofs[i] + local) : 0);
+  try { await api('/media/split', { method: 'POST', headers: JSONH, body: JSON.stringify({ index: i, durations: dur, starts: st, offsets: ofs }) }); S.selBg = i + 1; await loadAll(false); seek(t); toast('تم قص الخلفية عند المؤشر ✓ — اضغط على أي جزء لحذفه أو اسحبه.'); }
+  catch (e) { toast('تعذر القص: ' + e.message, true); }
+});
+$('delBgBtn').addEventListener('click', async () => {
+  if (!S.media.length) return; const t = now(); let i = S.selBg;
+  if (!(i >= 0 && i < S.media.length)) { const hit = manualLayout().filter(x => t >= x.s && t < x.s + x.d); i = hit.length ? hit[hit.length - 1].i : -1; }
+  if (i < 0) { toast('اضغط على خلفية في الشريط (أو حط المؤشر عليها) الأول.', true); return; }
+  try {
+    if (isManual()) { S.plan = mdur(); S.starts = mstarts(); S.offs = moffs(); await saveBgLayout(); }   // باقي الخلفيات تفضل في أماكنها
+    await api('/media/' + S.media[i].index, { method: 'DELETE' }); S.selBg = -1; await loadAll(false); toast('تم حذف الخلفية ✓');
+  } catch (e) { toast('تعذر الحذف: ' + e.message, true); }
+});
+$('razorTextBtn').addEventListener('click', () => $('splitBtn').click());
 
 /* ====================== قص الصوت ====================== */
 const clk = t => { t = Math.max(0, t || 0); const m = Math.floor(t / 60), sec = t - m * 60; return m + ':' + (sec < 10 ? '0' : '') + sec.toFixed(1); };
