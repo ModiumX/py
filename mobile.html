@@ -200,7 +200,7 @@ document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{close();open(b.d
 document.querySelectorAll('[data-x]').forEach(b=>b.onclick=()=>{if(!busy)close()});
 document.querySelectorAll('.sh').forEach(s=>s.onclick=e=>{if(e.target===s&&!busy)close()});
 /* load */
-async function load(){const d=await api('/studio/data');S.segs=(d.segments||[]).map((s,i,a)=>({...s,end:s.end??(a[i+1]?a[i+1].start:s.start+2)}));S.texts=d.texts||[];S.media=d.media||[];S.plan=d.media_plan||[];S.starts=d.media_starts||[];S.offs=d.media_offsets||[];S.sb=-1;S.bgk=null;S.au=d.audio||{};S.hasFont=!!d.has_font;S.si=-1;if((S.texts.find(x=>+x.id===0)||{}).qcf2)qcfWarm();
+async function load(){const d=await api('/studio/data');S.segs=(d.segments||[]).map((s,i,a)=>({...s,end:s.end??(a[i+1]?a[i+1].start:s.start+2)}));S.texts=d.texts||[];S.media=d.media||[];S.plan=d.media_plan||[];S.starts=d.media_starts||[];S.offs=d.media_offsets||[];S.sb=-1;S.bgk=null;if(d.media_offsets===undefined&&!window.__old){window.__old=1;setTimeout(()=>toast('⚠️ السيرفر شغال بنسخة قديمة من main.py — حدّثه وأعد التشغيل',1),500)}S.au=d.audio||{};S.hasFont=!!d.has_font;S.si=-1;if((S.texts.find(x=>+x.id===0)||{}).qcf2)qcfWarm();
  if(!S.texts.find(t=>+t.id===0))S.texts.unshift({id:0,x_ratio:.5,y_ratio:.5,font_size:40,outline_size:2,text_hex:'#FFFFFF',outline_hex:'#000000'});
  if(S.au.available){aud.src='/preview/audio?v='+Date.now();aud.load()}else aud.removeAttribute('src');
  $('empty').style.display=S.au.available||S.segs.length?'none':'flex';bgUI();stage();tlUI();frame();$('mi').textContent=S.media.length?'الخلفيات الحالية: '+S.media.length+' ('+(S.media[0].kind==='video'?'فيديو':'صور')+')':'لا توجد خلفية بعد.';
@@ -295,19 +295,19 @@ const thumbs={};
 function vthumb(m){if(thumbs[m.index]!==undefined)return;thumbs[m.index]=null;const v=document.createElement('video');v.muted=true;v.playsInline=true;v.preload='metadata';v.crossOrigin='anonymous';v.src='/preview/media/'+m.index+'?v='+S.bgv;
  v.onloadedmetadata=()=>{try{v.currentTime=Math.min(1,(v.duration||2)/2)}catch(_){}};
  v.onseeked=()=>{try{const c=document.createElement('canvas'),r=v.videoWidth/v.videoHeight||1;c.height=72;c.width=Math.round(72*r);c.getContext('2d').drawImage(v,0,0,c.width,c.height);thumbs[m.index]=c.toDataURL('image/jpeg',.6);mtUI()}catch(_){}v.removeAttribute('src');v.load()};v.onerror=()=>{}}
-function mtUI(){const T=$('mtk');T.innerHTML='';$('bgbar').style.display=S.media.length?'flex':'none';S.tl=bgTL();if(!S.media.length)return;const p=$('tw').clientWidth/2,n=S.media.length,seen=new Set(),ok=pOK();
+function mtUI(){const T=$('mtk');T.innerHTML='';if(S.sb>=S.media.length)S.sb=-1;$('bgbar').style.display=S.sb>=0?'flex':'none';S.tl=bgTL();if(!S.media.length)return;const p=$('tw').clientWidth/2,n=S.media.length,seen=new Set(),ok=pOK();
  S.tl.forEach((x,k)=>{const m=S.media[x.i],b=document.createElement('div'),first=!seen.has(x.i);seen.add(x.i);
-  b.className='mb'+(ok||isMan()?'':' auto')+(first?'':' rep')+(isMan()&&x.i===S.sb?' sel':'');b.dataset.b=x.i;b.style.left=p+x.s*PPS+'px';b.style.width=Math.max(20,(x.e-x.s)*PPS-2)+'px';
+  b.className='mb'+(ok||isMan()?'':' auto')+(first?'':' rep')+(x.i===S.sb?' sel':'');b.dataset.b=x.i;b.style.left=p+x.s*PPS+'px';b.style.width=Math.max(20,(x.e-x.s)*PPS-2)+'px';
   if(m.kind==='image')b.style.backgroundImage='url(/preview/media/'+m.index+')';else{vthumb(m);if(thumbs[m.index])b.style.backgroundImage='url('+thumbs[m.index]+')'}
   b.append((m.kind==='video'?'🎞️ ':'🖼️ ')+(x.i+1)+' · '+(x.e-x.s).toFixed(1)+'ث');
   if(first){const h=document.createElement('span');h.className='mh';h.dataset.i=x.i;h.textContent='⋮';b.appendChild(h)}T.appendChild(b)});
  bgSync(getT())}
 $('mtk').onpointerdown=e=>{const i=e.target.dataset.i;if(i===undefined)return;e.preventDefault();const m=S.media[+i],of=moffs();md={i:+i,x0:e.clientX,d0:mdur()[+i],base:mdur(),st:mstarts(),of,mx:(isMan()&&m&&m.kind==='video')?Math.max(.5,vdur(m)-(of[+i]||0)):600};$('mtk').setPointerCapture(e.pointerId)};
-$('mtk').onclick=e=>{const b=e.target.closest('.mb');if(!b||e.target.classList.contains('mh')||!isMan())return;S.sb=+b.dataset.b;mtUI()};
+$('mtk').onclick=e=>{if(e.target.classList.contains('mh'))return;const b=e.target.closest('.mb');S.sb=b?+b.dataset.b:-1;mtUI()};
 $('mtk').onpointermove=e=>{if(!md)return;const p=md.base.slice();p[md.i]=+cl(md.d0+(e.clientX-md.x0)/PPS,.5,md.mx).toFixed(1);S.plan=p;if(isMan()){S.starts=md.st;S.offs=md.of}mtUI();const f=S.tl.find(x=>x.i===md.i);setT(Math.min(DUR(),f?f.e:0));frame()};
 $('mtk').onpointerup=$('mtk').onpointercancel=async()=>{if(!md)return;md=null;vib();try{await saveLay()}catch(x){toast(x.message,1)}};
-$('bRz').onclick=async()=>{if(!S.media.length)return toast('مفيش خلفيات',1);const t=getT();if(!isMan()){$('bm').value='manual';toast('حوّلت وضع الخلفيات لـ «يدوي» عشان القص')}
- const lay=manLay();let b=null;lay.forEach(x=>{if(t>=x.s&&t<x.s+x.d-1e-6)b=x});if(!b)return toast('المؤشر مش على خلفية — حرّكه عليها الأول',1);
+$('bRz').onclick=async()=>{if(!S.media.length)return toast('مفيش خلفيات',1);const t=getT(),sel=S.sb;if(!(sel>=0&&sel<S.media.length))return toast('المس الخلفية في الشريط أولًا',1);if(!isMan()){$('bm').value='manual';toast('حوّلت وضع الخلفيات لـ «يدوي» عشان القص')}
+ const lay=manLay(),b=lay[sel];if(!b||t<b.s||t>=b.s+b.d-1e-6)return toast('حرّك المؤشر جوه الخلفية المحددة عشان تقصها',1);
  const lc=t-b.s;if(lc<.3||b.d-lc<.3)return toast('المؤشر قريب من حافة الخلفية (٠٫٣ ث على الأقل)',1);
  const i=b.i,r=v=>+v.toFixed(2),du=lay.map(x=>r(x.d)),st=lay.map(x=>r(x.s)),of=lay.map(x=>r(x.off));
  du.splice(i,1,r(lc),r(b.d-lc));st.splice(i,1,st[i],r(b.s+lc));of.splice(i,1,of[i],S.media[i].kind==='video'?r(of[i]+lc):0);
@@ -315,7 +315,7 @@ $('bRz').onclick=async()=>{if(!S.media.length)return toast('مفيش خلفيا�
 const nudge=async dx=>{if(!isMan())return toast('اختار وضع «يدوي» من إعدادات الخلفية',1);const i=selBg();if(i<0)return toast('المس خلفية في الشريط أولًا',1);
  S.plan=mdur();S.starts=mstarts();S.offs=moffs();S.starts[i]=+Math.max(0,S.starts[i]+dx).toFixed(2);S.sb=i;mtUI();try{await saveLay()}catch(e){toast(e.message,1)}};
 $('bL').onclick=()=>nudge(-.5);$('bR').onclick=()=>nudge(.5);
-$('bDl').onclick=async()=>{const i=selBg();if(i<0)return toast('المس خلفية في الشريط أو ضع المؤشر عليها',1);
+$('bDl').onclick=async()=>{const i=S.sb;if(!(i>=0&&i<S.media.length))return toast('المس الخلفية في الشريط أولًا',1);
  try{if(isMan()){S.plan=mdur();S.starts=mstarts();S.offs=moffs();await saveLay()}await api('/media/'+S.media[i].index,{method:'DELETE'});S.sb=-1;const t=getT();await load();setT(t);frame();vib();toast('🗑 تم حذف الخلفية')}catch(e){toast(e.message,1)}};
 $('mAuto').onclick=async()=>{try{await api('/media/plan',{method:'DELETE'});S.plan=[];S.starts=[];S.offs=[];mtUI();toast(isMan()?'الخلفيات صارت بالتتابع بدون فراغات ✓':'توقيت الخلفيات صار تلقائيًا ✓')}catch(e){toast(e.message,1)}};
 /* history + autosave */

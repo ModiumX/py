@@ -394,9 +394,9 @@ select[multiple] option{padding:8px 6px;border-radius:6px}
         <button class="btn small" id="fitBtn">ملاءمة الكل</button>
         <button class="btn small" id="mAutoBtn" title="يرجّع توقيت الخلفيات للوضع التلقائي (في اليدوي: بالتتابع بدون فراغات)">↺ توقيت الخلفيات تلقائي</button>
         <button class="btn small" id="trimBtn" title="قص بداية/نهاية الصوت">✂ قص الصوت</button>
-        <button class="btn small" id="razorBgBtn" title="قص الخلفية عند المؤشر (زي الموس في برامج المونتاج)">🔪 قص الخلفية</button>
-        <button class="btn small danger" id="delBgBtn" title="حذف الخلفية المحددة (اضغط عليها في الشريط) أو اللي عليها المؤشر">🗑 حذف الخلفية</button>
-        <button class="btn small" id="razorTextBtn" title="تقسيم نص المقطع اللي عليه المؤشر عند المؤشر">🔪 قص النص</button>
+        <button class="btn small" id="razorBgBtn" style="display:none" title="قص الخلفية عند المؤشر (زي الموس في برامج المونتاج)">🔪 قص الخلفية</button>
+        <button class="btn small danger" id="delBgBtn" style="display:none" title="حذف الخلفية المحددة (اضغط عليها في الشريط) أو اللي عليها المؤشر">🗑 حذف الخلفية</button>
+        <button class="btn small" id="razorTextBtn" style="display:none" title="تقسيم نص المقطع اللي عليه المؤشر عند المؤشر">🔪 قص النص</button>
       </div>
       <div class="tl-scroll" id="tlScroll">
         <div class="tl-inner" id="tlInner">
@@ -979,7 +979,8 @@ async function loadAll(keepSel = true) {
   const data = await api('/studio/data');
   const prevSel = S.selSeg;
   S.segments = (data.segments || []).map(s => ({ ...s, _id: uid++ })).sort((a, b) => a.start - b.start);
-  S.texts = data.texts || []; S.media = data.media || []; S.plan = data.media_plan || []; S.starts = data.media_starts || []; S.offs = data.media_offsets || []; S.canUndoTrim = !!data.can_undo_trim; Object.keys(thumbs).forEach(k => delete thumbs[k]); S.bgv = Date.now(); S.audio = data.audio || { available:false, duration:0 };
+  S.texts = data.texts || []; S.media = data.media || []; S.plan = data.media_plan || []; S.starts = data.media_starts || []; S.offs = data.media_offsets || [];
+  if (data.media_offsets === undefined && !window.__oldSrv) { window.__oldSrv = 1; toast('⚠️ السيرفر شغال بنسخة قديمة من main.py (الحذف والقص ورفع أكتر من مرة مش هيشتغلوا). حدّث main.py وأعد تشغيل السيرفر.', true); } S.canUndoTrim = !!data.can_undo_trim; Object.keys(thumbs).forEach(k => delete thumbs[k]); S.bgv = Date.now(); S.audio = data.audio || { available:false, duration:0 };
   if (!S.texts.some(t => Number(t.id) === Number(S.selText))) S.selText = 0;
   S.selSeg = keepSel && prevSel < S.segments.length ? prevSel : (S.segments.length ? 0 : -1);
   if (S.audio.available) { audioEl.src = '/preview/audio?v=' + Date.now(); audioEl.load(); } else { audioEl.removeAttribute('src'); }
@@ -1090,7 +1091,7 @@ function frame() {
   $('timeLbl').textContent = `${fmt(t)} / ${fmt(S.audio.available ? S.audio.duration : total())}`;
   $('seek').value = String(Math.round(t / tot * 1000));
   const ai = activeIndex(t);
-  if (ai !== S.lastAi) { S.lastAi = ai; if (ai >= 0 && ai !== S.selSeg && !drag) selectSeg(ai, false); }   // المقطع تحت المؤشر = المحدد في القائمة
+  if (ai !== S.lastAi) { S.lastAi = ai; $('razorTextBtn').style.display = ai >= 0 ? '' : 'none'; if (ai >= 0 && ai !== S.selSeg && !drag) selectSeg(ai, false); }   // المقطع تحت المؤشر = المحدد في القائمة
   const key = ai < 0 ? 'none' : S.segments[ai]._id + ':' + S.segments[ai].text;
   if (key !== S.activeKey) {
     S.activeKey = key;
@@ -1332,12 +1333,14 @@ function vthumb(m) {
   v.onloadedmetadata = () => { try { v.currentTime = Math.min(1, (v.duration || 2) / 2); } catch (_) {} };
   v.onseeked = () => { try { const c = document.createElement('canvas'), r = v.videoWidth / v.videoHeight || 1; c.height = 80; c.width = Math.round(80 * r); c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); thumbs[m.index] = c.toDataURL('image/jpeg', .6); renderBgTrack(); } catch (_) {} v.removeAttribute('src'); v.load(); };
 }
+function updateBgButtons() { const ok = S.selBg >= 0 && S.selBg < S.media.length; $('razorBgBtn').style.display = ok ? '' : 'none'; $('delBgBtn').style.display = ok ? '' : 'none'; }
 function renderBgTrack() {
+  if (S.selBg >= S.media.length) S.selBg = -1; updateBgButtons();
   const T = $('mtrack'); T.innerHTML = ''; S.tl = bgTL(); if (!S.media.length) return;
   const seen = new Set(), ok = pOK(), man = isManual();
   S.tl.forEach(x => {
     const m = S.media[x.i], b = document.createElement('div'), first = !seen.has(x.i); seen.add(x.i);
-    b.className = 'mb' + (ok || man ? '' : ' auto') + (first ? '' : ' rep') + (man ? ' man' : '') + (man && x.i === S.selBg ? ' sel' : ''); b.dataset.i = x.i;
+    b.className = 'mb' + (ok || man ? '' : ' auto') + (first ? '' : ' rep') + (man ? ' man' : '') + (x.i === S.selBg ? ' sel' : ''); b.dataset.i = x.i;
     b.style.left = x.s * S.pps + 'px'; b.style.width = Math.max(20, (x.e - x.s) * S.pps - 2) + 'px';
     if (m.kind === 'image') b.style.backgroundImage = `url(/preview/media/${m.index})`; else { vthumb(m); if (thumbs[m.index]) b.style.backgroundImage = `url(${thumbs[m.index]})`; }
     b.innerHTML = '<span class="ml"></span>'; b.firstChild.textContent = (m.kind === 'video' ? '🎞 ' : '🖼 ') + (x.i + 1) + ' · ' + (x.e - x.s).toFixed(1) + 'ث';
@@ -1353,8 +1356,10 @@ $('mtrack').addEventListener('pointerdown', e => {
     const i = Number(h.dataset.i), base = mdur(), of0 = moffs(), mx = S.media[i] && S.media[i].kind === 'video' && isManual() ? Math.max(.5, vdur(S.media[i]) - (of0[i] || 0)) : 600;
     bgMd = { i, x0: e.clientX, d0: base[i], base, st: mstarts(), of: of0, mx }; $('mtrack').setPointerCapture(e.pointerId); return;
   }
-  if (!isManual()) return;
-  const bl = e.target.closest('.mb'); if (!bl) return; e.preventDefault();
+  const bl = e.target.closest('.mb');
+  if (!bl) { if (S.selBg !== -1) { S.selBg = -1; renderBgTrack(); } return; }
+  if (!isManual()) { S.selBg = Number(bl.dataset.i); renderBgTrack(); return; }
+  e.preventDefault();
   const i = Number(bl.dataset.i), base = mdur(), st = mstarts();
   bgMv = { i, x0: e.clientX, s0: st[i], base, st, of: moffs(), moved: false }; $('mtrack').setPointerCapture(e.pointerId);
 });
@@ -2368,10 +2373,11 @@ window.__aiCost = aiCostRefresh;
 const JSONH = { 'Content-Type': 'application/json' };
 $('razorBgBtn').addEventListener('click', async () => {
   if (!S.media.length) { toast('مفيش خلفيات للقص.', true); return; }
+  const sel = S.selBg; if (!(sel >= 0 && sel < S.media.length)) { toast('اضغط على الخلفية في الشريط الأول.', true); return; }
   const t = now();
   if (!isManual()) { $('videoMode').value = 'manual'; $('videoMode').dispatchEvent(new Event('change')); toast('حوّلت وضع الخلفيات لـ «يدوي» عشان تقدر تقص وتحرّك.'); }
-  const lay = manualLayout(); let b = null; lay.forEach(x => { if (t >= x.s && t < x.s + x.d - 1e-6) b = x; });
-  if (!b) { toast('المؤشر مش على أي خلفية — حرّكه على الخلفية اللي عايز تقصها.', true); return; }
+  const lay = manualLayout(), b = lay[sel];
+  if (!b || t < b.s || t >= b.s + b.d - 1e-6) { toast('حرّك المؤشر جوه الخلفية المحددة عشان تقصها.', true); return; }
   const local = t - b.s;
   if (local < .3 || b.d - local < .3) { toast('المؤشر قريب جدًا من حافة الخلفية (لازم 0.3 ثانية على الأقل من كل جهة).', true); return; }
   const i = b.i, isV = S.media[i].kind === 'video', r2 = v => +v.toFixed(2);
@@ -2381,9 +2387,8 @@ $('razorBgBtn').addEventListener('click', async () => {
   catch (e) { toast('تعذر القص: ' + e.message, true); }
 });
 $('delBgBtn').addEventListener('click', async () => {
-  if (!S.media.length) return; const t = now(); let i = S.selBg;
-  if (!(i >= 0 && i < S.media.length)) { const hit = manualLayout().filter(x => t >= x.s && t < x.s + x.d); i = hit.length ? hit[hit.length - 1].i : -1; }
-  if (i < 0) { toast('اضغط على خلفية في الشريط (أو حط المؤشر عليها) الأول.', true); return; }
+  const i = S.selBg;
+  if (!(i >= 0 && i < S.media.length)) { toast('اضغط على الخلفية في الشريط الأول.', true); return; }
   try {
     if (isManual()) { S.plan = mdur(); S.starts = mstarts(); S.offs = moffs(); await saveBgLayout(); }   // باقي الخلفيات تفضل في أماكنها
     await api('/media/' + S.media[i].index, { method: 'DELETE' }); S.selBg = -1; await loadAll(false); toast('تم حذف الخلفية ✓');

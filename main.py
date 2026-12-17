@@ -2327,6 +2327,22 @@ def _media_default_seconds(path: str) -> float:
     return round(d, 2) if d > 0.5 else 10.0
 
 
+def prune_missing_media(state: "AppState") -> None:
+    """يشيل من القائمة أي ملف خلفية اتمسح من القرص، ويحافظ على توافق (المدد/البدايات/الإزاحات) مع الترتيب."""
+    files = state.media_files
+    n = len(files)
+    keep = [i for i, pth in enumerate(files) if os.path.isfile(pth)]
+    if len(keep) == n:
+        return
+
+    def sub(arr):
+        return [arr[i] for i in keep] if (arr and len(arr) == n) else None
+    state.media_plan, state.media_starts, state.media_offsets = sub(state.media_plan), sub(state.media_starts), sub(state.media_offsets)
+    state.media_files = [files[i] for i in keep]
+    if not state.media_files:
+        state.media_plan = state.media_starts = state.media_offsets = None
+
+
 def media_append(state: "AppState", paths: List[str]) -> None:
     """يضيف خلفيات جديدة في آخر القائمة (بدون مسح الموجود) ويحافظ على توقيتاتها اليدوية.
     دالة متزامنة (ffprobe)، تُستدعى من thread في المسارات async."""
@@ -3531,13 +3547,24 @@ async def upload_media_files(*, state: AppState = Depends(get_state), files: Lis
     return JSONResponse(content={"message": f"{len(files)} media files uploaded.", "paths": new_paths, "total": len(state.media_files)})
 
 
+@app.post("/media/clear", tags=["3. Manage Texts"])
+async def clear_media(*, state: AppState = Depends(get_state)):
+    """يفضّي قائمة الخلفيات على السيرفر (الـ Service Worker بيستخدمه قبل ما يرفع خلفيات الجهاز وقت التصدير)."""
+    if state.generation_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="لا يمكن تفريغ الخلفيات أثناء التوليد.")
+    state.media_files = []
+    state.media_plan = state.media_starts = state.media_offsets = None
+    return {"ok": True}
+
+
 @app.delete("/media/{media_index}", tags=["3. Manage Texts"])
 async def delete_media_item(*, state: AppState = Depends(get_state), media_index: int):
     """حذف خلفية واحدة من القائمة (الباقي يفضل محفوظ بتوقيته)."""
     if state.generation_status.get("status") == "processing":
         raise HTTPException(status_code=409, detail="لا يمكن حذف خلفية أثناء التوليد.")
+    prune_missing_media(state)
     if media_index < 0 or media_index >= len(state.media_files):
-        raise HTTPException(status_code=404, detail="الخلفية غير موجودة.")
+        raise HTTPException(status_code=404, detail="الخلفية غير موجودة — حدّث الصفحة وجرّب تاني.")
     n = len(state.media_files)
     removed = state.media_files.pop(media_index)
     if state.media_plan and len(state.media_plan) == n:
@@ -3864,6 +3891,7 @@ def _studio_read_segments(state: "AppState") -> List[Dict[str, Any]]:
 @app.get("/studio/data", tags=["3. Manage Texts"])
 async def studio_data(*, state: AppState = Depends(get_state)):
     """كل ما يحتاجه الاستوديو في طلب واحد: المقاطع، الصوت، الخلفيات، النصوص وإعداداتها."""
+    prune_missing_media(state)
     segments = await asyncio.to_thread(_studio_read_segments, state)
     audio = {"available": False, "name": None, "duration": 0.0}
     if state.audio_file_path and os.path.isfile(state.audio_file_path):
@@ -3947,9 +3975,10 @@ async def split_media_item(*, state: AppState = Depends(get_state), body: MediaS
     """قص خلفية بالموس: يكرّر عنصر الخلفية (نفس الملف) بعده مباشرة، والواجهة ترسل التوقيت الجديد كاملًا."""
     if state.generation_status.get("status") == "processing":
         raise HTTPException(status_code=409, detail="لا يمكن قص الخلفية أثناء التوليد.")
+    prune_missing_media(state)
     n = len(state.media_files)
     if body.index >= n:
-        raise HTTPException(status_code=404, detail="الخلفية غير موجودة.")
+        raise HTTPException(status_code=404, detail="الخلفية غير موجودة — حدّث الصفحة وجرّب تاني.")
     _validate_layout(body.durations, body.starts, body.offsets, n + 1)
     state.media_files.insert(body.index + 1, state.media_files[body.index])
     state.media_plan = [round(float(d), 2) for d in body.durations]
