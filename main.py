@@ -731,6 +731,8 @@ class AppState:
         self.font_file_path: Optional[str] = default_font_path()   # خط جاهز افتراضي (يمكن استبداله بالرفع أو بالاختيار)
         self.media_files: List[str] = []
         self.media_plan: Optional[List[float]] = None   # مدة كل خلفية بالثواني (من شريط الخلفيات)؛ None = تلقائي
+        self.media_starts: Optional[List[float]] = None  # بداية كل خلفية بالثواني (الوضع اليدوي)؛ None = بالتتابع بدون فراغات
+        self.audio_trim_stack: List[Dict[str, Any]] = []  # لقطات للتراجع عن قص الصوت
         self.extra_texts: List[Dict[str, Any]] = []
         self.next_extra_text_id: int = 1
         # صور النصوص المرسومة في المتصفح (الاستوديو) لتطابق المعاينة تمامًا؛ تُستخدم بدل رسم PIL عند الطلب
@@ -1525,7 +1527,13 @@ IMAGE_EFFECTS = {"none", "zoom_in", "zoom_out", "pan_left", "pan_right"}
 CHUNK_SECONDS = max(4, _env_int("CHUNK_SECONDS", 15))      # أقصى طول للدفعة الواحدة
 CHUNK_MAX_SEGS = max(1, _env_int("CHUNK_MAX_SEGS", 6))     # أقصى عدد مقاطع نصية في الدفعة
 CHUNK_MAX_BG = max(1, _env_int("CHUNK_MAX_BG", 2))         # أقصى عدد خلفيات (صور/فيديوهات) مفتوحة معًا
-IMAGE_XFADE = 0.5                                          # مدة المزج بين صورتين (ث)
+IMAGE_XFADE = 0.5                                          # مدة المزج الافتراضية بين خلفيتين (ث) — تُضبط من الواجهة
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+DEFAULT_IMAGE_SECONDS = 5.0                                # مدة الصورة الافتراضية في الوضع اليدوي
+
+
+def is_image_path(path: str) -> bool:
+    return str(path).lower().endswith(IMAGE_EXTS)
 
 
 def x264_params(width: int, height: int) -> str:
@@ -1601,10 +1609,24 @@ def text_fx_chain(effect: str, d: float, s: float, e: float, t0: float, t1: floa
     return vf, x, y
 
 
-def bg_image_chain(idx: int, label: str, span, t0: float, t1: float, w: int, h: int, fps: int,
-                   scale_filter: str, effect: str, fade: bool, is_last: bool) -> str:
+def bg_fade_filters(it: Dict[str, Any], t0: float, t1: float) -> List[str]:
+    """مزج الدخول/الخروج (alpha) لخلفية داخل نافذة [t0,t1). يرجع [] لو الخلفية بلا مزج."""
+    fin, fout = it.get("fin", 0.0), it.get("fout", 0.0)
+    if fin <= 0 and fout <= 0:
+        return []
+    b0, b1x = it["b0"], it["b1"]
+    out = ["format=yuva420p"]
+    if fin > 0 and b0 + fin > t0:
+        out.append(f"fade=t=in:st={b0 - t0:.4f}:d={fin:.3f}:alpha=1")
+    if fout > 0 and b1x - fout < t1:
+        out.append(f"fade=t=out:st={b1x - fout - t0:.4f}:d={fout:.3f}:alpha=1")
+    return out
+
+
+def bg_image_chain(idx: int, label: str, it: Dict[str, Any], t0: float, t1: float, w: int, h: int, fps: int,
+                   scale_filter: str, effect: str) -> str:
     """خلفية صورة داخل نافذة: Ken Burns متصل بين النوافذ + مزج تدريجي. إدخال الصورة إطار واحد (بلا -loop)."""
-    b0, b1x, _ = span
+    b0, b1x = it["b0"], it["b1"]
     gs, ge = max(b0, t0), min(b1x, t1)
     ls = gs - t0
     n = max(1, int(round((ge - gs) * fps)))
@@ -1628,15 +1650,35 @@ def bg_image_chain(idx: int, label: str, span, t0: float, t1: float, w: int, h: 
     else:
         parts.append(f"loop=loop={n}:size=1")
     parts.append(f"setpts=N/({fps}*TB)+{ls:.4f}/TB")
-    if fade:
-        parts.append("format=yuva420p")
-        if b0 + IMAGE_XFADE > t0:
-            parts.append(f"fade=t=in:st={b0 - t0:.4f}:d={IMAGE_XFADE:.3f}:alpha=1")
-        if is_last and b1x - IMAGE_XFADE < t1:
-            parts.append(f"fade=t=out:st={b1x - IMAGE_XFADE - t0:.4f}:d={IMAGE_XFADE:.3f}:alpha=1")
-    else:
-        parts.append("format=yuv420p")
+    fades = bg_fade_filters(it, t0, t1)
+    parts.extend(fades if fades else ["format=yuv420p"])
     return ",".join(parts) + f"[{label}]"
+
+
+def plan_bg_items(raw: List, audio_duration: float, fade_on: bool, fade_dur: float, src_durs: List[float], kinds: List[str],
+                  dip: bool = False) -> List[Dict[str, Any]]:
+    """يحوّل جدول الخلفيات الخام [(رقم الملف, بداية, نهاية)] إلى عناصر جاهزة للترميز.
+    - المزج تدريجي: كل خلفية تظهر تدريجيًا عند بدايتها فوق السابقة (تذوب السابقة تحتها)؛
+      وتختفي تدريجيًا في نهايتها إلا لو تلتها خلفية مباشرة (هي اللي بتغطيها).
+    - dip=True (عبر الأسود): كل خلفية تختفي تدريجيًا للأسود ثم تظهر التالية تدريجيًا من الأسود (بدون تداخل).
+    - الفراغات بين الخلفيات (الوضع اليدوي) تبقى سوداء."""
+    xf = max(0.1, min(5.0, float(fade_dur or IMAGE_XFADE)))
+    items: List[Dict[str, Any]] = []
+    n = len(raw)
+    for j, (mi, s_, e_) in enumerate(raw):
+        s_, e_ = max(0.0, s_), min(e_, audio_duration)
+        if e_ - s_ <= 0.02:
+            continue
+        dur = e_ - s_
+        fin = min(xf, dur / 2.0) if fade_on else 0.0
+        fout, ext = (min(xf, dur / 2.0) if fade_on else 0.0), e_
+        if fade_on and not dip and j + 1 < n:
+            nmi, ns, ne = raw[j + 1]
+            if ns <= e_ + 0.05 and ne - ns > 0.02:      # تلتها خلفية مباشرة: هي اللي تغطيها بالمزج
+                nfin = min(xf, (min(ne, audio_duration) - ns) / 2.0)
+                ext, fout = min(audio_duration, max(e_, ns + nfin)), 0.0
+        items.append({"mi": mi, "kind": kinds[mi], "b0": s_, "b1": ext, "fin": fin, "fout": fout, "src_dur": src_durs[mi]})
+    return items
 
 
 def build_video_items(mode: str, durs: List[float], clip_len: float, total: float) -> List:
@@ -1677,29 +1719,26 @@ def build_chunk_cmd(f0: int, f1: int, out_path: str, c: Dict[str, Any]) -> List[
         parts.append(f"{cur}{stream}overlay={opts}{_fmt}{nxt}")
         cur = nxt
 
-    # ---- الخلفية ----
-    if c["bg_kind"] == "images":
-        spans = c["spans"]
-        for k, span in enumerate(spans):
-            b0, b1x, mi = span
-            if b1x <= t0 or b0 >= t1:
-                continue
-            idx = add_input(c["media"][mi])
-            parts.append(bg_image_chain(idx, f"bg{k}", span, t0, t1, w, h, fps, c["scale_filter"],
-                                        c["image_effect"], c["image_fade"], k == len(spans) - 1))
-            overlay(f"[bg{k}]", f"0:0:enable='between(t,{max(b0, t0) - t0:.4f},{min(b1x, t1) - t0:.4f})'")
-    else:
-        for k, (mi, g0, g1, src_dur) in enumerate(c["video_items"]):
-            if g1 <= t0 or g0 >= t1:
-                continue
-            gs, ge = max(g0, t0), min(g1, t1)
+    # ---- الخلفية (صور وفيديوهات معًا؛ الفراغات تبقى سوداء من الطبقة الأساسية) ----
+    for k, it in enumerate(c["bg_items"]):
+        b0, b1x = it["b0"], it["b1"]
+        if b1x <= t0 or b0 >= t1:
+            continue
+        gs, ge = max(b0, t0), min(b1x, t1)
+        if it["kind"] == "image":
+            idx = add_input(c["media"][it["mi"]])
+            parts.append(bg_image_chain(idx, f"bg{k}", it, t0, t1, w, h, fps, c["scale_filter"], c["image_effect"]))
+            overlay(f"[bg{k}]", f"0:0:enable='between(t,{gs - t0:.4f},{ge - t0:.4f})'")
+        else:
             span_len, ls = ge - gs, gs - t0
-            src_off = max(0.0, min(gs - g0, max(0.0, src_dur - 0.1)))
+            src_off = max(0.0, min(gs - b0, max(0.0, it["src_dur"] - 0.1)))
             pre = ["-ss", f"{src_off:.3f}"] if src_off > 0.01 else []
-            idx = add_input(c["media"][mi], pre)
-            parts.append(f"[{idx}:v]fps={fps},{c['scale_filter']},format=yuv420p,"
-                         f"tpad=stop_mode=clone:stop_duration={span_len:.3f},trim=duration={span_len:.4f},"
-                         f"setpts=PTS-STARTPTS+{ls:.4f}/TB[vid{k}]")
+            idx = add_input(c["media"][it["mi"]], pre)
+            chain = (f"[{idx}:v]fps={fps},{c['scale_filter']},format=yuv420p,"
+                     f"tpad=stop_mode=clone:stop_duration={span_len:.3f},trim=duration={span_len:.4f},"
+                     f"setpts=PTS-STARTPTS+{ls:.4f}/TB")
+            fades = bg_fade_filters(it, t0, t1)
+            parts.append(",".join([chain] + fades) + f"[vid{k}]")
             overlay(f"[vid{k}]", f"0:0:enable='between(t,{ls:.4f},{ls + span_len:.4f})'")
 
     # ---- نصوص المقاطع ----
@@ -1793,6 +1832,11 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
         tfx_dur = 0.4
     image_effect = fx.get("image_effect", "none") if fx.get("image_effect") in IMAGE_EFFECTS else "none"
     image_fade = bool(fx.get("image_fade", False))
+    try:
+        image_fade_dur = max(0.1, min(5.0, float(fx.get("image_fade_dur", IMAGE_XFADE))))
+    except (TypeError, ValueError):
+        image_fade_dur = IMAGE_XFADE
+    fade_dip = fx.get("fade_style") == "dip"      # cross (ذوبان) | dip (عبر الأسود)
     try:
         bloom = max(0, min(100, int(fx.get("bloom", 0))))
     except (TypeError, ValueError):
@@ -2007,63 +2051,77 @@ async def _do_generate_video_impl(state: "AppState", output_filename: str, desig
     scale_filter = (f"scale='if(gte(iw/ih,{width}/{height}),-1,{width})':'if(gte(iw/ih,{width}/{height}),{height},-1)',crop={width}:{height}"
                     if scale_mode == "center_crop"
                     else f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2")
-    media_mode = 'images' if run_media_files[0].lower().endswith(('.png', '.jpg', '.jpeg')) else 'videos'
     num_media = len(run_media_files)
+    kinds = ["image" if is_image_path(pth) else "video" for pth in run_media_files]
     ctx: Dict[str, Any] = {
         "fps": fps, "w": width, "h": height, "scale_filter": scale_filter, "media": run_media_files,
         "segs": seg_items, "extras": extra_items, "x264": x264_params(width, height),
-        "text_effect": text_effect, "text_dur": tfx_dur, "image_effect": image_effect,
-        "image_fade": image_fade, "bg_kind": media_mode, "bloom": bloom,
+        "text_effect": text_effect, "text_dur": tfx_dur, "image_effect": image_effect, "bloom": bloom,
         # الحساب المجاني فقط: علامة القمر المائية (VIP بدون علامة)
         "watermark": (VG_WATERMARK_FILE if (not vip and os.path.isfile(VG_WATERMARK_FILE)) else None),
     }
     plan = state.media_plan if (state.media_plan and len(state.media_plan) == num_media) else None
-    if media_mode == 'images' and plan:
-        spans_, t_, k_ = [], 0.0, 0
-        while t_ < audio_duration - 1e-6 and k_ < 2000:
-            e_ = min(t_ + plan[k_ % num_media], audio_duration)
-            last_ = e_ >= audio_duration - 1e-6
-            spans_.append((t_, (min(e_ + IMAGE_XFADE, audio_duration) if (image_fade and not last_) else e_), k_ % num_media))
-            t_, k_ = e_, k_ + 1
-        ctx["spans"] = spans_
-    elif media_mode == 'images':
-        if num_media == 1:
-            ctx["spans"] = [(0.0, audio_duration, 0)]
-        else:
-            starts = [0.0] + [sg['start'] for sg in data[1:]]
-            ends = starts[1:] + [audio_duration]
-            raw = list(zip(starts, ends))
-            ctx["spans"] = [(a, (min(b + IMAGE_XFADE, audio_duration) if (image_fade and k < len(raw) - 1) else b), k % num_media)
-                            for k, (a, b) in enumerate(raw) if b - a > 0.05]
-    else:
-        durs = []
-        for mf in run_media_files:
+    # المدة الطبيعية لكل ملف (الصورة = مدة افتراضية، الفيديو = مدته الفعلية)
+    src_durs: List[float] = []
+    for mf, kd in zip(run_media_files, kinds):
+        if kd == "video":
             try:
                 d = await asyncio.to_thread(get_media_duration, mf)
             except Exception:
                 d = 0.0
-            durs.append(d if d > 0.5 else 10.0)
-        if plan:
-            items_, t_, k_ = [], 0.0, 0
-            while t_ < audio_duration - 1e-6 and k_ < 2000:
-                i_ = k_ % num_media
-                items_.append((i_, t_, min(t_ + plan[i_], audio_duration), durs[i_]))
-                t_ += plan[i_]
-                k_ += 1
-            ctx["video_items"] = items_
+            src_durs.append(d if d > 0.5 else 10.0)
         else:
-            ctx["video_items"] = build_video_items(video_mode, durs, float(video_clip_duration), audio_duration)
+            src_durs.append(DEFAULT_IMAGE_SECONDS)
+
+    raw: List = []    # (رقم الملف, بداية, نهاية)
+    if video_mode == "manual":
+        # يدوي مثل برامج المونتاج: كل خلفية مرة واحدة بدون تكرار، وبعد آخر خلفية (أو في أي فراغ) يظهر أسود
+        starts_m = state.media_starts if (state.media_starts and len(state.media_starts) == num_media) else None
+        cursor = 0.0
+        for i in range(num_media):
+            d = plan[i] if plan else src_durs[i]
+            if kinds[i] == "video":
+                d = min(d, src_durs[i])         # الفيديو ينتهي بنهايته (بدون تكرار)
+            s_ = starts_m[i] if starts_m else cursor
+            cursor = s_ + d
+            if s_ < audio_duration - 1e-3:
+                raw.append((i, s_, min(s_ + d, audio_duration)))
+    elif plan:
+        t_, k_ = 0.0, 0
+        while t_ < audio_duration - 1e-6 and k_ < 2000:
+            i_ = k_ % num_media
+            raw.append((i_, t_, min(t_ + plan[i_], audio_duration)))
+            t_ += plan[i_]
+            k_ += 1
+    elif all(k == "image" for k in kinds):
+        if num_media == 1:
+            raw = [(0, 0.0, audio_duration)]
+        else:
+            starts = [0.0] + [sg['start'] for sg in data[1:]]
+            ends = starts[1:] + [audio_duration]
+            raw = [(k % num_media, a, b) for k, (a, b) in enumerate(zip(starts, ends)) if b - a > 0.05]
+    elif all(k == "video" for k in kinds):
+        raw = [(i_, g0, g1) for (i_, g0, g1, _d) in build_video_items(video_mode, src_durs, float(video_clip_duration), audio_duration)]
+    else:   # صور وفيديوهات معًا بدون توقيت محدد: بالتتابع بمدة كل ملف
+        t_, k_ = 0.0, 0
+        while t_ < audio_duration - 1e-6 and k_ < 2000:
+            i_ = k_ % num_media
+            raw.append((i_, t_, min(t_ + src_durs[i_], audio_duration)))
+            t_ += src_durs[i_]
+            k_ += 1
+    ctx["bg_items"] = plan_bg_items(raw, audio_duration, image_fade, image_fade_dur, src_durs, kinds, fade_dip)
 
     no_cut: List = []
     if text_effect != "none":
         for sg in seg_items:
             dd = max(0.05, min(tfx_dur, (sg["end"] - sg["start"]) / 2.5))
             no_cut += [(sg["start"], sg["start"] + dd), (sg["end"] - dd, sg["end"])]
-    if media_mode == 'images' and image_fade:
-        for (b0, b1x, _m) in ctx["spans"]:
-            no_cut += [(b0, b0 + IMAGE_XFADE), (b1x - IMAGE_XFADE, b1x)]
-    bg_times = ([(b0, b1x) for (b0, b1x, _m) in ctx["spans"]] if media_mode == 'images'
-                else [(g0, g1) for (_m, g0, g1, _d) in ctx["video_items"]])
+    for it in ctx["bg_items"]:
+        if it["fin"] > 0:
+            no_cut.append((it["b0"], it["b0"] + it["fin"]))
+        if it["fout"] > 0:
+            no_cut.append((it["b1"] - it["fout"], it["b1"]))
+    bg_times = [(it["b0"], it["b1"]) for it in ctx["bg_items"]]
     chunks = plan_chunks([(sg["start"], sg["end"]) for sg in seg_items], nf, fps, no_cut, bg_times)
     if not shutil.which("ffmpeg"):
         state.generation_status = {"status": "failed", "message": "لم يتم العثور على FFmpeg. ثبّت FFmpeg وأضفه إلى PATH ثم أعد تشغيل المشروع.", "filename": output_filename}
@@ -2240,6 +2298,119 @@ async def do_generate_video(state: "AppState", output_filename: str, design: str
 
 
 # --- نقاط النهاية (API Endpoints) ---
+
+# ---------------------------------------------------------------------------
+# إدارة الخلفيات: الرفع يضيف ولا يمسح، صور وفيديوهات معًا، وتوقيت يدوي لكل خلفية
+# ---------------------------------------------------------------------------
+def unique_path(directory: str, name: str) -> str:
+    """مسار غير مستخدم داخل المجلد (لو الاسم موجود يضيف _2 و_3...) حتى لا يمسح رفعٌ جديد ملفًا قديمًا بنفس الاسم."""
+    base, ext = os.path.splitext(name)
+    cand, n = os.path.join(directory, name), 2
+    while os.path.exists(cand):
+        cand = os.path.join(directory, f"{base}_{n}{ext}")
+        n += 1
+    return cand
+
+
+def _media_default_seconds(path: str) -> float:
+    if is_image_path(path):
+        return DEFAULT_IMAGE_SECONDS
+    try:
+        d = get_media_duration(path)
+    except Exception:
+        d = 0.0
+    return round(d, 2) if d > 0.5 else 10.0
+
+
+def media_append(state: "AppState", paths: List[str]) -> None:
+    """يضيف خلفيات جديدة في آخر القائمة (بدون مسح الموجود) ويحافظ على توقيتاتها اليدوية.
+    دالة متزامنة (ffprobe)، تُستدعى من thread في المسارات async."""
+    old_n = len(state.media_files)
+    plan_ok = bool(state.media_plan) and len(state.media_plan) == old_n
+    starts_ok = plan_ok and bool(state.media_starts) and len(state.media_starts) == old_n
+    old_plan = list(state.media_plan or [])
+    old_starts = list(state.media_starts or [])
+    state.media_files.extend(paths)
+    if not plan_ok:
+        state.media_plan, state.media_starts = None, None
+        return
+    new_d = [_media_default_seconds(pth) for pth in paths]
+    state.media_plan = old_plan + new_d
+    if starts_ok:
+        end = max(st + d for st, d in zip(old_starts, old_plan)) if old_plan else 0.0
+        extra = []
+        for d in new_d:          # الجديد يُوضع بعد آخر خلفية متتابعًا
+            extra.append(round(end, 2))
+            end += d
+        state.media_starts = old_starts + extra
+    else:
+        state.media_starts = None
+
+
+# ---------------------------------------------------------------------------
+# قص الصوت (يدويًا من الاستوديو أو أثناء الرفع)
+# ---------------------------------------------------------------------------
+def trim_audio_file(src: str, dst: str, start: float, end: Optional[float]) -> None:
+    cmd = ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-i", src, "-vn", "-ss", f"{start:.3f}"]
+    if end is not None:
+        cmd += ["-t", f"{max(0.05, end - start):.3f}"]
+    cmd += ["-c:a", "aac", "-b:a", "192k", dst]
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if res.returncode != 0 or not os.path.isfile(dst) or os.path.getsize(dst) == 0:
+        raise RuntimeError((res.stderr or "").strip()[-300:] or "ffmpeg فشل في قص الصوت.")
+
+
+def _check_trim_range(duration: float, start: float, end: Optional[float]):
+    """يتحقق من حدود القص ويرجع (بداية, نهاية|None). يرفع ValueError برسالة عربية."""
+    if start is None or not math.isfinite(start) or start < 0:
+        raise ValueError("وقت بداية القص غير صحيح.")
+    if end is not None and (not math.isfinite(end) or end <= 0):
+        end = None
+    if end is not None and end >= duration - 0.05:
+        end = None                                   # النهاية = نهاية الصوت
+    if start >= duration - 0.5:
+        raise ValueError(f"بداية القص بعد نهاية الصوت (مدته {duration:.1f} ثانية).")
+    if end is not None and end - start < 0.5:
+        raise ValueError("المقطع بعد القص لازم يكون نص ثانية على الأقل.")
+    if start < 0.01 and end is None:
+        return 0.0, None
+    return start, end
+
+
+def shift_segments_file(src_json: str, dst_json: str, offset: float, new_len: float) -> int:
+    """يزيح توقيت المقاطع بعد قص بداية الصوت (offset) ويحذف ما خرج عن المدة الجديدة. يرجع عدد المقاطع."""
+    with open(src_json, "r", encoding="utf-8-sig") as f:
+        data = json.load(f)
+    out: List[Dict[str, Any]] = []
+    for seg in (data if isinstance(data, list) else []):
+        if not isinstance(seg, dict):
+            continue
+        try:
+            st = float(seg.get("start"))
+        except (TypeError, ValueError):
+            continue
+        try:
+            en = float(seg.get("end"))
+        except (TypeError, ValueError):
+            en = None
+        ns = st - offset
+        ne = None if en is None else en - offset
+        if (ne is not None and ne <= 0.02) or ns >= new_len - 0.02:
+            continue
+        item = dict(seg)
+        item["start"] = round(max(0.0, ns), 3)
+        item["end"] = None if ne is None else round(min(ne, new_len), 3)
+        ws = seg.get("word_starts")
+        if isinstance(ws, list):
+            try:
+                item["word_starts"] = [round(max(0.0, float(x) - offset), 3) for x in ws]
+            except (TypeError, ValueError):
+                item.pop("word_starts", None)
+        out.append(item)
+    with open(dst_json, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    return len(out)
+
 
 # --- قراءة ملفات الترجمة/النص وتحويلها إلى JSON المقاطع ---
 _BIDI_RE = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c\ufeff]")
@@ -2748,6 +2919,8 @@ async def upload_audio_file(
     *, state: AppState = Depends(get_state),
     file: UploadFile = File(..., description="ملف الصوت أو الفيديو (يُستخرج صوته)"),
     use_video_as_background: bool = Form(False, description="عند رفع فيديو: إضافته أيضًا كخلفية للفيديو"),
+    trim_start: float = Form(0.0, ge=0, description="قص الصوت أثناء الرفع: من ثانية"),
+    trim_end: Optional[float] = Form(None, description="قص الصوت أثناء الرفع: إلى ثانية (فاضي = للنهاية)"),
 ):
     """
     تحميل ملف الصوت. لو الملف فيديو يتم استخراج الصوت منه تلقائيًا (ويُستخدم للتفريغ والفلترة)،
@@ -2757,10 +2930,11 @@ async def upload_audio_file(
     temp_path = os.path.join(state.temp_dir, safe_name)
     await save_upload(file, temp_path, VIP_MAX_UPLOAD_BYTES if read_vip(request) is not None else MAX_UPLOAD_BYTES)
 
-    return await _finish_audio(state, safe_name, temp_path, use_video_as_background)
+    return await _finish_audio(state, safe_name, temp_path, use_video_as_background, trim_start, trim_end)
 
 
-async def _finish_audio(state: "AppState", safe_name: str, temp_path: str, use_video_as_background: bool):
+async def _finish_audio(state: "AppState", safe_name: str, temp_path: str, use_video_as_background: bool,
+                        trim_start: float = 0.0, trim_end: Optional[float] = None):
     is_video = safe_name.lower().endswith(VIDEO_EXTS)
     video_added = False
     if is_video:
@@ -2773,14 +2947,30 @@ async def _finish_audio(state: "AppState", safe_name: str, temp_path: str, use_v
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"تعذر استخراج الصوت من الفيديو (قد لا يحتوي على صوت): {exc}")
         if use_video_as_background:
-            state.media_files = [temp_path]
-            state.media_plan = None
+            await asyncio.to_thread(media_append, state, [temp_path])
             video_added = True
         final_audio = audio_path
     else:
         final_audio = temp_path
 
+    trimmed, final_len = False, None
+    if (trim_start and trim_start > 0) or (trim_end is not None and trim_end > 0):
+        try:
+            full = await asyncio.to_thread(get_media_duration, final_audio)
+            t_start, t_end = _check_trim_range(full, float(trim_start or 0.0), trim_end)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if t_start > 0 or t_end is not None:
+            cut_path = unique_path(state.temp_dir, clean_filename(os.path.splitext(os.path.basename(final_audio))[0] + "_مقصوص.m4a"))
+            try:
+                await asyncio.to_thread(trim_audio_file, final_audio, cut_path, t_start, t_end)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"تعذر قص الصوت: {exc}")
+            final_audio, trimmed = cut_path, True
+            final_len = (t_end if t_end is not None else full) - t_start
+
     state.audio_file_path = final_audio
+    state.audio_trim_stack = []        # صوت جديد = لا تراجع لقص قديم
     db_persist(state, [("audio", final_audio)], replace_first=True)
     if video_added:
         db_persist(state, [("video", temp_path)])
@@ -2790,6 +2980,7 @@ async def _finish_audio(state: "AppState", safe_name: str, temp_path: str, use_v
     return JSONResponse(content={
         "message": "Audio file uploaded successfully" if not is_video else "تم رفع الفيديو واستخراج الصوت منه",
         "path": final_audio, "from_video": is_video, "video_added_as_background": video_added,
+        "trimmed": trimmed, "duration": final_len,
     })
 
 
@@ -2799,6 +2990,7 @@ async def upload_audio_chunk(
     *, state: AppState = Depends(get_state),
     upload_id: str = Form(...), index: int = Form(...), total: int = Form(...),
     filename: str = Form(...), use_video_as_background: bool = Form(False),
+    trim_start: float = Form(0.0, ge=0), trim_end: Optional[float] = Form(None),
     chunk: UploadFile = File(...),
 ):
     """رفع مجزّأ (أجزاء 4MB) للموبايل: كل جزء يُعاد وحده لو انقطعت الشبكة، والجزء الأخير يجمع الملف ويعالجه."""
@@ -2828,7 +3020,7 @@ async def upload_audio_chunk(
     except HTTPException:
         shutil.rmtree(part_dir, ignore_errors=True)
         raise
-    result = await _finish_audio(state, safe_name, temp_path, use_video_as_background)
+    result = await _finish_audio(state, safe_name, temp_path, use_video_as_background, trim_start, trim_end)
     shutil.rmtree(part_dir, ignore_errors=True)
     return result
 
@@ -2968,9 +3160,9 @@ def run_youtube_import(state: "AppState", url: str, as_background: bool, vip: bo
         if as_background:
             video_path = os.path.join(state.temp_dir, clean_filename(stem + ".mp4"))
             shutil.move(src, video_path)
-            state.media_files = [video_path]
-            state.media_plan = None
+            media_append(state, [video_path])
         state.audio_file_path = audio_path
+        state.audio_trim_stack = []
         # صوت جديد = تفريغ قديم لم يعد صالحًا (نفس سلوك /upload/audio)
         state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
         state.asr_status = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
@@ -3085,12 +3277,12 @@ def yt_send_to_studio(state: "AppState", media_path: str, kind: str, as_bg: bool
         audio_path = os.path.join(state.temp_dir, clean_filename(stem + "_صوت.m4a"))
         extract_audio_from_video(media_path, audio_path, as_bg)
         if as_bg:
-            state.media_files = [media_path]
-            state.media_plan = None
+            media_append(state, [media_path])
         final_audio = audio_path
     else:
         final_audio = media_path
     state.audio_file_path = final_audio
+    state.audio_trim_stack = []
     state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
     state.asr_status = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
 
@@ -3310,30 +3502,48 @@ async def fonts_select(*, state: AppState = Depends(get_state), body: FontSelect
 @app.post("/upload/media", tags=["1. Upload Files"])
 async def upload_media_files(*, state: AppState = Depends(get_state), files: List[UploadFile] = File(..., description="ملفات الوسائط (صور أو فيديوهات) للخلفية")):
     """
-    تحميل ملفات وسائط متعددة (صور أو فيديوهات).
+    رفع خلفيات (صور و/أو فيديوهات). الرفع يُضيف للموجود ولا يمسحه، ويمكن خلط الصور والفيديوهات.
     """
     if not files:
         raise HTTPException(status_code=400, detail="No media files were provided.")
 
-    allowed_image_ext = (".png", ".jpg", ".jpeg")
-    allowed_video_ext = (".mp4", ".mov", ".mkv", ".webm", ".avi")
+    allowed_video_ext = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v")
     extensions = [os.path.splitext(file.filename or "")[1].lower() for file in files]
-    if any(ext not in allowed_image_ext + allowed_video_ext for ext in extensions):
-        raise HTTPException(status_code=400, detail="Unsupported media type. Use PNG/JPG images or MP4/MOV/MKV/WEBM/AVI videos.")
-    kinds = {"images" if ext in allowed_image_ext else "videos" for ext in extensions}
-    if len(kinds) != 1:
-        raise HTTPException(status_code=400, detail="Upload images and videos separately; do not mix both in one generation.")
+    if any(ext not in IMAGE_EXTS + allowed_video_ext for ext in extensions):
+        raise HTTPException(status_code=400, detail="نوع ملف غير مدعوم. استخدم صور PNG/JPG/WEBP أو فيديوهات MP4/MOV/MKV/WEBM/AVI.")
 
-    state.media_files = []
-    state.media_plan = None
+    new_paths: List[str] = []
     for file in files:
         safe_name = clean_filename(file.filename, "media")
-        temp_path = os.path.join(state.temp_dir, safe_name)
+        temp_path = unique_path(state.temp_dir, safe_name)
         await save_upload(file, temp_path)
-        state.media_files.append(temp_path)
-    _mk = "image" if kinds == {"images"} else "video"
-    db_persist(state, [(_mk, pth) for pth in state.media_files], replace_first=True)
-    return JSONResponse(content={"message": f"{len(files)} media files uploaded.", "paths": state.media_files})
+        new_paths.append(temp_path)
+    await asyncio.to_thread(media_append, state, new_paths)
+    db_persist(state, [("image" if is_image_path(pth) else "video", pth) for pth in new_paths])
+    return JSONResponse(content={"message": f"{len(files)} media files uploaded.", "paths": new_paths, "total": len(state.media_files)})
+
+
+@app.delete("/media/{media_index}", tags=["3. Manage Texts"])
+async def delete_media_item(*, state: AppState = Depends(get_state), media_index: int):
+    """حذف خلفية واحدة من القائمة (الباقي يفضل محفوظ بتوقيته)."""
+    if state.generation_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="لا يمكن حذف خلفية أثناء التوليد.")
+    if media_index < 0 or media_index >= len(state.media_files):
+        raise HTTPException(status_code=404, detail="الخلفية غير موجودة.")
+    n = len(state.media_files)
+    removed = state.media_files.pop(media_index)
+    if state.media_plan and len(state.media_plan) == n:
+        state.media_plan.pop(media_index)
+    else:
+        state.media_plan = None
+    if state.media_starts and len(state.media_starts) == n:
+        state.media_starts.pop(media_index)
+    else:
+        state.media_starts = None
+    if not state.media_files:
+        state.media_plan, state.media_starts = None, None
+    return {"ok": True, "removed": os.path.basename(removed), "left": len(state.media_files)}
+
 
 @app.post("/fetch/pexels", tags=["2. Fetch Media"])
 def fetch_from_pexels(*, state: AppState = Depends(get_state), 
@@ -3347,14 +3557,6 @@ def fetch_from_pexels(*, state: AppState = Depends(get_state),
     if not state.pexels_api_key:
         raise HTTPException(status_code=503, detail="PEXELS_API_KEY is not configured. Set it as an environment variable.")
 
-    existing_kinds = {
-        "images" if path.lower().endswith((".png", ".jpg", ".jpeg")) else "videos"
-        for path in state.media_files
-    }
-    requested_kind = "videos" if media_type == "videos" else "images"
-    if existing_kinds and existing_kinds != {requested_kind}:
-        raise HTTPException(status_code=400, detail="The selected Pexels media type does not match the media already loaded. Reset or upload matching media first.")
-
     headers = {"Authorization": state.pexels_api_key}
     url = f"https://api.pexels.com/{'videos' if media_type == 'videos' else 'v1'}/search"
     params = {"query": query, "per_page": count, "orientation": "portrait"}
@@ -3367,9 +3569,7 @@ def fetch_from_pexels(*, state: AppState = Depends(get_state),
         if not media_list:
             raise HTTPException(status_code=404, detail=f"No results found for '{query}'.")
 
-        if os.path.exists(state.pexels_temp_dir):
-            shutil.rmtree(state.pexels_temp_dir)
-        os.makedirs(state.pexels_temp_dir)
+        os.makedirs(state.pexels_temp_dir, exist_ok=True)     # لا نمسح تنزيلات سابقة: الخلفيات تتراكم
 
         downloaded_files = []
         for i, item in enumerate(media_list):
@@ -3380,7 +3580,7 @@ def fetch_from_pexels(*, state: AppState = Depends(get_state),
                 link = item['src']['large2x']
                 ext = ".jpg"
             
-            file_path = os.path.join(state.pexels_temp_dir, f"pexels_{i}{ext}")
+            file_path = unique_path(state.pexels_temp_dir, f"pexels_{i}{ext}")
             with requests.get(link, stream=True) as r:
                 r.raise_for_status()
                 with open(file_path, 'wb') as f:
@@ -3388,8 +3588,7 @@ def fetch_from_pexels(*, state: AppState = Depends(get_state),
                         f.write(chunk)
             downloaded_files.append(file_path)
         
-        state.media_files.extend(downloaded_files)
-        state.media_plan = None
+        media_append(state, downloaded_files)
         return JSONResponse(content={"message": f"Successfully fetched and added {len(downloaded_files)} files from Pexels.", "new_files": downloaded_files})
 
     except requests.exceptions.RequestException as e:
@@ -3678,6 +3877,8 @@ async def studio_data(*, state: AppState = Depends(get_state)):
         "audio": audio,
         "media": media,
         "media_plan": plan,
+        "media_starts": (state.media_starts if (plan and state.media_starts and len(state.media_starts) == len(media)) else []),
+        "can_undo_trim": bool(state.audio_trim_stack),
         "texts": state.extra_texts,
         "has_font": bool(state.font_file_path and os.path.isfile(state.font_file_path)),
     }, headers=_NO_CACHE)
@@ -3685,23 +3886,96 @@ async def studio_data(*, state: AppState = Depends(get_state)):
 
 class MediaPlanBody(BaseModel):
     durations: List[float] = Field(..., min_length=1, max_length=200)
+    starts: Optional[List[float]] = Field(None, max_length=200, description="بداية كل خلفية بالثواني (الوضع اليدوي)")
 
 
 @app.put("/media/plan", tags=["3. Manage Texts"])
 async def set_media_plan(*, state: AppState = Depends(get_state), body: MediaPlanBody):
-    """مدة ظهور كل خلفية (بالثواني) كما تُضبط من شريط الخلفيات؛ تُستخدم عند التوليد وتتكرر بالتتابع."""
+    """مدة (وبداية اختياريًا) كل خلفية كما تُضبط من شريط الخلفيات؛ تُستخدم عند التوليد."""
     if len(body.durations) != len(state.media_files):
         raise HTTPException(status_code=400, detail="عدد المدد لا يطابق عدد الخلفيات.")
     if any((not math.isfinite(d)) or d < 0.3 or d > 3600 for d in body.durations):
         raise HTTPException(status_code=400, detail="مدة الخلفية يجب أن تكون بين 0.3 و3600 ثانية.")
+    if body.starts is not None:
+        if len(body.starts) != len(body.durations):
+            raise HTTPException(status_code=400, detail="عدد نقاط البداية لا يطابق عدد الخلفيات.")
+        if any((not math.isfinite(x)) or x < 0 or x > 36000 for x in body.starts):
+            raise HTTPException(status_code=400, detail="بداية الخلفية يجب أن تكون بين 0 و36000 ثانية.")
     state.media_plan = [round(float(d), 2) for d in body.durations]
-    return {"ok": True, "durations": state.media_plan}
+    state.media_starts = [round(float(x), 2) for x in body.starts] if body.starts is not None else None
+    return {"ok": True, "durations": state.media_plan, "starts": state.media_starts}
 
 
 @app.delete("/media/plan", tags=["3. Manage Texts"])
 async def reset_media_plan(*, state: AppState = Depends(get_state)):
     state.media_plan = None
+    state.media_starts = None
     return {"ok": True}
+
+
+class AudioTrimBody(BaseModel):
+    start: float = Field(0.0, ge=0, description="من ثانية")
+    end: Optional[float] = Field(None, description="إلى ثانية (فاضي = للنهاية)")
+    shift_segments: bool = Field(True, description="إزاحة توقيت النصوص ليطابق الصوت بعد القص")
+
+
+@app.post("/audio/trim", tags=["3. Manage Texts"])
+async def trim_audio_endpoint(*, state: AppState = Depends(get_state), body: AudioTrimBody):
+    """قص الصوت الحالي (من/إلى) مع إزاحة توقيت النصوص تلقائيًا. يمكن التراجع عن آخر قص."""
+    if state.busy():
+        raise HTTPException(status_code=409, detail="لا يمكن قص الصوت أثناء توليد فيديو أو تفريغ.")
+    src = state.audio_file_path
+    if not src or not os.path.isfile(src):
+        raise HTTPException(status_code=400, detail="ارفع ملف الصوت أولًا.")
+    try:
+        full = await asyncio.to_thread(get_media_duration, src)
+        start, end = _check_trim_range(full, body.start, body.end)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if start <= 0 and end is None:
+        raise HTTPException(status_code=400, detail="الحدود دي هتسيب الصوت كما هو. حدّد بداية أو نهاية مختلفة.")
+    stem = os.path.splitext(os.path.basename(src))[0]
+    stem = re.sub(r"(_مقصوص)+$", "", stem) or "audio"
+    dst = unique_path(state.temp_dir, clean_filename(stem + "_مقصوص.m4a"))
+    try:
+        await asyncio.to_thread(trim_audio_file, src, dst, start, end)
+        new_len = await asyncio.to_thread(get_media_duration, dst)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"تعذر قص الصوت: {exc}")
+    snap: Dict[str, Any] = {"audio": src, "json": state.json_file_path, "offset": start}
+    kept = None
+    if body.shift_segments and state.json_file_path and os.path.isfile(state.json_file_path):
+        out_json = unique_path(state.temp_dir, "segments_after_trim.json")
+        try:
+            kept = await asyncio.to_thread(shift_segments_file, state.json_file_path, out_json, start, new_len)
+            state.json_file_path = out_json
+        except Exception as exc:
+            print(f"[قص الصوت] تعذرت إزاحة النصوص: {exc}")
+    state.audio_trim_stack.append(snap)
+    del state.audio_trim_stack[:-5]
+    state.audio_file_path = dst
+    state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
+    state.asr_status = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
+    db_persist(state, [("audio", dst)], replace_first=True)
+    return {"ok": True, "duration": round(new_len, 2), "segments_kept": kept, "can_undo": True}
+
+
+@app.post("/audio/trim/undo", tags=["3. Manage Texts"])
+async def trim_audio_undo(*, state: AppState = Depends(get_state)):
+    """يرجع الصوت والنصوص لما قبل آخر قص (تعديلات النصوص بعد القص تضيع)."""
+    if state.busy():
+        raise HTTPException(status_code=409, detail="لا يمكن التراجع أثناء توليد فيديو أو تفريغ.")
+    if not state.audio_trim_stack:
+        raise HTTPException(status_code=400, detail="مفيش قص للتراجع عنه.")
+    snap = state.audio_trim_stack.pop()
+    if not snap["audio"] or not os.path.isfile(snap["audio"]):
+        raise HTTPException(status_code=410, detail="الصوت الأصلي لم يعد موجودًا.")
+    state.audio_file_path = snap["audio"]
+    if snap["json"] and os.path.isfile(snap["json"]):
+        state.json_file_path = snap["json"]
+    state.asr_words, state.asr_segments, state.asr_srt_text = [], [], ""
+    state.asr_status = {"status": "idle", "message": "لم يبدأ التفريغ.", "progress": 0}
+    return {"ok": True, "can_undo": bool(state.audio_trim_stack)}
 
 
 @app.put("/studio/segments", tags=["3. Manage Texts"])
@@ -3864,12 +4138,14 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
     quality: Literal["SD", "HD", "FullHD", "2K", "4K"] = Form("FullHD"),
     fps: int = Form(30, ge=1),
     scale_mode: Literal["fit_center", "center_crop"] = Form("fit_center", description="طريقة تحجيم الوسائط"),
-    video_mode: Literal["loop", "sequence"] = Form("loop", description="طريقة عرض الفيديوهات"),
+    video_mode: Literal["loop", "sequence", "manual"] = Form("loop", description="طريقة عرض الخلفيات: تكرار | تتابع | يدوي (بدون تكرار وأسود بعد آخر خلفية)"),
     video_clip_duration: int = Form(20, ge=1, description="مدة المقطع بالثواني (لوضع sequence)"),
     text_effect: Literal["none", "fade", "slide_up", "slide_down", "slide_left", "slide_right"] = Form("none", description="تأثير ظهور النصوص"),
     text_effect_dur: float = Form(0.4, ge=0.1, le=2.0, description="مدة تأثير النص بالثواني"),
     image_effect: Literal["none", "zoom_in", "zoom_out", "pan_left", "pan_right"] = Form("none", description="حركة الصور (Ken Burns)"),
-    image_fade: bool = Form(False, description="ظهور/اختفاء تدريجي للصور"),
+    image_fade: bool = Form(False, description="مزج تدريجي بين الخلفيات (صور وفيديوهات)"),
+    image_fade_dur: float = Form(1.0, ge=0.1, le=5.0, description="مدة المزج بين خلفيتين بالثواني"),
+    fade_style: Literal["cross", "dip"] = Form("cross", description="نوع الانتقال: cross = ذوبان، dip = عبر الأسود"),
     bloom: int = Form(0, ge=0, le=100, description="شدة التوهج (Bloom) على الفيديو كله (0 = بدون)"),
     ambiance_fx: Literal["none", "snow", "rain", "confetti", "bubbles", "fireflies", "leaves"] = Form("none", description="تأثير جوّي فوق الفيديو"),
     ambiance_intensity: int = Form(60, ge=10, le=100, description="كثافة التأثير الجوّي"),
@@ -3904,7 +4180,7 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
         name += "" if name.lower().endswith(".mp4") else ".mp4"
         snap = admin_videos.snapshot(state, {
             "text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect,
-            "image_fade": image_fade, "bloom": bloom, "use_overlays": use_overlays, "ambiance_fx": ambiance_fx,
+            "image_fade": image_fade, "image_fade_dur": image_fade_dur, "fade_style": fade_style, "bloom": bloom, "use_overlays": use_overlays, "ambiance_fx": ambiance_fx,
             "ambiance_intensity": ambiance_intensity, "design": design, "quality": quality, "fps": fps,
             "scale_mode": scale_mode, "video_mode": video_mode, "video_clip_duration": video_clip_duration})
         if not snap or not await asyncio.to_thread(admin_videos.archive, snap, None, name, run_at):
@@ -3921,7 +4197,7 @@ async def generate_video_endpoint(*, request: Request, state: AppState = Depends
     state.lib_save = admin.is_admin(request)
     state.generation_status = {"status": "processing", "message": "Task accepted, preparing to generate...", "filename": output_filename}
     background_tasks.add_task(do_generate_video, state, output_filename, design, quality, fps, scale_mode, video_mode, video_clip_duration,
-                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade, "bloom": bloom, "use_overlays": use_overlays, "ambiance_fx": ambiance_fx, "ambiance_intensity": ambiance_intensity}, vip, charge)
+                              {"text_effect": text_effect, "text_effect_dur": text_effect_dur, "image_effect": image_effect, "image_fade": image_fade, "image_fade_dur": image_fade_dur, "fade_style": fade_style, "bloom": bloom, "use_overlays": use_overlays, "ambiance_fx": ambiance_fx, "ambiance_intensity": ambiance_intensity}, vip, charge)
     
     return JSONResponse(
         status_code=202, 
@@ -4067,6 +4343,8 @@ async def project_open(*, state: AppState = Depends(get_state), project_id: str)
         state.next_extra_text_id = max(int(t.get("id", 0)) for t in texts) + 1
     plan = proj.get("media_plan")
     state.media_plan = plan if isinstance(plan, list) and len(plan) == len(media) else None
+    state.media_starts = None
+    state.audio_trim_stack = []
     state.project_id = proj["id"]
     return {"project_id": proj["id"], "name": proj["name"], "files": len(proj["files"])}
 

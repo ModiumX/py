@@ -146,8 +146,13 @@ body.fill #tools .ic{background:#000a}body.fill #tm{text-shadow:0 1px 4px #000}
 <div class="row" style="margin-top:12px"><button class="btn" id="addT">＋ نص إضافي</button><button class="btn g" id="svS">حفظ التعديلات</button></div><div id="exL"></div></div></div></div>
 
 <div class="sh" id="bk"><div class="sc"><h3>🖼️ الخلفية <button class="btn sm" data-x>✕</button></h3><div class="sb">
-<label class="l">صور أو فيديوهات (نوع واحد فقط)</label><input type="file" id="mf" accept="image/png,image/jpeg,video/*" multiple>
+<label class="l">صور و/أو فيديوهات (كل رفعة بتتضاف للي قبلها)</label><input type="file" id="mf" accept="image/png,image/jpeg,image/webp,video/*" multiple>
 <button class="btn g" id="upM" style="width:100%;margin-top:10px">رفع</button>
+<div id="upP" style="display:none;margin-top:8px"><div class="hint" id="upT" style="font-size:12px;color:var(--m)"></div><div style="height:18px;background:#0003;border-radius:8px;overflow:hidden;margin-top:4px"><div id="upF" style="height:100%;width:0;background:var(--p2,#4f7cff);color:#fff;font-size:11px;text-align:center;line-height:18px;min-width:28px">0%</div></div></div>
+<label class="l">وضع الخلفيات</label><select id="bm"><option value="loop">تلقائي (تكرار)</option><option value="manual">يدوي — بدون تكرار (أسود بعد آخر خلفية)</option></select>
+<label class="l" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="bf" style="width:auto"> انتقال تدريجي بين الخلفيات</label>
+<select id="bfs"><option value="cross">ذوبان</option><option value="dip">عبر الأسود</option></select>
+<label class="l">مدة الانتقال (ثانية)</label><input type="number" id="bfd" value="1" min="0.1" max="5" step="0.1">
 <label class="l">أو ابحث في Pexels</label><input type="text" id="pq" placeholder="مثال: nature"><div class="row" style="margin-top:8px"><button class="btn" id="pv">🎞️ فيديوهات</button><button class="btn" id="pp">📷 صور</button></div><div id="mi" class="hint" style="margin-top:10px;color:var(--m);font-size:13px"></div>
 <div class="hint" style="margin-top:8px;color:var(--m);font-size:12px">💡 شريط الخلفيات تحت شريط النصوص: اسحب المقبض الأصفر لتحديد مدة كل خلفية.</div><button class="btn" id="mAuto" style="width:100%;margin-top:10px">↺ توقيت الخلفيات تلقائي</button></div></div></div>
 
@@ -268,9 +273,10 @@ $('tw').addEventListener('scroll',()=>{if(wfRaf)return;wfRaf=requestAnimationFra
 /* شريط الخلفيات: يعرض نفس ترتيب التوليد (حسب الخطة أو التلقائي) */
 const pOK=()=>S.plan&&S.plan.length===S.media.length&&S.media.length>0,vdur=m=>m.duration>.5?m.duration:10;let md=null;
 function bgTL(){const n=S.media.length;if(!n)return[];const D=DUR()||30,o=[];
+ if($('bm')&&$('bm').value==='manual'){let c=0;S.media.forEach((m,i)=>{let d=pOK()?S.plan[i]:(m.kind==='video'?vdur(m):5);if(m.kind==='video')d=Math.min(d,vdur(m));if(c<D-1e-3)o.push({i,s:c,e:Math.min(c+d,D)});c+=d});return o}
  if(pOK()){let t=0,k=0;while(t<D-1e-6&&k<400){const d=S.plan[k%n];o.push({i:k%n,s:t,e:Math.min(t+d,D)});t+=d;k++}}
- else if(S.media[0].kind==='image'){if(n===1)o.push({i:0,s:0,e:D});else{const st=[0].concat(S.segs.slice(1).map(x=>x.start)),en=st.slice(1).concat([D]);st.forEach((a,k)=>{if(en[k]-a>.05)o.push({i:k%n,s:a,e:en[k]})})}}
- else{let t=0,k=0;while(t<D-1e-6&&k<400){const m=S.media[k%n],d=vdur(m);o.push({i:k%n,s:t,e:Math.min(t+d,D)});t+=d;k++}}
+ else if(S.media.every(m=>m.kind==='image')){if(n===1)o.push({i:0,s:0,e:D});else{const st=[0].concat(S.segs.slice(1).map(x=>x.start)),en=st.slice(1).concat([D]);st.forEach((a,k)=>{if(en[k]-a>.05)o.push({i:k%n,s:a,e:en[k]})})}}
+ else{let t=0,k=0;while(t<D-1e-6&&k<400){const m=S.media[k%n],d=m.kind==='video'?vdur(m):5;o.push({i:k%n,s:t,e:Math.min(t+d,D)});t+=d;k++}}
  return o}
 function mdur(){if(pOK())return S.plan.slice();const tl=bgTL();return S.media.map((m,i)=>{const b=tl.find(x=>x.i===i);return b?Math.max(.5,+(b.e-b.s).toFixed(1)):(m.kind==='video'?vdur(m):5)})}
 const thumbs={};
@@ -361,7 +367,9 @@ fontsLoad();
 const pf=m=>{$('ff').dataset.m=m;$('ff').click()};$('fa').onclick=()=>pf('a');$('fo').onclick=()=>pf('o');
 $('ff').onchange=async()=>{const f=$('ff').files[0];if(!f)return;const fd=new FormData();fd.append('file',f);try{toast('جاري رفع الخط...');await api($('ff').dataset.m==='a'?'/upload/font':'/texts/'+S.sel+'/font',{method:'POST',body:fd});$('ff').value='';await load();fontsLoad();toast('تم رفع الخط ✓')}catch(e){toast(e.message,1)}};
 /* background */
-$('upM').onclick=async()=>{const f=$('mf').files;if(!f.length)return toast('اختر ملفات',1);const fd=new FormData();[...f].forEach(x=>fd.append('files',x));try{toast('جاري الرفع...');await api('/upload/media',{method:'POST',body:fd});await load();toast('تمت إضافة الخلفية ✓')}catch(e){toast(e.message,1)}};
+const upShow=(p,t)=>{$('upP').style.display='';$('upF').style.width=p+'%';$('upF').textContent=p+'%';$('upT').textContent=t||''};
+$('upM').onclick=async()=>{const f=$('mf').files;if(!f.length)return toast('اختر ملفات',1);const fd=new FormData();[...f].forEach(x=>fd.append('files',x));$('upM').disabled=true;try{upShow(0,'جاري الرفع…');await new Promise((res,rej)=>{const x=new XMLHttpRequest(),t0=Date.now();x.open('POST','/upload/media');x.upload.onprogress=e=>{if(!e.lengthComputable)return;const p=Math.min(99,Math.round(e.loaded/e.total*100)),el=(Date.now()-t0)/1000;let eta='';if(p>=2&&el>=2){const r=Math.round(el*(100-p)/p);eta=' — متبقي ≈ '+r+'ث'}upShow(p,'جاري الرفع '+p+'% — '+(e.loaded/1048576).toFixed(1)+' من '+(e.total/1048576).toFixed(1)+' MB'+eta)};x.upload.onload=()=>upShow(100,'تم الرفع، جاري المعالجة…');x.onload=()=>{let d=null;try{d=JSON.parse(x.responseText)}catch(_){}x.status>=200&&x.status<300?res(d):rej(new Error((d&&d.detail)||'خطأ '+x.status))};x.onerror=()=>rej(new Error('انقطع الاتصال أثناء الرفع'));x.send(fd)});await load();$('mf').value='';toast('تمت إضافة الخلفية ✓ (الإجمالي: '+S.media.length+')');setTimeout(()=>$('upP').style.display='none',800)}catch(e){toast(e.message,1);$('upP').style.display='none'}$('upM').disabled=false};
+$('bm').onchange=()=>{mtUI();bgSync(S.t||0)};
 const px=async t=>{const q=$('pq').value.trim();if(!q)return toast('اكتب كلمة البحث',1);try{toast('جاري الجلب...');const r=await api('/fetch/pexels?query='+encodeURIComponent(q)+'&media_type='+t+'&count=10',{method:'POST'});await load();toast(r.message)}catch(e){toast(e.message,1)}};
 $('pv').onclick=()=>px('videos');$('pp').onclick=()=>px('photos');
 /* audio wizard */
@@ -618,7 +626,7 @@ async function uploadTextOverlays() {
 $('gen').onclick=async()=>{if(busy)return;sv2=1;await flush();const fd=new FormData();fd.append('output_filename',$('on').value||'video.mp4');fd.append('design',S.design);fd.append('quality',$('q').value);fd.append('text_effect',$('te').value);fd.append('image_effect',$('ie').value);fd.append('bloom',$('bl').value||'0');fd.append('ambiance_fx',$('ambFx').value);fd.append('ambiance_intensity',$('ambInt').value||'60');
  $('gr').innerHTML='';$('gen').disabled=true;$('gb').style.display='';$('gm').textContent='جاري رسم النصوص كما في المعاينة...';
  try{try{await uploadTextOverlays();fd.append('use_overlays','true')}catch(x){console.warn(x);toast('تعذر رسم النصوص من المتصفح؛ سيستخدم السيرفر رسمه الخاص.',1)}
- fd.append('fps','30');fd.append('scale_mode','fit_center');fd.append('video_mode','loop');fd.append('video_clip_duration','20');fd.append('text_effect_dur','0.4');fd.append('image_fade','false');
+ fd.append('fps','30');fd.append('scale_mode','fit_center');fd.append('video_mode',$('bm').value);fd.append('video_clip_duration','20');fd.append('text_effect_dur','0.4');fd.append('image_fade',$('bf').checked?'true':'false');fd.append('image_fade_dur',$('bfd').value||'1');fd.append('fade_style',$('bfs').value);
  $('gm').textContent='جاري بدء التوليد...';await api('/generate',{method:'POST',body:fd});busy=true;$('gen').disabled=true;$('gb').style.display='';pollG()}catch(e){$('gen').disabled=false;$('gb').style.display='none';toast(e.message,1)}};
 async function pollG(){try{const s=await api('/generation-status?_='+Date.now()),p=Math.round(s.progress||0);$('gf').style.width=p+'%';$('gf').textContent=p+'%';$('gm').textContent=s.message||'';
  if(s.status==='processing')return setTimeout(pollG,2000);busy=false;$('gen').disabled=false;
