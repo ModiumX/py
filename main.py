@@ -3987,6 +3987,31 @@ async def split_media_item(*, state: AppState = Depends(get_state), body: MediaS
     return {"ok": True, "total": len(state.media_files)}
 
 
+class MediaArrangeBody(BaseModel):
+    map: List[int] = Field(..., min_length=1, max_length=200, description="لكل خلفية: رقم الملف (من الملفات المرفوعة) اللي تستخدمه")
+    durations: List[float] = Field(..., min_length=1, max_length=200)
+    starts: Optional[List[float]] = Field(None, max_length=200)
+    offsets: Optional[List[float]] = Field(None, max_length=200)
+
+
+@app.post("/media/arrange", tags=["3. Manage Texts"])
+async def arrange_media(*, state: AppState = Depends(get_state), body: MediaArrangeBody):
+    """يرتّب الخلفيات بعد رفع كل ملف مرة واحدة: الواجهة بتبعت الملفات الفريدة بس، وهنا نكرر الملف لكل جزء اتقص منه
+    ونحط التوقيت كله في طلب صغير واحد (بدل رفع نفس الفيديو أكتر من مرة)."""
+    if state.generation_status.get("status") == "processing":
+        raise HTTPException(status_code=409, detail="لا يمكن ترتيب الخلفيات أثناء التوليد.")
+    prune_missing_media(state)
+    n = len(state.media_files)
+    if any(j < 0 or j >= n for j in body.map):
+        raise HTTPException(status_code=400, detail="ترتيب الخلفيات لا يطابق الملفات المرفوعة.")
+    _validate_layout(body.durations, body.starts, body.offsets, len(body.map))
+    state.media_files = [state.media_files[j] for j in body.map]
+    state.media_plan = [round(float(d), 2) for d in body.durations]
+    state.media_starts = [round(float(x), 2) for x in body.starts] if body.starts is not None else None
+    state.media_offsets = [round(float(x), 2) for x in body.offsets] if body.offsets is not None else None
+    return {"ok": True, "total": len(state.media_files)}
+
+
 class AudioTrimBody(BaseModel):
     start: float = Field(0.0, ge=0, description="من ثانية")
     end: Optional[float] = Field(None, description="إلى ثانية (فاضي = للنهاية)")

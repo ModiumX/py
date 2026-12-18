@@ -2,6 +2,7 @@
    نفس الملف يعمل كسكربت في الصفحة وكـ Service Worker. */
 if (typeof window !== 'undefined') {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(console.warn);
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (_) {}   // يمنع المتصفح من مسح الخلفيات المحلية لما المساحة تقل
   const realFetch = window.fetch.bind(window);
   addEventListener('DOMContentLoaded', () => {
     const a = document.createElement('a');
@@ -60,7 +61,12 @@ if (typeof window !== 'undefined') {
   const json = (d, status = 200) => new Response(JSON.stringify(d), { status, headers: { 'Content-Type': 'application/json' } });
   const al = (a, n) => Array.isArray(a) && a.length === n;
   const VID = /\.(mp4|mov|mkv|webm|avi|m4v)$/i;
+  // كل العمليات اللي بتقرا وتكتب القايمة بتمشي واحدة ورا الثانية: لو رفعت أو قصيت وإنت لسه في عملية قبلها،
+  // مفيش عملية بتقرا نسخة قديمة وتكتب فوق الجديدة (ده كان بيمسح خلفيات اتضافت قبلها).
+  let chain = Promise.resolve();
+  const run = fn => { const p = chain.then(fn); chain = p.catch(() => {}); return p; };
   // القائمة: items[{index (الترتيب), key (مفتاح الملف في التخزين), name, kind, duration?}] + plan/starts/offsets بنفس ترتيبها
+  // mirror: أسماء الخلفيات اللي السيرفر شايلها وإحنا شايفينها بالفعل (عشان ما نمتصهاش مرتين)
   const read = async () => {
     const r = await (await caches.open(BOX)).match('/_lm/list'); if (!r) return null;
     const m = await r.json(); m.items = m.items || []; m.plan = m.plan || []; m.starts = m.starts || []; m.offsets = m.offsets || [];
@@ -70,7 +76,7 @@ if (typeof window !== 'undefined') {
   };
   const write = async m => { m.items.forEach((it, i) => { it.index = i; }); await (await caches.open(BOX)).put('/_lm/list', json(m)); };
   const clear = () => caches.delete(BOX);
-  const fresh = () => ({ items: [], plan: [], starts: [], offsets: [], next: 0 });
+  const fresh = () => ({ items: [], plan: [], starts: [], offsets: [], next: 0, mirror: [] });
 
   // يضيف خلفيات للقايمة بدون مسح الموجود (والتوقيت اليدوي يفضل زي ما هو)
   async function addItems(m, entries) {
@@ -90,18 +96,50 @@ if (typeof window !== 'undefined') {
     if (!aligned) { m.plan = []; m.starts = []; m.offsets = []; } else { if (!sAl) m.starts = []; if (!oAl) m.offsets = []; }
   }
 
-  async function save(req) {
-    const fd = await req.formData(), files = fd.getAll('files'), durs = fd.getAll('dur');
-    const m = (await read()) || fresh();
-    await addItems(m, files.map((f, i) => ({ blob: f, name: f.name, kind: (f.type.startsWith('video/') || VID.test(f.name)) ? 'video' : 'image', duration: +durs[i] || 0 })));
-    await write(m);
-    return json({ message: files.length + ' media files saved on device.', total: m.items.length });
+  // أي خلفية موجودة على السيرفر ومش عندنا (يوتيوب/Pexels/فيديو مع الصوت/رفع جه مباشرة للسيرفر) نمتصها في القايمة المحلية.
+  // بدون كده كانت القايمة المحلية تغطي عليها وتتمسح. بترجع true لو القايمة اتغيرت.
+  async function pullServer(m, sd) {
+    sd = sd || await (await fetch('/studio/data')).json();
+    const srv = sd.media || [], names = srv.map(x => x.name);
+    if (m.mirror === undefined) { m.mirror = names; return !!names.length; }   // قايمة من نسخة أقدم: اللي على السيرفر نسخة من اللي عندنا
+    const mir = m.mirror, same = mir.length <= names.length && mir.every((n, i) => names[i] === n);
+    const skip = same ? mir.length : 0, entries = [];
+    for (const it of srv.slice(skip)) {
+      const r = await fetch('/preview/media/' + it.index); if (!r.ok) return false;   // لو فشل نجرب بعدين بدل ما نعتبرها اتمصت
+      entries.push({ blob: await r.blob(), name: it.name, kind: it.kind, duration: it.duration || 0 });
+    }
+    if (entries.length) await addItems(m, entries);
+    const changed = entries.length > 0 || JSON.stringify(mir) !== JSON.stringify(names);
+    m.mirror = names;
+    return changed;
+  }
+
+  function save(req) {
+    return run(async () => {
+      const fd = await req.formData(), files = fd.getAll('files'), durs = fd.getAll('dur');
+      const m = (await read()) || fresh();
+      try {
+        if (!m.items.length) await pullServer(m).catch(() => {});   // أول مرة: خد اللي على السيرفر قبل ما نضيف
+        await addItems(m, files.map((f, i) => ({ blob: f, name: f.name, kind: (f.type.startsWith('video/') || VID.test(f.name)) ? 'video' : 'image', duration: +durs[i] || 0 })));
+        await write(m);
+      } catch (e) {
+        return json({ detail: 'تعذر حفظ الخلفية على الجهاز (المساحة ممتلئة؟): ' + (e && e.message || e) }, 507);
+      }
+      return json({ message: files.length + ' media files saved on device.', total: m.items.length });
+    });
   }
 
   async function studio(req) {
-    const res = await fetch(req), m = await read();
-    if (!m || !res.ok) return res;
-    const d = await res.json(), n = m.items.length;
+    const res = await fetch(req);
+    if (!res.ok || !(await read())) return res;
+    const d = await res.json();
+    const m = await run(async () => {
+      const mm = await read(); if (!mm) return null;
+      if ((await pullServer(mm, d).catch(() => false))) await write(mm);
+      return mm;
+    });
+    if (!m) return json(d);
+    const n = m.items.length;
     d.media = m.items.map(({ key, ...rest }) => rest);
     d.media_plan = al(m.plan, n) ? m.plan : [];
     d.media_starts = d.media_plan.length && al(m.starts, n) ? m.starts : [];
@@ -114,90 +152,105 @@ if (typeof window !== 'undefined') {
     const hit = it && await (await caches.open(BOX)).match('/_lm/' + it.key);
     if (!hit) return fetch(req);
     const blob = await hit.blob(), range = /bytes=(\d+)-(\d*)/.exec(req.headers.get('range') || '');
-    const head = { 'Content-Type': blob.type, 'Accept-Ranges': 'bytes' };
+    const head = { 'Content-Type': blob.type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };   // الترتيب بيتغير بعد القص/الحذف فمنع الكاش
     if (!range) return new Response(blob, { headers: head });
     const a = +range[1], b = range[2] ? Math.min(+range[2], blob.size - 1) : blob.size - 1;
     head['Content-Range'] = `bytes ${a}-${b}/${blob.size}`;
     return new Response(blob.slice(a, b + 1, blob.type), { status: 206, headers: head });
   }
 
-  async function delItem(i, req) {
-    const m = await read(); if (!m) return fetch(req);
-    if (i < 0 || i >= m.items.length) return json({ detail: 'الخلفية غير موجودة — حدّث الصفحة وجرّب تاني.' }, 404);
-    const n = m.items.length, [it] = m.items.splice(i, 1);
-    for (const k of ['plan', 'starts', 'offsets']) { if (al(m[k], n)) m[k].splice(i, 1); else m[k] = []; }
-    if (!m.items.length) { await clear(); return json({ ok: true, left: 0 }); }
-    if (!m.items.some(x => x.key === it.key)) await (await caches.open(BOX)).delete('/_lm/' + it.key);
-    await write(m);
-    return json({ ok: true, left: m.items.length });
+  function delItem(i, req) {
+    return run(async () => {
+      const m = await read(); if (!m) return fetch(req);
+      if (i < 0 || i >= m.items.length) return json({ detail: 'الخلفية غير موجودة — حدّث الصفحة وجرّب تاني.' }, 404);
+      const n = m.items.length, [it] = m.items.splice(i, 1);
+      for (const k of ['plan', 'starts', 'offsets']) { if (al(m[k], n)) m[k].splice(i, 1); else m[k] = []; }
+      if (!m.items.length) { await clear(); await fetch('/media/clear', { method: 'POST' }).catch(() => {}); return json({ ok: true, left: 0 }); }   // القايمة فضيت: السيرفر كمان يفضي عشان ما يرجّعش خلفيات اتمسحت
+      if (!m.items.some(x => x.key === it.key)) await (await caches.open(BOX)).delete('/_lm/' + it.key);
+      await write(m);
+      return json({ ok: true, left: m.items.length });
+    });
   }
 
-  async function split(req) {                          // قص خلفية بالموس: نسخة ثانية من نفس الملف بعدها
-    const m = await read(); if (!m) return fetch(req);
-    const b = await req.json(), n = m.items.length;
-    if (!(b.index >= 0 && b.index < n)) return json({ detail: 'الخلفية غير موجودة — حدّث الصفحة وجرّب تاني.' }, 404);
-    if (!(al(b.durations, n + 1) && al(b.starts, n + 1) && al(b.offsets, n + 1))) return json({ detail: 'توقيت القص غير مطابق لعدد الخلفيات.' }, 400);
-    m.items.splice(b.index + 1, 0, { ...m.items[b.index] });
-    m.plan = b.durations; m.starts = b.starts; m.offsets = b.offsets;
-    await write(m);
-    return json({ ok: true, total: m.items.length });
+  function split(req) {                                // قص خلفية بالموس: نسخة ثانية من نفس الملف بعدها (من غير نسخ الملف نفسه)
+    return run(async () => {
+      const m = await read(); if (!m) return fetch(req);
+      const b = await req.json(), n = m.items.length;
+      if (!(b.index >= 0 && b.index < n)) return json({ detail: 'الخلفية غير موجودة — حدّث الصفحة وجرّب تاني.' }, 404);
+      if (!(al(b.durations, n + 1) && al(b.starts, n + 1) && al(b.offsets, n + 1))) return json({ detail: 'توقيت القص غير مطابق لعدد الخلفيات.' }, 400);
+      m.items.splice(b.index + 1, 0, { ...m.items[b.index] });
+      m.plan = b.durations; m.starts = b.starts; m.offsets = b.offsets;
+      await write(m);
+      return json({ ok: true, total: m.items.length });
+    });
   }
 
-  async function plan(req) {
-    const m = await read();
-    if (!m) return fetch(req);
-    const n = m.items.length;
-    if (req.method === 'DELETE') { m.plan = []; m.starts = []; m.offsets = []; }
-    else {
-      const b = await req.json();
-      if (!al(b.durations, n)) return json({ detail: 'عدد المدد لا يطابق عدد الخلفيات.' }, 400);
-      m.plan = b.durations; m.starts = al(b.starts, n) ? b.starts : []; m.offsets = al(b.offsets, n) ? b.offsets : [];
-    }
-    await write(m);
-    return json({ ok: true, durations: m.plan, starts: m.starts });
-  }
-
-  async function exportVideo(req) {                    // هنا فقط تترفع الخلفيات للسيرفر
-    const m = await read();
-    if (m) {
-      const box = await caches.open(BOX), fd = new FormData();
-      for (const it of m.items) {
-        const hit = await box.match('/_lm/' + it.key);
-        if (!hit) return json({ detail: 'ملف خلفية مفقود من الجهاز، اختاره تاني.' }, 400);
-        fd.append('files', await hit.blob(), it.name);
-      }
-      await fetch('/media/clear', { method: 'POST' }).catch(() => {});   // السيرفر بيضيف على القديم، فنبدأ بقايمة فاضية
-      const up = await fetch('/upload/media', { method: 'POST', body: fd });
-      if (!up.ok) return json({ detail: 'فشل رفع الخلفيات، حاول تاني.' }, up.status);
+  function plan(req) {
+    return run(async () => {
+      const m = await read();
+      if (!m) return fetch(req);
       const n = m.items.length;
-      if (al(m.plan, n)) {
-        const body = { durations: m.plan }; if (al(m.starts, n)) body.starts = m.starts; if (al(m.offsets, n)) body.offsets = m.offsets;
-        await fetch('/media/plan', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (req.method === 'DELETE') { m.plan = []; m.starts = []; m.offsets = []; }
+      else {
+        const b = await req.json();
+        if (!al(b.durations, n)) return json({ detail: 'عدد المدد لا يطابق عدد الخلفيات.' }, 400);
+        m.plan = b.durations; m.starts = al(b.starts, n) ? b.starts : []; m.offsets = al(b.offsets, n) ? b.offsets : [];
       }
+      await write(m);
+      return json({ ok: true, durations: m.plan, starts: m.starts });
+    });
+  }
+
+  // التصدير: هنا فقط تترفع الخلفيات للسيرفر. كل ملف بيترفع مرة واحدة حتى لو اتقص لأجزاء كتير،
+  // والقص نفسه بيروح للسيرفر في طلب صغير واحد (/media/arrange) بدل ما نرفع نفس الفيديو أكتر من مرة.
+  async function exportVideo(req) {
+    const m = await read();
+    if (m && m.items.length) {
+      const box = await caches.open(BOX), n = m.items.length, planned = al(m.plan, n);
+      const uniq = [], pos = new Map();
+      const map = m.items.map(it => { if (!planned) { uniq.push(it); return uniq.length - 1; } if (!pos.has(it.key)) { pos.set(it.key, uniq.length); uniq.push(it); } return pos.get(it.key); });
+      const clr = await fetch('/media/clear', { method: 'POST' }).catch(() => null);   // السيرفر بيضيف على القديم، فنبدأ بقايمة فاضية
+      if (clr && !clr.ok) { let d = {}; try { d = await clr.json(); } catch (_) {} return json({ detail: d.detail || 'السيرفر مشغول، حاول تاني.' }, clr.status); }
+      const send = async list => {
+        const fd = new FormData();
+        for (const it of list) {
+          const hit = await box.match('/_lm/' + it.key);
+          if (!hit) return json({ detail: 'ملف خلفية مفقود من الجهاز، اختاره تاني.' }, 400);
+          fd.append('files', await hit.blob(), it.name);
+        }
+        const up = await fetch('/upload/media', { method: 'POST', body: fd });
+        return up.ok ? null : json({ detail: 'فشل رفع الخلفيات، حاول تاني.' }, up.status);
+      };
+      let err = await send(uniq); if (err) return err;
+      const lay = { durations: m.plan }; if (al(m.starts, n)) lay.starts = m.starts; if (al(m.offsets, n)) lay.offsets = m.offsets;
+      if (uniq.length < n) {
+        const r = await fetch('/media/arrange', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ map, ...lay }) }).catch(() => null);
+        if (!r || !r.ok) {                               // سيرفر قديم مفيهوش /media/arrange: نرفع كل جزء زي الأول
+          await fetch('/media/clear', { method: 'POST' }).catch(() => {});
+          err = await send(m.items); if (err) return err;
+          await fetch('/media/plan', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lay) });
+        }
+      } else if (planned) {
+        await fetch('/media/plan', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lay) });
+      }
+      await run(async () => { const cur = await read(); if (cur) { cur.mirror = cur.items.map(x => x.name); await write(cur); } });   // السيرفر دلوقتي نسخة مننا
     }
     return fetch(req);
   }
 
-  // خلفيات جت من السيرفر (Pexels / يوتيوب / فيديو مرفوع مع الصوت): نمتصها في القايمة المحلية بدل ما تتمسح
-  async function absorb() {
-    const sd = await (await fetch('/studio/data')).json(), m = (await read()) || fresh(), entries = [];
-    for (const it of (sd.media || [])) {
-      const r = await fetch('/preview/media/' + it.index); if (!r.ok) continue;
-      entries.push({ blob: await r.blob(), name: it.name, kind: it.kind, duration: it.duration || 0 });
-    }
-    if (entries.length) { await addItems(m, entries); await write(m); }
-  }
+  async function absorb() { await run(async () => { const m = await read(); if (m && (await pullServer(m))) await write(m); }); }
   async function serverBg(req, wants) {
     if (!(await read())) return fetch(req);            // مفيش خلفيات محلية: السيرفر هو المرجع
-    await fetch('/media/clear', { method: 'POST' }).catch(() => {});
+    const c = await fetch('/media/clear', { method: 'POST' }).catch(() => null);
+    if (c && c.ok) await run(async () => { const m = await read(); if (m) { m.mirror = []; await write(m); } });
     const res = await fetch(req);
-    if (res.ok && (await wants(res.clone()))) await absorb();
+    if (res.ok && (await wants(res.clone()))) await absorb();   // اللي ييجي بعدين (يوتيوب بيحمّل في الخلفية) بيتمص تلقائيًا من /studio/data
     return res;
   }
   const pexels = req => serverBg(req, async () => true);
   const youtube = async req => { const bg = (await req.clone().formData()).get('as_bg') === 'true'; return bg ? serverBg(req, async () => true) : fetch(req); };
   const audioUp = req => serverBg(req, async r => { try { return !!(await r.json()).video_added_as_background; } catch (_) { return false; } });
-  async function reset(req) { const res = await fetch(req); if (res.ok) await clear(); return res; }   // إعادة تعيين / فتح مشروع
+  async function reset(req) { const res = await fetch(req); if (res.ok) await run(clear); return res; }   // إعادة تعيين / فتح مشروع
 
   self.addEventListener('install', () => self.skipWaiting());
   self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
